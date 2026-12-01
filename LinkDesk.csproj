@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>LinkDesk</AssemblyName>
+    <Product>LinkDesk 远程</Product>
+    <Version>0.6.10</Version>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>Assets/LinkDesk.ico</ApplicationIcon>
+    <DefaultItemExcludes>$(DefaultItemExcludes);android/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+    <EmbeddedResource Include="Assets/DesktopBanner.png" LogicalName="LinkDesk.DesktopBanner" />
+    <EmbeddedResource Include="Localization/English.tsv" LogicalName="LinkDesk.English" />
+  </ItemGroup>
+</Project>

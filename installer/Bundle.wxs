@@ -1,0 +1,25 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Bundle Name="LinkDesk 远程" Manufacturer="LinkDesk" Version="0.6.10" IconSourceFile="$(var.IconFile)"
+          UpgradeCode="4463856C-E6E4-475D-9AFC-DE87E09A2C69">
+    <bal:Condition Condition="NativeMachine = 34404" Message="此安装包适用于使用 Intel 或 AMD x64 处理器的 Windows 电脑。" />
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl=""
+          SuppressOptionsUI="yes" LaunchTarget="[ProgramFiles64Folder]LinkDesk\LinkDesk.exe" />
+    </BootstrapperApplication>
+    <util:FileSearch Path="[ProgramFiles64Folder]Moonlight Game Streaming\Moonlight.exe"
+                     Result="version" Variable="InstalledMoonlightVersion" />
+    <util:RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\SunshineService"
+                         Result="exists" Variable="ExistingSunshineService" />
+    <Chain>
+      <ExePackage Id="Moonlight" SourceFile="$(var.MoonlightExe)" Permanent="yes" Compressed="no" PerMachine="yes"
+          DetectCondition="InstalledMoonlightVersion &gt;= v6.2.0.0" InstallArguments="/quiet /norestart"
+          DownloadUrl="https://github.com/moonlight-stream/moonlight-qt/releases/download/v6.2.0/MoonlightSetup-6.2.0.exe" />
+      <MsiPackage Id="Sunshine" SourceFile="$(var.SunshineMsi)" Permanent="yes" Compressed="no"
+          InstallCondition="NOT ExistingSunshineService"
+          DownloadUrl="https://github.com/SunshineStream/Sunshine/releases/download/v2026.914.233613/Sunshine-Windows-AMD64-installer.msi" />
+      <MsiPackage Id="LinkDesk" SourceFile="$(var.LinkDeskMsi)" />
+    </Chain>
+  </Bundle>
+</Wix>

@@ -1,0 +1,56 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="LinkDesk 远程" Manufacturer="LinkDesk" Version="0.6.10" Scope="perMachine"
+           UpgradeCode="95D0D5B6-A7AF-4F1F-912E-A1A8AB600B66" Language="2052" Codepage="936">
+    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 LinkDesk。" />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="LinkDesk">
+        <Component Id="DesktopApp" Guid="9A42D241-6B13-4B34-B13D-E5813B5B553A" Bitness="always64">
+          <File Id="LinkDeskExe" Source="$(var.AppExe)" KeyPath="yes">
+            <Shortcut Id="StartLinkDesk" Directory="ProgramMenuFolder" Name="LinkDesk 远程"
+                      WorkingDirectory="INSTALLFOLDER" Advertise="yes" />
+          </File>
+        </Component>
+        <?ifdef RelayPreviewDir ?>
+        <Directory Id="LinkDeskRelayDirectory" Name="relay" />
+        <Directory Id="LinkDeskStreamDirectory" Name="stream" />
+        <?endif?>
+        <?ifdef DirectDir ?>
+        <Directory Id="LinkDeskDirectDirectory" Name="direct" />
+        <?endif?>
+        <?ifdef RelayHostDir ?>
+        <Directory Id="LinkDeskHostDirectory" Name="host">
+          <Directory Id="LinkDeskHostToolsDirectory" Name="tools">
+            <Component Id="LinkDeskHostServiceComponent" Bitness="always64">
+              <File Id="LinkDeskHostServiceExe" Source="$(var.RelayHostDir)\tools\sunshinesvc.exe"
+                    Name="LinkDeskHostService.exe" KeyPath="yes" />
+              <ServiceInstall Id="InstallLinkDeskHostService" Name="LinkDeskHostService"
+                              DisplayName="LinkDesk Host" Description="LinkDesk remote desktop host."
+                              Start="demand" Type="ownProcess" ErrorControl="normal" />
+              <ServiceControl Id="ControlLinkDeskHostService" Name="LinkDeskHostService"
+                              Stop="both" Remove="uninstall" Wait="yes" />
+            </Component>
+          </Directory>
+        </Directory>
+        <?endif?>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="Main" Title="LinkDesk 远程" Level="1">
+      <ComponentRef Id="DesktopApp" />
+      <?ifdef DirectDir ?>
+      <Files Directory="LinkDeskDirectDirectory" Include="$(var.DirectDir)\**" />
+      <?endif?>
+      <?ifdef RelayPreviewDir ?>
+      <Files Directory="LinkDeskRelayDirectory" Include="$(var.RelayPreviewDir)\relay\**" />
+      <Files Directory="LinkDeskStreamDirectory" Include="$(var.RelayPreviewDir)\stream\**" />
+      <?endif?>
+      <?ifdef RelayHostDir ?>
+      <ComponentRef Id="LinkDeskHostServiceComponent" />
+      <Files Directory="LinkDeskHostDirectory" Include="$(var.RelayHostDir)\**">
+        <Exclude Files="$(var.RelayHostDir)\tools\sunshinesvc.exe" />
+      </Files>
+      <?endif?>
+    </Feature>
+  </Package>
+</Wix>

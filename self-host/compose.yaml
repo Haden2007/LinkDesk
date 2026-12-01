@@ -1,0 +1,32 @@
+services:
+  headscale:
+    image: headscale/headscale:0.29.8
+    command: serve
+    restart: unless-stopped
+    environment:
+      HEADSCALE_SERVER_URL: https://${LINKDESK_DOMAIN:?Set LINKDESK_DOMAIN in .env}
+      HEADSCALE_DERP_SERVER_IPV4: ${LINKDESK_PUBLIC_IPV4:?Set LINKDESK_PUBLIC_IPV4 in .env}
+    ports:
+      - "3478:3478/udp"
+    volumes:
+      - ./headscale.yaml:/etc/headscale/config.yaml:ro
+      - ./policy.json:/etc/headscale/policy.json:ro
+      - headscale-data:/var/lib/headscale
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - headscale
+    environment:
+      LINKDESK_DOMAIN: ${LINKDESK_DOMAIN:?Set LINKDESK_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  headscale-data:
+  caddy-data:

@@ -1,0 +1,6 @@
+{
+  "server": "relay.example.com",
+  "port": 7000,
+  "token": "<relay enrollment token>",
+  "trustedCaFile": "C:\\Users\\example\\LinkDesk\\relay-ca.crt"
+}

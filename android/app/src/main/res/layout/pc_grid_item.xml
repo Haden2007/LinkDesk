@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="76dp"
+    android:orientation="horizontal" android:gravity="center_vertical" android:padding="12dp"
+    android:background="@drawable/linkdesk_card">
+    <FrameLayout android:id="@+id/grid_image_layout" android:layout_width="46dp" android:layout_height="46dp"
+        android:background="@drawable/linkdesk_primary">
+        <ImageView android:id="@+id/grid_image" android:layout_width="27dp" android:layout_height="27dp"
+            android:layout_gravity="center" android:importantForAccessibility="no" />
+    </FrameLayout>
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+        android:orientation="vertical" android:layout_marginStart="13dp" android:layout_marginEnd="6dp">
+        <TextView android:id="@+id/grid_text" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:maxLines="2" android:ellipsize="end" android:textSize="16sp" android:textStyle="bold"
+            android:textColor="@color/linkdesk_text" />
+        <TextView android:id="@+id/linkdeskPcStatus" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="4dp" android:textSize="13sp" android:textColor="@color/linkdesk_muted" />
+    </LinearLayout>
+    <FrameLayout android:layout_width="32dp" android:layout_height="32dp">
+        <ImageView android:id="@+id/grid_overlay" android:layout_width="24dp" android:layout_height="24dp"
+            android:layout_gravity="center" android:tint="@color/linkdesk_orange" android:importantForAccessibility="no" />
+        <ProgressBar android:id="@+id/grid_spinner" android:layout_width="22dp" android:layout_height="22dp"
+            android:layout_gravity="center" android:indeterminate="true" />
+    </FrameLayout>
+</LinearLayout>

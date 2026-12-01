@@ -1,0 +1,3 @@
+{$LINKDESK_DOMAIN} {
+    reverse_proxy headscale:8080
+}

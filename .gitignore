@@ -1,0 +1,25 @@
+bin/
+obj/
+dist/
+.vs/
+self-host/.env
+self-host/relay/credentials/
+
+# Local credentials, builds and diagnostics
+**/.env
+**/local.properties
+**/.sign/
+**/credentials/
+**/diagnostics/
+*.p12
+*.p7b
+*.pfx
+*.jks
+*.keystore
+*.key
+*.cer
+*.hap
+*.apk
+*.msi
+*.log
+*.jsonl

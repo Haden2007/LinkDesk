@@ -1,0 +1,281 @@
+--- a/app/backend/nvaddress.h
++++ b/app/backend/nvaddress.h
+@@ -4,6 +4,9 @@
+ 
+ #define DEFAULT_HTTP_PORT 47989
+ #define DEFAULT_HTTPS_PORT 47984
++
++#define LINKDESK_DIRECT_HTTP_PORT 57989
++#define LINKDESK_DIRECT_PORT_OFFSET 10000
+ 
+ class NvAddress
+ {
+--- a/app/backend/nvhttp.cpp
++++ b/app/backend/nvhttp.cpp
+@@ -64,6 +64,12 @@
+ 
+ void NvHTTP::setHttpsPort(uint16_t port)
+ {
++    // The encrypted LinkDesk transport publishes a separate, loopback-only port set.
++    if (m_Address.port() == LINKDESK_DIRECT_HTTP_PORT &&
++            m_Address.address() == QStringLiteral("127.0.0.1") &&
++            qEnvironmentVariableIsSet("LINKDESK_DIRECT")) {
++        port = DEFAULT_HTTPS_PORT + LINKDESK_DIRECT_PORT_OFFSET;
++    }
+     m_BaseUrlHttps.setPort(port);
+ }
+ 
+--- a/app/streaming/session.cpp
++++ b/app/streaming/session.cpp
+@@ -39,6 +39,7 @@
+ #include <QImage>
+ #include <QGuiApplication>
+ #include <QCursor>
++#include <QUrl>
+ #include <QScreen>
+ 
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+@@ -1644,6 +1645,16 @@
+         hostInfo.serverInfoGfeVersion = siGfeVersion.data();
+     }
+ 
++    const bool linkDeskDirect = m_Computer->activeAddress.port() == LINKDESK_DIRECT_HTTP_PORT &&
++            m_Computer->activeAddress.address() == QStringLiteral("127.0.0.1") &&
++            qEnvironmentVariableIsSet("LINKDESK_DIRECT");
++    if (linkDeskDirect && !rtspSessionUrl.isEmpty()) {
++        QUrl url(rtspSessionUrl);
++        url.setHost(QStringLiteral("127.0.0.1"));
++        url.setPort(48010 + LINKDESK_DIRECT_PORT_OFFSET);
++        rtspSessionUrl = url.toString();
++    }
++
+     // Older GFE and Sunshine versions didn't have this field
+     QByteArray rtspSessionUrlStr;
+     if (!rtspSessionUrl.isEmpty()) {
+@@ -1651,7 +1662,11 @@
+         hostInfo.rtspSessionUrl = rtspSessionUrlStr.data();
+     }
+ 
+-    if (m_Preferences->packetSize != 0) {
++    if (linkDeskDirect) {
++        m_StreamConfig.streamingRemotely = STREAM_CFG_LOCAL;
++        m_StreamConfig.packetSize = 1024;
++    }
++    else if (m_Preferences->packetSize != 0) {
+         // Override default packet size and remote streaming detection
+         // NB: Using STREAM_CFG_AUTO will cap our packet size at 1024 for remote hosts.
+         m_StreamConfig.streamingRemotely = STREAM_CFG_LOCAL;
+--- a/moonlight-common-c/moonlight-common-c/src/RtspConnection.c
++++ b/moonlight-common-c/moonlight-common-c/src/RtspConnection.c
+@@ -5,6 +5,20 @@
+ #define RTSP_RECEIVE_TIMEOUT_SEC 15
+ #define RTSP_RETRY_DELAY_MS 500
+ #define MAX_RTSP_RESPONSE_SIZE (1024 * 1024)
++#define LINKDESK_DIRECT_PORT_OFFSET 10000
++
++static unsigned short linkDeskDirectMediaPort(unsigned short port)
++{
++    const char* direct = getenv("LINKDESK_DIRECT");
++    // Only remap the media ports advertised by the local tunnel endpoint.
++    if (RtspPortNumber == 48010 + LINKDESK_DIRECT_PORT_OFFSET && direct && direct[0] == '1' &&
++            RemoteAddr.ss_family == AF_INET &&
++            ((struct sockaddr_in*)&RemoteAddr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
++            (port == 47998 || port == 47999 || port == 48000)) {
++        return port + LINKDESK_DIRECT_PORT_OFFSET;
++    }
++    return port;
++}
+ 
+ static int currentSeqNumber;
+ static char rtspTargetUrl[256];
+@@ -1198,6 +1212,7 @@
+         else {
+             Limelog("Audio port: %u\n", AudioPortNumber);
+         }
++        AudioPortNumber = linkDeskDirectMediaPort(AudioPortNumber);
+ 
+         // Parse the Sunshine ping payload protocol extension if present
+         memset(&AudioPingPayload, 0, sizeof(AudioPingPayload));
+@@ -1282,6 +1297,7 @@
+         else {
+             Limelog("Video port: %u\n", VideoPortNumber);
+         }
++        VideoPortNumber = linkDeskDirectMediaPort(VideoPortNumber);
+ 
+         freeMessage(&response);
+     }
+@@ -1326,6 +1342,7 @@
+         else {
+             Limelog("Control port: %u\n", ControlPortNumber);
+         }
++        ControlPortNumber = linkDeskDirectMediaPort(ControlPortNumber);
+ 
+         freeMessage(&response);
+     }
+--- a/app/cli/startstream.cpp
++++ b/app/cli/startstream.cpp
+@@ -15,6 +15,7 @@
+ enum State {
+     StateInit,
+     StateSeekComputer,
++    StatePairing,
+     StateSeekApp,
+     StateStartSession,
+     StateFailure,
+@@ -29,6 +30,7 @@
+         ComputerFound,
+         ComputerUpdated,
+         Executed,
++        PairingCompleted,
+         Timedout,
+     };
+ 
+@@ -73,6 +75,8 @@
+                 q->connect(m_ComputerManager, &ComputerManager::quitAppCompleted,
+                            q, &Launcher::onQuitAppCompleted);
+ 
++                q->connect(m_ComputerManager, &ComputerManager::pairingCompleted,
++                           q, &Launcher::onPairingCompleted);
+                 emit q->searchingComputer();
+             }
+             break;
+@@ -84,6 +88,14 @@
+                     m_Computer = event.computer;
+                     m_TimeoutTimer->start(APP_SEEK_TIMEOUT);
+                     emit q->searchingApp();
++                } else if (qEnvironmentVariableIsSet("LINKDESK_DIRECT") &&
++                           event.computer->activeAddress.port() == LINKDESK_DIRECT_HTTP_PORT &&
++                           event.computer->activeAddress.address() == QStringLiteral("127.0.0.1")) {
++                    m_Computer = event.computer;
++                    m_State = StatePairing;
++                    const QString pin = m_ComputerManager->generatePinString();
++                    m_ComputerManager->pairHost(m_Computer, pin);
++                    emit q->pairing(m_Computer->name, pin);
+                 } else {
+                     m_State = StateFailure;
+                     QString msg = QObject::tr("Computer %1 has not been paired. "
+@@ -93,9 +105,21 @@
+                 }
+             }
+             break;
++        case Event::PairingCompleted:
++            if (m_State == StatePairing && event.computer == m_Computer) {
++                if (!event.errorMessage.isEmpty()) {
++                    m_State = StateFailure;
++                    emit q->failed(event.errorMessage);
++                    break;
++                }
++                m_State = StateSeekApp;
++                m_TimeoutTimer->start(APP_SEEK_TIMEOUT);
++                emit q->searchingApp();
++            }
++            break;
+         // Occurs when a computer is updated
+         case Event::ComputerUpdated:
+-            if (m_State == StateSeekApp) {
++            if (m_State == StateSeekApp && event.computer == m_Computer) {
+                 int index = getAppIndex();
+                 if (-1 != index) {
+                     app = m_Computer->appList[index];
+@@ -238,6 +262,15 @@
+     d->handleEvent(event);
+ }
+ 
++void Launcher::onPairingCompleted(NvComputer *computer, QString error)
++{
++    Q_D(Launcher);
++    Event event(Event::PairingCompleted);
++    event.computer = computer;
++    event.errorMessage = error;
++    d->handleEvent(event);
++}
++
+ void Launcher::onTimeout()
+ {
+     Q_D(Launcher);
+--- a/app/cli/startstream.h
++++ b/app/cli/startstream.h
+@@ -31,6 +31,7 @@
+ signals:
+     void searchingComputer();
+     void searchingApp();
++    void pairing(QString computer, QString pin);
+     void sessionCreated(QString appName, Session *session);
+     void failed(QString text);
+     void appQuitRequired(QString appName);
+@@ -39,6 +40,7 @@
+     void onComputerFound(NvComputer *computer);
+     void onComputerUpdated(NvComputer *computer);
+     void onTimeout();
++    void onPairingCompleted(NvComputer *computer, QString error);
+     void onQuitAppCompleted(QVariant error);
+ 
+ private:
+--- a/app/gui/CliStartStreamSegue.qml
++++ b/app/gui/CliStartStreamSegue.qml
+@@ -4,6 +4,12 @@
+ import ComputerManager 1.0
+ 
+ Item {
++    function onPairing(computer, pin) {
++        stageLabel.text = Qt.locale().name.startsWith("zh")
++                ? "在被控电脑 %1 的「打开 PIN 页面」输入 %2，配对后自动进入桌面。".arg(computer).arg(pin)
++                : qsTr("Enter PIN %2 on %1. The desktop opens after pairing.").arg(computer).arg(pin)
++    }
++
+     function onSearchingComputer() {
+         stageLabel.text = qsTr("Establishing connection to PC...")
+     }
+@@ -39,6 +45,7 @@
+ 
+             launcher.searchingComputer.connect(onSearchingComputer)
+             launcher.searchingApp.connect(onSearchingApp)
++            launcher.pairing.connect(onPairing)
+             launcher.sessionCreated.connect(onSessionCreated)
+             launcher.failed.connect(onLaunchFailed)
+             launcher.appQuitRequired.connect(onAppQuitRequired)
+@@ -47,7 +54,9 @@
+     }
+ 
+     Row {
++        id: stageRow
+         anchors.centerIn: parent
++        width: Math.min(parent.width - 48, 680)
+         spacing: 5
+ 
+         BusyIndicator {
+@@ -57,7 +66,8 @@
+ 
+         Label {
+             id: stageLabel
+-            height: stageSpinner.height
++            width: stageRow.width - stageSpinner.width - stageRow.spacing
++            height: Math.max(stageSpinner.height, implicitHeight)
+             font.pointSize: 20
+             verticalAlignment: Text.AlignVCenter
+ 
+--- a/app/backend/computermanager.cpp
++++ b/app/backend/computermanager.cpp
+@@ -366,7 +366,7 @@
+         return;
+     }
+ 
+-    if (m_Prefs->enableMdns) {
++    if (m_Prefs->enableMdns && !qEnvironmentVariableIsSet("LINKDESK_DIRECT")) {
+         // Start an MDNS query for GameStream hosts
+         m_MdnsServer.reset(new QMdnsEngine::Server());
+         m_MdnsBrowser = new QMdnsEngine::Browser(m_MdnsServer.data(), "_nvstream._tcp.local.");
+--- a/app/backend/nvcomputer.cpp
++++ b/app/backend/nvcomputer.cpp
+@@ -484,6 +484,11 @@
+ 
+ QVector<NvAddress> NvComputer::uniqueAddresses() const
+ {
++    // A direct profile belongs to a single tunnel. Do not switch to an
++    // address advertised by the host, even if that address is reachable.
++    if (qEnvironmentVariableIsSet("LINKDESK_DIRECT")) {
++        return {NvAddress(QStringLiteral("127.0.0.1"), LINKDESK_DIRECT_HTTP_PORT)};
++    }
+     QReadLocker readLocker(&lock);
+     QVector<NvAddress> uniqueAddressList;
+ 

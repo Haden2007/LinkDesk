@@ -1,0 +1,12 @@
+LinkDesk for Android
+
+Based on Moonlight for Android v12.2 and its bundled open-source libraries.
+Copyright remains with the respective upstream authors and contributors.
+Upstream: https://github.com/moonlight-stream/moonlight-android/tree/v12.2
+License: GNU General Public License, version 3.
+LinkDesk changes include product branding, device UI and localized help.
+The corresponding source archive is supplied alongside the LinkDesk APK.
+
+The integrated relay transport uses frp v0.72.0.
+Upstream: https://github.com/fatedier/frp/tree/v0.72.0
+License: Apache License, Version 2.0.

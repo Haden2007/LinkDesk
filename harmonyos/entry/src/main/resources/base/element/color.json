@@ -1,0 +1,52 @@
+{
+  "color": [
+    {
+      "name": "app_background",
+      "value": "#FFF5EC"
+    },
+    {
+      "name": "app_surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "app_primary",
+      "value": "#B84319"
+    },
+    {
+      "name": "app_text",
+      "value": "#1A1A1A"
+    },
+    {
+      "name": "app_text_dim",
+      "value": "#6B7280"
+    },
+    {
+      "name": "app_divider",
+      "value": "#1A000000"
+    },
+    {
+      "name": "app_button_bg",
+      "value": "#F8E1D3"
+    },
+    {
+      "name": "app_card_bg",
+      "value": "#F9E7D9"
+    },
+    {
+      "name": "dialog_bg",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "dialog_text",
+      "value": "#1A1A1A"
+    },
+    {
+      "name": "dialog_btn",
+      "value": "#F8E1D3"
+    },
+    {
+      "name": "start_window_background",
+      "value": "#FFF5EC"
+    }
+  ]
+}

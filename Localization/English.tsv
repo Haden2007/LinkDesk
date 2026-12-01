@@ -1,0 +1,231 @@
+LinkDesk 远程	LinkDesk Remote
+LinkDesk 已在运行。	LinkDesk is already running.
+设备列表为空或格式无效。	The device list is empty or invalid.
+无法启动 Windows 服务管理工具。	Could not start Windows Service Control.
+Windows 返回错误代码 {0}。请在 Windows 服务管理器中检查被控服务。	Windows returned error {0}. Check the host service in Windows Services.
+请填写被控电脑网卡的 MAC 地址。	Enter the remote computer's network adapter MAC address.
+添加电脑	Add computer
+编辑电脑	Edit computer
+192.168.1.20 或主机名	192.168.1.20 or host name
+可选，例如 00:11:22:33:44:55	Optional, e.g. 00:11:22:33:44:55
+设备名称	Device name
+主机地址	Host address
+串流应用	Streaming app
+网卡 MAC	Adapter MAC
+唤醒广播地址	Wake broadcast
+保存	Save
+取消	Cancel
+请输入设备名称。	Enter a device name.
+请输入 IP 地址、主机名或 LD6 直连码。	Enter an IP address, host name, or LD6 direct code.
+请输入 Sunshine 中显示的应用名称，例如 Desktop。	Enter the app name listed in Sunshine, such as Desktop.
+请输入有效的网卡 MAC 地址。	Enter a valid network adapter MAC address.
+请输入 IPv4 广播地址。	Enter an IPv4 broadcast address.
+桌面鼠标模式	Desktop mouse mode
+暂无可用网络地址	No network address available
+无法读取设备列表，原文件已保留。	Could not read the device list. The original file was kept.
+编辑	Edit
+移除	Remove
+添加设备	Add device
+标清 · 720p / 30 帧	Standard · 720p / 30 FPS
+均衡 · 1080p / 60 帧	Balanced · 1080p / 60 FPS
+高清 · 1440p / 60 帧	High · 1440p / 60 FPS
+超清 · 4K / 60 帧	Ultra · 4K / 60 FPS
+进入桌面	Enter desktop
+首次配对	Pair device
+唤醒	Wake
+检测连接	Test connection
+启动被控服务	Start hosting
+停止被控服务	Stop hosting
+手机 / 平板	Phone / tablet
+下载客户端	Download a client
+Android 安装包	Moonlight for Android
+iPhone / iPad 下载	iPhone / iPad
+输入设备指南	Input guide
+配对并打开桌面	Pair and open the desktop
+打开 Moonlight，添加被控电脑的地址，在电脑的 Sunshine 管理页确认 PIN，再选择 Desktop。	Open Moonlight and add the host address. Enter its PIN in Sunshine on the host, then choose Desktop.
+使用实体键鼠	Use a physical keyboard and mouse
+先通过蓝牙或 USB 在手机、平板的系统中连接键盘和鼠标。进入串流后，测试打字、左右键、滚轮和拖动。	Connect a Bluetooth or USB keyboard and mouse before streaming. Then test typing, clicking, scrolling and dragging.
+办公时使用桌面指针。玩需要锁定鼠标的游戏时，使用相对鼠标模式（以客户端提供的设置为准）。系统保留快捷键和鼠标捕获能力随设备与系统版本而异。	Use Desktop Mouse mode for office work and relative mouse mode for games that capture the pointer. Supported shortcuts and pointer capture vary by device and OS.
+异地连接	Remote networks
+唤醒电脑	Wake a computer
+在设备设置中填写被控有线网卡的 MAC 地址，按需填写本地子网的广播地址。电脑需启用 Wake-on-LAN。此处的唤醒按钮用于同一局域网。	Enter the host's wired adapter MAC and, if needed, its subnet broadcast address. Enable Wake-on-LAN on the host. This action works on the local network.
+尚未选择电脑	No computer selected
+未检测	Not checked
+设备已保存。	Device saved.
+从设备列表移除「{0}」？	Remove “{0}” from the device list?
+已从 LinkDesk 列表移除。可在 Sunshine 管理页撤销实际配对。	Removed from the LinkDesk list. Manage the actual pairing in Sunshine.
+正在连接 {0}。	Connecting to {0}.
+请在被控电脑通过 LinkDesk 的「配对验证」输入 PIN。	Enter the PIN in Pairing verification in LinkDesk on the receiving computer.
+缺少串流组件。请运行完整的 LinkDesk 安装包。	The streaming component is missing. Run the full LinkDesk installer.
+已选择 Moonlight 程序。	Moonlight executable selected.
+正在检测 {0} 的 TCP 47989 端口…	Checking TCP port 47989 on {0}…
+端口可达	Port reachable
+连接不可达	Unreachable
+TCP 47989 可达 · 握手 {0} ms	TCP 47989 reachable · handshake {0} ms
+TCP 47989 不可达	TCP 47989 unreachable
+可继续配对或尝试串流	You can now pair or try streaming
+请检查地址、被控服务和防火墙	Check the address, host service, and firewall
+{0}。{1}。	{0}. {1}.
+已发送唤醒包给 {0}。开机后可检测连接。	Wake packet sent to {0}. Check the connection once it starts.
+唤醒发送失败。{0}	Could not send the wake packet. {0}
+被控服务运行中	Hosting is running
+被控服务已停止	Hosting is stopped
+被控服务未安装	Hosting is not installed
+被控服务正在切换	Hosting is changing state
+被控服务正在运行。完成首次设置并配对后即可被其他设备控制。	Hosting is running. Finish initial setup and pairing to accept connections.
+被控服务已停止。启动后可接收连接。	Hosting is stopped. Start it to accept connections.
+尚未找到被控服务。请运行 LinkDesk 双角色安装包。	Hosting was not found. Run the LinkDesk installer.
+被控服务正在切换状态。	Hosting is changing state.
+无法读取被控服务状态。	Unable to read hosting status.
+停止被控服务会断开正在进行的连接。是否继续？	Stopping hosting will disconnect active sessions. Continue?
+正在启动被控服务…	Starting hosting…
+正在停止被控服务…	Stopping hosting…
+本机地址已复制。	Local address copied.
+连接设置	Connection settings
+▱  我的设备	▱  My devices
+已保存的设备	Saved devices
+全部设备	All devices
+远程协助	Remote assistance
+设置	Settings
+返回	Back
+刷新	Refresh
+最小化	Minimize
+最大化或还原	Maximize or restore
+关闭	Close
+添加你的其他设备	Add your other devices
+添加另一台已安装 LinkDesk 的电脑，即可进行远程办公、游戏和桌面操作。	Add another computer with LinkDesk to work, play and control its desktop remotely.
+关闭添加设备提示	Dismiss the add-device message
+⌄  手机 / 平板	⌄  Phone / tablet
+连接手机或平板	Connect a phone or tablet
+查看连接方式	Connection guide
+⌄  电脑 {0}	⌄  Computers {0}
+打开设备	Open device
+本机	This PC
+管理	Manage
+进入桌面  →	Enter desktop  →
+编辑设备	Edit device
+移除设备	Remove device
+⋯  更多	⋯  More
+快速启动	Quick launch
+应用管理	Manage apps
+编辑应用	Edit app
+允许远程协助	Allow incoming connections
+本设备	This device
+本设备地址	Device address
+配对验证	Pairing
+打开 PIN 页面	Open PIN page
+复制并分享	Copy address
+本机管理	Host settings
+输入 IP、主机名或 LD6 直连码	Enter IP address, host name, or LD6 code
+开始配对	Start pairing
+连接	Connect
+伙伴的设备地址	Partner address
+首次连接	First connection
+已配对	Already paired
+远控伙伴设备	Control a partner's device
+通过伙伴设备的地址发起连接，首次配对需在对方电脑确认 PIN。	Enter the partner's address. Confirm the PIN on their computer when pairing for the first time.
+本机网络地址	Local addresses
+刷新状态	Refresh status
+选择 Moonlight 路径	Select Moonlight path
+打开 Moonlight	Open Moonlight
+下载 Moonlight	Download Moonlight
+刷新地址	Refresh addresses
+界面语言	Interface language
+无法保存语言设置。	Could not save the language setting.
+LinkDesk 自建中继	LinkDesk self-hosted relay
+被控电脑生成连接码。控制端的电脑或 Android 设备输入连接码即可配对。	Generate a connection code on the host, then enter it on a controlling computer or Android device to pair.
+使用连接码	Use connection code
+请输入有效的 LinkDesk 连接码。	Enter a valid LinkDesk connection code.
+请在另一台设备输入此连接码。	Enter this connection code on another device.
+中继未收到被控端的有效响应。	The relay did not receive a valid response from the host.
+请先配置自建中继。配置文件路径为 {0}	Configure a self-hosted relay first. Configuration file location is {0}
+中继配置无效。请检查服务器、端口、授权令牌和 CA 证书路径。	Check the relay server, port, enrollment token, and CA certificate path.
+当前安装缺少 LinkDesk 中继组件。	This installation is missing the LinkDesk relay component.
+中继连接失败。请检查服务地址、证书和授权令牌。	Relay connection failed. Check the server address, certificate, and enrollment token.
+无法启动 LinkDesk 中继组件。	Could not start the LinkDesk relay component.
+当前安装缺少 LinkDesk 串流组件。	This installation is missing the LinkDesk streaming component.
+无法启动 LinkDesk 串流组件。	Could not start the LinkDesk streaming component.
+正在建立中继连接…	Connecting to the relay…
+中继配置文件格式无效。	The relay configuration file is invalid.
+无法访问被控端。请确认连接码有效且对方正在共享。	Could not reach the host. Check the connection code and confirm the host is sharing.
+中继启动超时。请检查服务器和本机端口。	Relay startup timed out. Check the relay server and local ports.
+生成连接码	Generate connection code
+请先在「远程协助」启动被控服务。	Start the host service from Remote Assistance first.
+连接码已生成。请只分享给你信任的人。	Connection code generated. Share it only with people you trust.
+复制连接码	Copy connection code
+停止共享	Stop sharing
+已停止共享。	Sharing stopped.
+用连接码配对	Pair with code
+中继已建立。请在被控电脑批准首次配对。	Relay connected. Approve the first pairing on the host computer.
+进入远程桌面	Open remote desktop
+中继设备	Relay device
+中继已建立，正在打开远程桌面。	Relay connected. Opening the remote desktop.
+在这台电脑接收连接	Receive connections on this PC
+连接另一台电脑	Connect to another PC
+旧版被控服务正在占用串流端口。请先在 Windows 服务管理器中停止旧服务。	The previous host service is using the streaming ports. Stop it in Windows Services before starting LinkDesk Host.
+导入中继配置	Import relay settings
+请先停止共享，再更换中继设置。	Stop sharing before changing relay settings.
+已导入中继配置。	Relay settings imported.
+新手教程	Getting started
+准备被控电脑	Set up the Windows host
+电脑连电脑	Computer to computer
+手机连电脑	Phone to computer
+确认配对并进入桌面	Finish pairing and open the desktop
+Android 请安装 LinkDesk APK。手机用流量或另一处 Wi-Fi 时，点首页「输入连接码」。	Install the LinkDesk APK on Android. On mobile data or another Wi-Fi, choose Enter connection code on the home screen.
+在要控制的 Windows 电脑打开 LinkDesk，进入「远程协助」，开启接收连接。首次使用时，点「本机管理」设置被控端的管理凭据。	Open LinkDesk on the Windows computer you want to control. Go to Remote assistance and enable incoming connections. On first use, open Local management to create the host credentials.
+两台电脑在同一个网络时，在主控电脑的「全部设备」中添加对方的本机地址，打开设备并选择「首次配对」。	On the same network, add the host address under All devices on the controlling PC. Open the device and select Pair.
+两台电脑在不同网络时，都打开「异地连接 → 使用连接码」并导入中继配置。在被控端生成码，在主控端输入该码并点「用连接码配对」。	Across networks, open Remote networks → Use connection code and import the relay settings on both computers. Generate a code on the host and enter it on the controlling PC, then select Pair with code.
+手机和电脑连同一个 Wi-Fi 时，在 Android 版 LinkDesk 点「添加设备」，填写被控电脑的本机地址。	On the same Wi-Fi, choose Add device in LinkDesk on Android and enter the host’s local address.
+手机用流量或另一处 Wi-Fi 时，在 Android 首页点「输入连接码」，粘贴被控电脑生成的码。首次使用还需粘贴管理员提供的中继配置。	On mobile data or another Wi-Fi, choose Enter connection code on Android and paste the host’s code. On first use, also paste the relay settings from your administrator.
+首次配对时，把主控端显示的 PIN 输入被控电脑的「远程协助 → 配对验证」。配对完成后，在主控端点「进入桌面」或「进入远程桌面」。	Enter the PIN shown on the controlling device under Remote assistance → Pairing verification on the host. After pairing, choose Enter desktop or Open remote desktop on the controlling device.
+异地连接时，被控电脑要保持开机并正在共享，两端都要能访问同一个公网中继。连接码用于找到共享，PIN 用于确认首次配对。	Across networks, keep the host awake and sharing. Both devices must be able to reach the same public relay. The connection code identifies the share. The PIN approves the first pairing.
+Windows IPv4 直连	Windows IPv4 Direct
+两台 Windows 电脑交换一次性连接码，通过 IPv4 UDP 直连。	Exchange one-time codes between two Windows PCs to connect directly over IPv4 UDP.
+被控端发送邀请码。控制端生成确认码并发回，被控端导入后开始直连。	Send an invitation from the host. The controller returns a reply code. The host imports it to connect.
+生成邀请码	Generate invitation
+使用输入的连接码	Use code
+直连设备	Direct device
+断开直连	Disconnect
+保存为文件	Save to file
+导入文件	Import file
+本机生成的连接码	Code from this PC
+对方发来的连接码	Code from the other PC
+正在获取 IPv4 直连地址…	Finding IPv4 addresses…
+发送邀请码，收到对方的确认码后在下方导入。邀请有效期 5 分钟。	Send the invitation and import the reply below. The invitation expires after 5 minutes.
+将确认码发回被控端。被控端导入后将自动开始 IPv4 UDP 打洞。	Send the reply code back to the host. IPv4 UDP connection starts when the host imports it.
+正在建立 IPv4 UDP 直连…	Connecting directly over IPv4 UDP…
+IPv4 UDP 已直连（{0}）。首次使用请先配对。	IPv4 UDP connected ({0}). Pair before your first session.
+当前安装缺少 IPv4 直连组件。	The IPv4 direct component is missing.
+无法启动 IPv4 直连组件。	Could not start the IPv4 direct component.
+IPv4 直连已断开。	The IPv4 direct connection has closed.
+连接码格式无效，请重新复制完整内容。	Invalid code. Copy the full code and try again.
+确认码与这次生成的邀请不匹配。	The reply does not match this invitation.
+邀请已过期，请重新生成。	The invitation expired. Generate a new one.
+无法获取可用的 IPv4 地址。请检查网络。	No usable IPv4 address. Check the network.
+IPv4 UDP 打洞失败。请检查两端网络是否允许直连。	Could not establish IPv4 UDP connectivity. Check that both networks permit direct connections.
+直连加密验证失败。请重新交换连接码。	Could not authenticate the encrypted connection. Exchange new codes.
+本机直连端口被占用。请关闭其他直连会话后重试。	Local direct ports are in use. Close any other direct session and retry.
+被控服务不可用，请检查服务状态。	The host service is unavailable. Check its status.
+让别人控制这台电脑，点「允许对方控制我」。要控制另一台电脑，请输入对方的邀请码。	Choose Allow control to share this PC. Enter an invitation code to control another PC.
+允许对方控制我	Allow control of this PC
+连接对方	Connect to the other PC
+被控电脑与 Windows 或鸿蒙控制端交换一次性连接码，通过 IPv4 UDP 直连。	Exchange one-time codes with Windows or HarmonyOS to connect directly over IPv4 UDP.
+UDP 直连	Direct UDP
+生成 IPv6 邀请	Create IPv6 invitation
+生成 IPv4 邀请	Create IPv4 invitation
+被控电脑生成 IPv6 或 IPv4 邀请，控制端输入邀请码。	Create an IPv6 or IPv4 invitation on the host and enter it on the controller.
+被控电脑与 Windows 或鸿蒙控制端交换一次性连接码，通过 IPv6 或 IPv4 UDP 直连。	Exchange one-time codes with Windows or HarmonyOS to connect directly over IPv6 or IPv4 UDP.
+正在获取 UDP 直连地址…	Discovering direct UDP addresses…
+正在建立 UDP 直连…	Establishing a direct UDP connection…
+将确认码发回被控端。被控端导入后将建立 UDP 直连。	Send the reply code to the host to establish a direct UDP connection.
+UDP 已直连（{0}）。如果对方首次连接，请在本机输入对方显示的 PIN。	UDP connected ({0}). For first-time pairing, enter the PIN shown on the controller.
+UDP 已直连（{0}）。点「进入桌面」开始。	UDP connected ({0}). Select Open desktop to start.
+UDP 直连已断开。	The direct UDP connection has ended.
+当前安装缺少 UDP 直连组件。	The direct UDP component is missing from this installation.
+无法启动 UDP 直连组件。	Could not start the direct UDP component.
+当前网络未取得可用于直连的公网 IPv6 地址。	No public IPv6 address is available for a direct connection on this network.
+无法获取可用的 UDP 直连地址。请检查网络。	No address is available for a direct UDP connection. Check the network.
+UDP 直连失败。请检查两端网络是否允许直连。	The direct UDP connection failed. Check whether both networks allow direct connections.
+确认连接	Confirm connection
+IPv4 UDP 已直连（{0}）。如果对方首次连接，请在本机输入对方显示的 PIN。	IPv4 UDP connected ({0}). For a first connection, enter the PIN shown on the other PC.
+IPv4 UDP 已直连（{0}）。点「进入桌面」开始。	IPv4 UDP connected ({0}). Open the desktop to begin.

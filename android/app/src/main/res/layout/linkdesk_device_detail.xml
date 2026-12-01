@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/linkdeskDeviceDetail" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@color/linkdesk_background" android:orientation="vertical" android:visibility="gone">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="58dp"
+        android:orientation="horizontal" android:gravity="center_vertical" android:background="@color/linkdesk_bar">
+        <Button android:id="@+id/linkdeskDetailBack" android:layout_width="wrap_content" android:layout_height="match_parent"
+            android:text="@string/linkdesk_back" android:textAllCaps="false" android:textColor="@color/linkdesk_orange"
+            style="?android:attr/borderlessButtonStyle" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="@string/linkdesk_brand" android:textStyle="bold" android:textSize="17sp"
+            android:textColor="@color/linkdesk_text" />
+    </LinearLayout>
+    <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:fillViewport="false" android:clipToPadding="false">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:padding="16dp">
+            <TextView android:id="@+id/linkdeskDetailName" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:textColor="@color/linkdesk_text" android:textSize="27sp" android:textStyle="bold"
+                android:maxLines="2" android:ellipsize="end" />
+            <TextView android:id="@+id/linkdeskDetailStatus" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:textColor="@color/linkdesk_orange" android:textSize="14sp" android:layout_marginTop="5dp"
+                android:layout_marginBottom="14dp" />
+            <FrameLayout android:id="@+id/linkdeskHero" android:layout_width="match_parent" android:layout_height="206dp"
+                android:background="@drawable/linkdesk_banner_surface" android:clipToOutline="true">
+                <ImageView android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop"
+                    android:src="@drawable/linkdesk_desktop_banner" android:importantForAccessibility="no" />
+                <View android:layout_width="match_parent" android:layout_height="match_parent" android:background="#22000000"
+                    android:importantForAccessibility="no" />
+                <Button android:id="@+id/linkdeskHeroAction" android:layout_width="match_parent" android:layout_height="match_parent"
+                    android:gravity="bottom|center_horizontal" android:paddingBottom="25dp"
+                    android:foreground="?android:attr/selectableItemBackground" android:background="@android:color/transparent"
+                    android:textColor="@android:color/white" android:textStyle="bold" android:textSize="18sp"
+                    android:textAllCaps="false" android:text="@string/linkdesk_open_desktop" />
+            </FrameLayout>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="18dp"
+                android:text="@string/linkdesk_quick_launch" android:textSize="17sp" android:textStyle="bold"
+                android:textColor="@color/linkdesk_text" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp"
+                android:background="@drawable/linkdesk_card" android:padding="8dp" android:orientation="horizontal">
+                <Button android:id="@+id/linkdeskDetailApps" android:layout_width="0dp" android:layout_height="48dp"
+                    android:layout_weight="1" android:text="@string/linkdesk_apps" android:textAllCaps="false"
+                    android:textColor="@color/linkdesk_text" style="?android:attr/borderlessButtonStyle" />
+                <Button android:id="@+id/linkdeskDetailWake" android:layout_width="0dp" android:layout_height="48dp"
+                    android:layout_weight="1" android:text="@string/linkdesk_wake" android:textAllCaps="false"
+                    android:textColor="@color/linkdesk_text" style="?android:attr/borderlessButtonStyle" />
+            </LinearLayout>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp"
+                android:textColor="@color/linkdesk_muted" android:textSize="14sp" android:text="@string/linkdesk_input_hint" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

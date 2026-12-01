@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "LinkDesk remote desktop"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "LinkDesk remote desktop"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "LinkDesk"
+    }
+  ]
+}
