@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="linkdesk_background">#FDF8F4</color>
+    <color name="linkdesk_background">#FFF5EC</color>
     <color name="linkdesk_bar">#F7EEE7</color>
-    <color name="linkdesk_tint">#FCEDE3</color>
+    <color name="linkdesk_tint">#F8E1D3</color>
     <color name="linkdesk_line">#EADCD3</color>
-    <color name="linkdesk_text">#241D19</color>
-    <color name="linkdesk_muted">#746258</color>
-    <color name="linkdesk_orange">#BC4213</color>
+    <color name="linkdesk_text">#1A1A1A</color>
+    <color name="linkdesk_muted">#6B7280</color>
+    <color name="linkdesk_orange">#B84319</color>
     <color name="linkdesk_focus">#33BC4213</color>
     <style name="LinkDeskTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/linkdesk_background</item>
         <item name="android:colorAccent">@color/linkdesk_orange</item>
+        <item name="android:textColorPrimary">@color/linkdesk_text</item>
+        <item name="android:textColorSecondary">@color/linkdesk_muted</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@color/linkdesk_bar</item>
         <item name="android:windowLightStatusBar">true</item>
@@ -36,7 +38,7 @@
     </string-array>
     <string name="linkdesk_help">Connection help</string>
     <string name="linkdesk_remote_networks">Remote network</string>
-    <string name="linkdesk_empty_title">Add your computer</string>
+    <string name="linkdesk_empty_title">No devices yet</string>
     <string name="linkdesk_empty_hint">Open LinkDesk on your computer and enter its address here. Computers on the same network may also appear automatically.</string>
     <string name="linkdesk_pc_status_online">Online</string>
     <string name="linkdesk_pc_status_pair">Pairing required</string>
@@ -44,6 +46,7 @@
     <string name="linkdesk_pc_status_checking">Checking connection</string>
     <string name="linkdesk_back">Back</string>
     <string name="linkdesk_open_desktop">Enter desktop</string>
+    <string name="linkdesk_reconnect_desktop">Reconnect and enter desktop</string>
     <string name="linkdesk_pair">Pair computer</string>
     <string name="linkdesk_apps">App list</string>
     <string name="linkdesk_wake">Wake</string>
@@ -55,6 +58,105 @@
     <string name="linkdesk_help_legacy_host">Open LinkDesk on the computer and enable incoming connections. Then add or refresh that computer here.</string>
     <string name="linkdesk_self_hosted_relay">LinkDesk self-hosted relay</string>
     <string name="linkdesk_connection_code">Connection code</string>
+    <string name="linkdesk_direct_code_invalid">Paste the full LD-F-, LD-R-, or LD-D- invitation from the host.</string>
+    <string name="linkdesk_direct_opening">Connecting directly…</string>
+    <string name="linkdesk_direct_searching">Looking for the saved invitation…</string>
+    <string name="linkdesk_direct_checking_udp">Host invitation found. Checking direct UDP…</string>
+    <string name="linkdesk_direct_no_offer">No host invitation is available right now. LinkDesk will retry.</string>
+    <string name="linkdesk_direct_no_network">Waiting for this device to reconnect to a network.</string>
+    <string name="linkdesk_stream_control">Remote control</string>
+    <string name="linkdesk_stream_view_only">View only</string>
+    <string name="linkdesk_stream_keyboard">Keyboard</string>
+    <string name="linkdesk_stream_native_touch">Touch</string>
+    <string name="linkdesk_stream_native_touch_description">Direct touchscreen mode</string>
+    <string name="linkdesk_stream_small_window">Small window</string>
+    <string name="linkdesk_stream_small_window_unavailable">Picture-in-picture is unavailable right now.</string>
+    <string name="linkdesk_stream_performance">Stats</string>
+    <string name="linkdesk_stream_show_performance">Show performance stats</string>
+    <string name="linkdesk_stream_collecting_performance">Collecting performance stats…</string>
+    <string name="linkdesk_mouse_open">Mouse</string>
+    <string name="linkdesk_mouse_left">Left</string>
+    <string name="linkdesk_mouse_right">Right</string>
+    <string name="linkdesk_mouse_middle">Middle</string>
+    <string name="linkdesk_mouse_wheel">Wheel</string>
+    <string name="linkdesk_mouse_wheel_hint">Mouse wheel. Hold to scroll in four directions.</string>
+    <string name="linkdesk_mouse_wheel_pad">Four-way scroll pad</string>
+    <string name="linkdesk_mouse_drag">Move</string>
+    <string name="linkdesk_mouse_pointer">Click position. Drag to move the mouse.</string>
+    <string name="linkdesk_mouse_close">Collapse mouse</string>
+    <string name="linkdesk_mouse_close_wheel">Close scroll pad</string>
+    <item name="linkdeskMouseCompact" type="id" />
+    <item name="linkdeskMousePanel" type="id" />
+    <item name="linkdeskMouseLeft" type="id" />
+    <item name="linkdeskMouseRight" type="id" />
+    <item name="linkdeskMouseMiddle" type="id" />
+    <item name="linkdeskMouseWheel" type="id" />
+    <item name="linkdeskMouseWheelPad" type="id" />
+    <item name="linkdeskMouseGrip" type="id" />
+    <item name="linkdeskMousePointer" type="id" />
+    <item name="linkdeskMouseClose" type="id" />
+    <string name="linkdesk_stream_computer_keyboard">Computer keyboard</string>
+    <string name="linkdesk_keyboard_typing">Typing</string>
+    <string name="linkdesk_keyboard_functions">Function keys</string>
+    <string name="linkdesk_keyboard_close">Close keyboard</string>
+    <string name="linkdesk_keyboard_space">Space</string>
+    <string name="linkdesk_keyboard_backspace">Backspace</string>
+    <string name="linkdesk_keyboard_enter">Enter</string>
+    <string name="linkdesk_keyboard_left">Left arrow</string>
+    <string name="linkdesk_keyboard_up">Up arrow</string>
+    <string name="linkdesk_keyboard_down">Down arrow</string>
+    <string name="linkdesk_keyboard_right">Right arrow</string>
+    <string name="linkdesk_stream_soft_keyboard">Toggle device keyboard</string>
+    <string name="linkdesk_stream_local_paste">Paste text from this device</string>
+    <string name="linkdesk_stream_select_all">Select all (Ctrl+A)</string>
+    <string name="linkdesk_stream_copy">Copy on computer (Ctrl+C)</string>
+    <string name="linkdesk_stream_remote_paste">Paste on computer (Ctrl+V)</string>
+    <string name="linkdesk_stream_undo">Undo (Ctrl+Z)</string>
+    <string name="linkdesk_stream_switch_window">Switch window (Alt+Tab)</string>
+    <string name="linkdesk_stream_show_desktop">Show desktop (Win+D)</string>
+    <string name="linkdesk_stream_task_view">Task view (Win+Tab)</string>
+    <string name="linkdesk_stream_release_keys">Release all keyboard keys to use a shortcut.</string>
+    <string name="linkdesk_stream_clipboard_empty">There is no text in this device’s clipboard.</string>
+    <string name="linkdesk_stream_clipboard_too_large">Clipboard text exceeds the 4 KB limit.</string>
+    <string name="linkdesk_stream_clipboard_send_failed">Could not send the text. Release any held keys and try again.</string>
+    <string name="linkdesk_stream_copy_host_clipboard">Copy shared PC text</string>
+    <string name="linkdesk_stream_host_clipboard_copied">PC text copied to this device.</string>
+    <string name="linkdesk_stream_host_clipboard_unavailable">Open Receive Direct on the PC and choose Share clipboard text.</string>
+    <string name="linkdesk_stream_host_clipboard_failed">Could not copy the shared PC text.</string>
+    <string name="linkdesk_stream_send_device_clipboard">Send clipboard text to PC</string>
+    <string name="linkdesk_stream_share_clipboard_too_large">Clipboard text exceeds the 16 KB limit.</string>
+    <string name="linkdesk_stream_send_device_clipboard_done">Text sent. Choose Copy received text on the PC.</string>
+    <string name="linkdesk_stream_send_device_clipboard_denied">Open Receive Direct on the PC and allow one text transfer.</string>
+    <string name="linkdesk_stream_send_device_clipboard_failed">Could not send clipboard text to the PC.</string>
+    <string name="linkdesk_direct_failed">The direct connection is unavailable. Check that the host invitation is still active.</string>
+    <string name="linkdesk_direct_udp_failed">The host invitation was found, but your network could not establish a direct UDP connection.</string>
+    <string name="linkdesk_direct_secure_failed">The direct path reached the host, but the security handshake failed.</string>
+    <string name="linkdesk_file_transfer">File transfer</string>
+    <string name="linkdesk_file_download">Download shared file</string>
+    <string name="linkdesk_file_download_resume">Resume download</string>
+    <string name="linkdesk_folder_download">Download shared folder</string>
+    <string name="linkdesk_folder_resume">Resume folder download</string>
+    <string name="linkdesk_folder_saving">Saving verified folder…</string>
+    <string name="linkdesk_folder_saved">Folder saved.</string>
+    <string name="linkdesk_folder_upload">Upload folder</string>
+    <string name="linkdesk_folder_upload_resume">Resume folder upload</string>
+    <string name="linkdesk_folder_upload_interrupted">Folder upload stopped. Reconnect to this computer to resume.</string>
+    <string name="linkdesk_folder_uploaded">The computer received and verified the folder.</string>
+    <string name="linkdesk_batch_upload">Upload multiple files</string>
+    <string name="linkdesk_batch_upload_resume">Resume batch upload</string>
+    <string name="linkdesk_batch_upload_interrupted">The batch is saved for retry. Allow folder uploads on the computer, then choose Resume batch upload.</string>
+    <string name="linkdesk_batch_uploaded">The computer received and verified the complete batch.</string>
+    <string name="linkdesk_file_download_interrupted">Download interrupted. Reconnect to this computer to resume.</string>
+    <string name="linkdesk_file_upload">Upload file</string>
+    <string name="linkdesk_file_upload_resume">Resume upload</string>
+    <string name="linkdesk_file_upload_interrupted">The upload stopped. You can resume it from File transfer.</string>
+    <string name="linkdesk_file_picker_unavailable">The system file picker is unavailable.</string>
+    <string name="linkdesk_file_verifying">Verifying file…</string>
+    <string name="linkdesk_file_uploaded">The host received and verified the file.</string>
+    <string name="linkdesk_file_cancelled">Transfer cancelled.</string>
+    <string name="linkdesk_file_failed">File transfer failed. Check the direct connection, the host’s file permissions and available space.</string>
+    <string name="linkdesk_file_saving">Saving verified file…</string>
+    <string name="linkdesk_file_saved">File saved.</string>
     <string name="linkdesk_relay_enrollment">Relay enrollment JSON</string>
     <string name="linkdesk_relay_connect">Connect</string>
     <string name="linkdesk_relay_opening">Connecting to the relay…</string>
@@ -70,9 +172,10 @@
     <string name="linkdesk_guide_host_title">Set up the Windows host</string>
     <string name="linkdesk_guide_host">Open LinkDesk on the computer you want to control. Go to Remote assistance and enable incoming connections. On first use, open Local management to create the host credentials.</string>
     <string name="linkdesk_guide_pc_title">Computer to computer</string>
-    <string name="linkdesk_guide_pc">On the same network, add the host’s local address under All devices. Across networks, open Remote networks → Use connection code on the host, import the relay settings, and generate a code. On the controlling PC, open the same page, import its settings, enter the code and choose Pair with code.</string>
+    <string name="linkdesk_guide_pc">On the same network, add the host’s local address under All devices. Across networks, open Receive direct connections on the host, create an invitation, and enter it under Use connection code on the controlling computer.</string>
     <string name="linkdesk_guide_phone_title">Phone to computer</string>
-    <string name="linkdesk_guide_phone">On the same Wi-Fi, use Add device and enter the computer’s local address. On mobile data or another Wi-Fi, use Enter connection code and paste the code from the host. Paste the relay settings on first use.</string>
+    <string name="linkdesk_guide_phone">Use Enter connection code and paste the invitation shown on the host. A fixed device invitation is saved after pairing, so you can open the computer from the device list next time.</string>
     <string name="linkdesk_guide_wan_title">Finish pairing and open the desktop</string>
-    <string name="linkdesk_guide_wan">On the host, open Remote assistance → Pairing verification and enter the PIN shown on the controlling device. Then choose Enter desktop on that device. Across networks, keep the host awake and sharing, and make sure both devices can reach the same public relay. The connection code identifies the share; the PIN approves the first pairing.</string>
+    <string name="linkdesk_guide_wan">Choose Enter desktop after the connection is ready. LinkDesk verifies the computer and pairs automatically when you use a direct invitation. When adding a local address, enter the displayed PIN in the Windows host’s pairing page.</string>
+    <string name="linkdesk_restoring_desktop">Reconnecting to your remote desktop…</string>
 </resources>

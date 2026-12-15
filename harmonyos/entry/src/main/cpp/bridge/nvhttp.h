@@ -24,7 +24,7 @@ struct HostInfo {
     std::string uniqueId;
     std::string pairedIdentity;
     std::string state;
-    int pairStatus = 0;
+    int pairStatus = -1; // A plaintext reply cannot report pairing status.
     int httpsPort = 47984;
     int externalPort = 47989;
     int serverCodecModeSupport = 0;
@@ -32,7 +32,7 @@ struct HostInfo {
     std::string error;
 };
 
-HostInfo GetServerInfo(const std::string& host, int timeoutMs);
+HostInfo GetServerInfo(const std::string& host, int timeoutMs, bool pairedOnly = false);
 
 struct AppEntry {
     int id = 0;

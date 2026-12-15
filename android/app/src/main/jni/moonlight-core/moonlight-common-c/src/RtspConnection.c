@@ -91,6 +91,7 @@ static bool initializeRtspRequest(PRTSP_MESSAGE msg, char* command, char* target
 }
 
 #define ENCRYPTED_RTSP_BIT 0x80000000
+#define RTSP_TRUNCATED_RECORD (-10450)
 
 typedef struct _ENC_RTSP_HEADER {
     uint32_t typeAndLength; // BE
@@ -153,7 +154,7 @@ static char* sealRtspMessage(PRTSP_MESSAGE request, int* messageLen) {
     return (char*)encryptedMessage;
 }
 
-static bool unsealRtspMessage(char* rawMessage, int rawMessageLen, PRTSP_MESSAGE response) {
+static bool unsealRtspMessage(char* rawMessage, int rawMessageLen, PRTSP_MESSAGE response, int* error) {
     char* decryptedMessage;
     int decryptedMessageLen;
     bool success;
@@ -186,7 +187,10 @@ static bool unsealRtspMessage(char* rawMessage, int rawMessageLen, PRTSP_MESSAGE
 
         len = typeAndLen & ~ENCRYPTED_RTSP_BIT;
         if (len + sizeof(ENC_RTSP_HEADER) > (uint32_t)rawMessageLen) {
-            Limelog("Rejecting partial encrypted RTSP message\n");
+            // Reject incomplete ciphertext before parsing or decrypting it.
+            Limelog("Rejecting partial encrypted RTSP message (got %d bytes, expected %u plus header)\n",
+                    rawMessageLen, (unsigned)len);
+            *error = RTSP_TRUNCATED_RECORD;
             return false;
         }
         else if (len + sizeof(ENC_RTSP_HEADER) < (uint32_t)rawMessageLen) {
@@ -501,7 +505,7 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
     }
 
     // Decrypt (if necessary) and deserialize the RTSP response
-    ret = unsealRtspMessage(responseBuffer, offset, response);
+    ret = unsealRtspMessage(responseBuffer, offset, response, error);
 
 Exit:
     if (serializedMessage != NULL) {
@@ -527,7 +531,23 @@ static bool transactRtspMessage(PRTSP_MESSAGE request, PRTSP_MESSAGE response, b
         return transactRtspMessageEnet(request, response, expectingPayload, error);
     }
     else {
-        return transactRtspMessageTcp(request, response, error);
+        bool ok = transactRtspMessageTcp(request, response, error);
+        // LinkDesk/Sunshine answers these capability and port queries without
+        // starting media. Keep the pending launch and its key, but use a new
+        // socket and a fresh encrypted sequence number for each retry.
+        // Never retry authentication failures, ANNOUNCE or PLAY here.
+        const char* method = request->message.request.command;
+        if (!ok && *error == RTSP_TRUNCATED_RECORD && IS_SUNSHINE() &&
+                (!strcmp(method, "OPTIONS") || !strcmp(method, "DESCRIBE") || !strcmp(method, "SETUP"))) {
+            for (int retry = 0; retry < 2 && !ConnectionInterrupted; retry++) {
+                PltSleepMs(50 * (retry + 1));
+                if (ConnectionInterrupted) break;
+                ok = transactRtspMessageTcp(request, response, error);
+                if (ok || *error != RTSP_TRUNCATED_RECORD) break;
+            }
+            if (ok) Limelog("Recovered truncated RTSP %s response\n", method);
+        }
+        return ok;
     }
 }
 

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:background="@drawable/linkdesk_bottom_sheet"
+    android:orientation="vertical" android:padding="16dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp"
+        android:gravity="center_vertical" android:orientation="horizontal">
+        <Space android:layout_width="48dp" android:layout_height="1dp" />
+        <TextView android:id="@+id/linkdeskSheetTitle" android:layout_width="0dp"
+            android:layout_height="wrap_content" android:layout_weight="1"
+            android:gravity="center" android:textColor="@color/linkdesk_text"
+            android:textSize="18sp" android:textStyle="bold" android:accessibilityHeading="true" />
+        <Button android:id="@+id/linkdeskSheetClose" style="@style/LinkDeskTextAction"
+            android:layout_width="48dp" android:layout_height="48dp"
+            android:background="@drawable/linkdesk_tinted_button" android:text="×" android:textSize="22sp"
+            android:contentDescription="@android:string/cancel" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/linkdeskSheetEntry" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+        <EditText android:id="@+id/linkdeskAddAddress" style="@style/LinkDeskConnectionInput" />
+        <Button android:id="@+id/linkdeskAddConfirm" style="@style/LinkDeskConnectButton"
+            android:text="@string/linkdesk_add_pc" />
+    </LinearLayout>
+    <ListView android:id="@+id/linkdeskSheetDevices" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="8dp"
+        android:divider="@color/linkdesk_line" android:dividerHeight="1dp" android:visibility="gone" />
+    <TextView android:id="@+id/linkdeskSheetEmpty" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:gravity="center" android:padding="16dp"
+        android:textColor="@color/linkdesk_muted" android:textSize="15sp" android:visibility="gone" />
+</LinearLayout>

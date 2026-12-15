@@ -30,8 +30,11 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
+import com.limelight.ui.ComputerKeyboardView;
 import com.limelight.ui.StreamView;
+import com.limelight.ui.VirtualMouseView;
 import com.limelight.utils.Dialog;
+import com.limelight.utils.LinkDeskDirect;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
@@ -42,6 +45,8 @@ import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.app.Service;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -73,15 +78,28 @@ import android.view.View.OnGenericMotionListener;
 import android.view.View.OnSystemUiVisibilityChangeListener;
 import android.view.View.OnTouchListener;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.widget.Switch;
+import android.util.Base64;
+
+import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -108,6 +126,30 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private static final int STYLUS_UP_DEAD_ZONE_RADIUS = 50;
 
     private static final int THREE_FINGER_TAP_THRESHOLD = 300;
+    private static final int MAX_STREAM_PASTE_BYTES = 4096;
+
+    private enum StreamShortcut {
+        SELECT_ALL(R.string.linkdesk_stream_select_all, KeyEvent.KEYCODE_CTRL_LEFT, KeyboardPacket.MODIFIER_CTRL, KeyEvent.KEYCODE_A),
+        COPY(R.string.linkdesk_stream_copy, KeyEvent.KEYCODE_CTRL_LEFT, KeyboardPacket.MODIFIER_CTRL, KeyEvent.KEYCODE_C),
+        PASTE(R.string.linkdesk_stream_remote_paste, KeyEvent.KEYCODE_CTRL_LEFT, KeyboardPacket.MODIFIER_CTRL, KeyEvent.KEYCODE_V),
+        UNDO(R.string.linkdesk_stream_undo, KeyEvent.KEYCODE_CTRL_LEFT, KeyboardPacket.MODIFIER_CTRL, KeyEvent.KEYCODE_Z),
+        SWITCH_WINDOW(R.string.linkdesk_stream_switch_window, KeyEvent.KEYCODE_ALT_LEFT, KeyboardPacket.MODIFIER_ALT, KeyEvent.KEYCODE_TAB),
+        SHOW_DESKTOP(R.string.linkdesk_stream_show_desktop, KeyEvent.KEYCODE_META_LEFT, KeyboardPacket.MODIFIER_META, KeyEvent.KEYCODE_D),
+        TASK_VIEW(R.string.linkdesk_stream_task_view, KeyEvent.KEYCODE_META_LEFT, KeyboardPacket.MODIFIER_META, KeyEvent.KEYCODE_TAB),
+        LOCK_PC(R.string.linkdesk_stream_lock, KeyEvent.KEYCODE_META_LEFT, KeyboardPacket.MODIFIER_META, KeyEvent.KEYCODE_L);
+
+        final int label;
+        final int modifierKey;
+        final byte modifierMask;
+        final int key;
+
+        StreamShortcut(int label, int modifierKey, byte modifierMask, int key) {
+            this.label = label;
+            this.modifierKey = modifierKey;
+            this.modifierMask = modifierMask;
+            this.key = key;
+        }
+    }
 
     private ControllerHandler controllerHandler;
     private KeyboardTranslator keyboardTranslator;
@@ -121,6 +163,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean displayedFailureDialog = false;
     private boolean connecting = false;
     private boolean connected = false;
+    private static int activeFixedStreams;
+    private boolean usingFixedStream;
+    private boolean resumeOnStop;
+    static final String EXTRA_RESUME_VIEW_ONLY = "LinkDeskResumeViewOnly";
+
+    static boolean hasActiveFixedStream() {
+        return activeFixedStreams != 0;
+    }
     private boolean autoEnterPip = false;
     private boolean surfaceCreated = false;
     private boolean attemptedConnection = false;
@@ -146,6 +196,29 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private TextView notificationOverlayView;
     private int requestedNotificationOverlayVisibility = View.GONE;
     private TextView performanceOverlayView;
+    private boolean performanceExpanded;
+    private VirtualMouseView virtualMouse;
+    private View streamControls;
+    private View toolsToggle;
+    private View toolRail;
+    private ScrollView operationPanel;
+    private View operationSection;
+    private boolean streamNetworkWarnings;
+    private View keyboardActionsButton;
+    private View keyboardPanel;
+    private EditText keyboardText;
+    private FrameLayout computerKeyboardContainer;
+    private ComputerKeyboardView computerKeyboard;
+    private Switch viewOnlyToggle;
+    private Switch nativeTouchToggle;
+    private Switch virtualMouseToggle;
+    private Switch streamStatsToggle;
+    private AndroidAudioRenderer audioRenderer;
+    private boolean manualOrientation;
+    private boolean nativeTouchGesture;
+    private String clipboardInvitation;
+    private boolean clipboardRequestPending;
+    private static final String NATIVE_TOUCH_PREF = "nativeTouchMode";
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
@@ -271,6 +344,135 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         notificationOverlayView = findViewById(R.id.notificationOverlay);
 
         performanceOverlayView = findViewById(R.id.performanceOverlay);
+        performanceExpanded = prefConfig.enablePerfOverlay;
+        streamStatsToggle = findViewById(R.id.linkdeskStreamStats);
+        streamStatsToggle.setChecked(performanceExpanded);
+        streamStatsToggle.setOnCheckedChangeListener((button, checked) -> {
+            performanceExpanded = checked;
+            updatePerformanceLabel();
+            showPerformanceOverlay();
+        });
+        updatePerformanceLabel();
+        performanceOverlayView.setOnClickListener(view -> streamStatsToggle.setChecked(!performanceExpanded));
+        streamControls = findViewById(R.id.linkdeskStreamControls);
+        toolsToggle = findViewById(R.id.linkdeskToolsToggle);
+        toolRail = findViewById(R.id.linkdeskToolRail);
+        operationPanel = findViewById(R.id.linkdeskOperationPanel);
+        findViewById(R.id.linkdeskToolScrim).setOnClickListener(view -> setToolsExpanded(false));
+        toolsToggle.setOnClickListener(view -> setToolsExpanded(toolRail.getVisibility() != View.VISIBLE));
+        findViewById(R.id.linkdeskRailClose).setOnClickListener(view -> setToolsExpanded(false));
+        findViewById(R.id.linkdeskOperations).setOnClickListener(view ->
+                showOperations(operationPanel.getVisibility() != View.VISIBLE));
+        findViewById(R.id.linkdeskOperationClose).setOnClickListener(view -> showOperations(false));
+        findViewById(R.id.linkdeskOperationBack).setOnClickListener(view -> showOperationSection(0, 0));
+        bindOperationSection(R.id.linkdeskOpenDisplay, R.id.linkdeskDisplayPage, R.string.linkdesk_stream_display);
+        bindOperationSection(R.id.linkdeskOpenSecurity, R.id.linkdeskSecurityPage, R.string.linkdesk_stream_security);
+        bindOperationSection(R.id.linkdeskOpenPeripherals, R.id.linkdeskPeripheralsPage, R.string.linkdesk_stream_peripherals);
+        bindOperationSection(R.id.linkdeskOpenMore, R.id.linkdeskMorePage, R.string.linkdesk_stream_more);
+        bindOperationSection(R.id.linkdeskOpenSystem, R.id.linkdeskSystemPage, R.string.linkdesk_stream_system);
+        findViewById(R.id.linkdeskPeripheralsKeyboard).setOnClickListener(view -> {
+            showKeyboard();
+            if (keyboardPanel.getVisibility() == View.VISIBLE) selectKeyboardTab(2);
+        });
+        bindSystemShortcut(R.id.linkdeskShortcutDesktop, StreamShortcut.SHOW_DESKTOP);
+        bindSystemShortcut(R.id.linkdeskShortcutWindows, StreamShortcut.TASK_VIEW);
+        bindSystemShortcut(R.id.linkdeskShortcutLock, StreamShortcut.LOCK_PC);
+        Switch stretch = findViewById(R.id.linkdeskStreamStretch);
+        stretch.setChecked(prefConfig.stretchVideo);
+        stretch.setOnCheckedChangeListener((button, enabled) -> {
+            cancelScreenTouches();
+            prefConfig.stretchVideo = enabled;
+            streamView.setDesiredAspectRatio(enabled ? 0 : (double) prefConfig.width / prefConfig.height);
+        });
+        Switch networkWarnings = findViewById(R.id.linkdeskStreamNetworkWarnings);
+        streamNetworkWarnings = !prefConfig.disableWarnings;
+        networkWarnings.setChecked(streamNetworkWarnings);
+        networkWarnings.setOnCheckedChangeListener((button, enabled) -> {
+            streamNetworkWarnings = enabled;
+            if (!enabled) {
+                requestedNotificationOverlayVisibility = View.GONE;
+                notificationOverlayView.setVisibility(View.GONE);
+            }
+        });
+        findViewById(R.id.linkdeskStreamFullscreen).setOnClickListener(view -> {
+            setToolsExpanded(false);
+            hideSystemUi(0);
+        });
+        findViewById(R.id.linkdeskStreamRotate).setOnClickListener(view -> {
+            manualOrientation = true;
+            boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+            setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+                    : ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
+        });
+        View sound = findViewById(R.id.linkdeskStreamSound);
+        sound.setSelected(true);
+        sound.setOnClickListener(view -> {
+            view.setSelected(!view.isSelected());
+            audioRenderer.setMuted(!view.isSelected());
+        });
+        findViewById(R.id.linkdeskStreamDesktop).setOnClickListener(view -> {
+            sendShortcut(StreamShortcut.SHOW_DESKTOP);
+            setToolsExpanded(false);
+        });
+        findViewById(R.id.linkdeskStreamWindows).setOnClickListener(view -> {
+            sendShortcut(StreamShortcut.TASK_VIEW);
+            setToolsExpanded(false);
+        });
+        findViewById(R.id.linkdeskStreamDisconnect).setOnClickListener(view -> finish());
+        View.OnLayoutChangeListener limitStatsWidth = (view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> {
+            int displayWidth = backgroundTouchView.getWidth();
+            if (displayWidth > 0) {
+                float density = getResources().getDisplayMetrics().density;
+                int available = displayWidth - Math.round(100 * density);
+                int maxWidth = Math.max(Math.round(48 * density), available);
+                if (performanceOverlayView.getMaxWidth() != maxWidth) {
+                    performanceOverlayView.setMaxWidth(maxWidth);
+                }
+                int preferredWidth = Math.min(Math.round(405 * density),
+                        Math.max(Math.round(250 * density), Math.round(displayWidth * 0.32f)));
+                int panelWidth = Math.min(preferredWidth, displayWidth - Math.round(60 * density));
+                if (panelWidth > 0 && operationPanel.getLayoutParams().width != panelWidth) {
+                    operationPanel.getLayoutParams().width = panelWidth;
+                    operationPanel.requestLayout();
+                }
+            }
+        };
+        backgroundTouchView.addOnLayoutChangeListener(limitStatsWidth);
+        keyboardActionsButton = findViewById(R.id.linkdeskKeyboardActions);
+        keyboardActionsButton.setOnClickListener(view -> {
+            if (!hideComputerKeyboard()) showKeyboard();
+        });
+        keyboardPanel = findViewById(R.id.linkdeskKeyboardPanel);
+        keyboardText = findViewById(R.id.linkdeskKeyboardText);
+        computerKeyboardContainer = findViewById(R.id.linkdeskComputerKeyboardContainer);
+        configureKeyboard();
+        viewOnlyToggle = findViewById(R.id.linkdeskViewOnly);
+        viewOnlyToggle.setOnCheckedChangeListener((button, enabled) -> setViewOnly(enabled));
+        findViewById(R.id.linkdeskViewOnlyTile).setOnClickListener(view -> viewOnlyToggle.toggle());
+        nativeTouchToggle = findViewById(R.id.linkdeskNativeTouch);
+        nativeTouchToggle.setChecked(getPreferences(MODE_PRIVATE).getBoolean(NATIVE_TOUCH_PREF, false));
+        nativeTouchToggle.setOnCheckedChangeListener((button, enabled) -> {
+            if (!connected) return;
+            cancelScreenTouches();
+            getPreferences(MODE_PRIVATE).edit().putBoolean(NATIVE_TOUCH_PREF, enabled).apply();
+            refreshPointerControls();
+        });
+        virtualMouseToggle = findViewById(R.id.linkdeskStreamVirtualMouse);
+        virtualMouseToggle.setChecked(getPreferences(MODE_PRIVATE).getBoolean("virtualMouse", true));
+        virtualMouseToggle.setOnCheckedChangeListener((button, enabled) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("virtualMouse", enabled).apply();
+            refreshPointerControls();
+        });
+        findViewById(R.id.linkdeskScreenTouchMode).setOnClickListener(view -> setPointerMode(false));
+        findViewById(R.id.linkdeskPointerMode).setOnClickListener(view -> setPointerMode(true));
+        View smallWindowButton = findViewById(R.id.linkdeskPictureInPicture);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            smallWindowButton.setOnClickListener(view -> requestSmallWindow());
+        } else {
+            smallWindowButton.setVisibility(View.GONE);
+        }
 
         inputCaptureProvider = InputCaptureManager.getInputCaptureProvider(this, this);
 
@@ -311,6 +513,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         pcName = Game.this.getIntent().getStringExtra(EXTRA_PC_NAME);
 
         String host = Game.this.getIntent().getStringExtra(EXTRA_HOST);
+        if (LinkDeskDirect.ADDRESS.equals(host)) clipboardInvitation = LinkDeskDirect.currentCode();
+        usingFixedStream = LinkDeskDirect.isPersistentInvitation(clipboardInvitation);
+        if (usingFixedStream) activeFixedStreams++;
         int port = Game.this.getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
         int httpsPort = Game.this.getIntent().getIntExtra(EXTRA_HTTPS_PORT, 0); // 0 is treated as unknown
         int appId = Game.this.getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID);
@@ -366,11 +571,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             else {
                 Toast.makeText(this, "HDR requires Android 7.0 or later", Toast.LENGTH_LONG).show();
             }
-        }
-
-        // Check if the user has enabled performance stats overlay
-        if (prefConfig.enablePerfOverlay) {
-            performanceOverlayView.setVisibility(View.VISIBLE);
         }
 
         decoderRenderer = new MediaCodecDecoderRenderer(
@@ -486,23 +686,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 new ComputerDetails.AddressTuple(host, port),
                 httpsPort, uniqueId, config,
                 PlatformBinding.getCryptoProvider(this), serverCert);
+        Switch reverseScroll = findViewById(R.id.linkdeskReverseScroll);
+        boolean scrollReversed = getPreferences(MODE_PRIVATE).getBoolean("reverseScroll", false);
+        reverseScroll.setChecked(scrollReversed);
+        conn.setScrollReversed(scrollReversed);
+        reverseScroll.setOnCheckedChangeListener((button, enabled) -> {
+            conn.setScrollReversed(enabled);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("reverseScroll", enabled).apply();
+        });
+        virtualMouse = findViewById(R.id.linkdeskVirtualMouse);
+        virtualMouse.bind(streamView, conn, this::cancelScreenTouches);
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         keyboardTranslator = new KeyboardTranslator();
 
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(keyboardTranslator, null);
 
-        // Initialize touch contexts
-        for (int i = 0; i < touchContextMap.length; i++) {
-            if (!prefConfig.touchscreenTrackpad) {
-                touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView);
-            }
-            else {
-                touchContextMap[i] = new RelativeTouchContext(conn, i,
-                        REFERENCE_HORIZ_RES, REFERENCE_VERT_RES,
-                        streamView, prefConfig);
-            }
-        }
+        createTouchContexts();
+        audioRenderer = new AndroidAudioRenderer(this, prefConfig.enableAudioFx);
 
         if (prefConfig.onscreenController) {
             // create virtual onscreen controller
@@ -511,6 +712,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     this);
             virtualController.refreshLayout();
             virtualController.show();
+        }
+
+        if (getIntent().getBooleanExtra(EXTRA_RESUME_VIEW_ONLY, false)) {
+            viewOnlyToggle.setChecked(true);
         }
 
         if (prefConfig.usbDriver) {
@@ -579,53 +784,49 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         super.onConfigurationChanged(newConfig);
 
         // Set requested orientation for possible new screen size
-        setPreferredOrientationForCurrentDisplay();
+        if (!manualOrientation) setPreferredOrientationForCurrentDisplay();
 
         if (virtualController != null) {
             // Refresh layout of OSC for possible new screen size
             virtualController.refreshLayout();
+            if (conn.isViewOnly()) virtualController.hide();
         }
 
-        // Hide on-screen overlays in PiP mode
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (isInPictureInPictureMode()) {
-                isHidingOverlays = true;
+    }
 
-                if (virtualController != null) {
-                    virtualController.hide();
-                }
+    @Override
+    @TargetApi(Build.VERSION_CODES.O)
+    public void onPictureInPictureModeChanged(boolean inPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig);
+        isHidingOverlays = inPictureInPictureMode;
+        if (!connected) return;
 
-                performanceOverlayView.setVisibility(View.GONE);
-                notificationOverlayView.setVisibility(View.GONE);
-
-                // Disable sensors while in PiP mode
-                controllerHandler.disableSensors();
-
-                // Update GameManager state to indicate we're in PiP (still gaming, but interruptible)
-                UiHelper.notifyStreamEnteringPiP(this);
-            }
-            else {
-                isHidingOverlays = false;
-
-                // Restore overlays to previous state when leaving PiP
-
-                if (virtualController != null) {
-                    virtualController.show();
-                }
-
-                if (prefConfig.enablePerfOverlay) {
-                    performanceOverlayView.setVisibility(View.VISIBLE);
-                }
-
-                notificationOverlayView.setVisibility(requestedNotificationOverlayVisibility);
-
-                // Enable sensors again after exiting PiP
-                controllerHandler.enableSensors();
-
-                // Update GameManager state to indicate we're out of PiP (gaming, non-interruptible)
-                UiHelper.notifyStreamExitingPiP(this);
-            }
+        if (inPictureInPictureMode) {
+            // Keep the explicit view-only choice on the toggle. PiP suppresses
+            // input temporarily and releases keys and buttons held on the PC.
+            setViewOnly(true);
+            notificationOverlayView.setVisibility(View.GONE);
+            hideStreamControls();
+            UiHelper.notifyStreamEnteringPiP(this);
+        } else {
+            setViewOnly(viewOnlyToggle.isChecked());
+            showPerformanceOverlay();
+            notificationOverlayView.setVisibility(requestedNotificationOverlayVisibility);
+            streamControls.setVisibility(View.VISIBLE);
+            updatePipAutoEnter();
+            UiHelper.notifyStreamExitingPiP(this);
         }
+    }
+
+    @TargetApi(Build.VERSION_CODES.O)
+    private void requestSmallWindow() {
+        if (!connected || suppressPipRefCount != 0 || isFinishing()) return;
+        try {
+            if (enterPictureInPictureMode(getPictureInPictureParams(false))) return;
+        } catch (IllegalStateException | IllegalArgumentException | SecurityException e) {
+            LimeLog.warning("Picture-in-picture request failed: " + e.getClass().getSimpleName());
+        }
+        displayTransientMessage(getString(R.string.linkdesk_stream_small_window_unavailable));
     }
 
     @TargetApi(Build.VERSION_CODES.O)
@@ -749,6 +950,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // With Android native pointer capture, capture is lost when focus is lost,
         // so it must be requested again when focus is regained.
         inputCaptureProvider.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) cancelNativeTouchGesture();
+        if (!hasFocus && computerKeyboard != null) computerKeyboard.reset();
     }
 
     private boolean isRefreshRateEqualMatch(float refreshRate) {
@@ -1035,6 +1238,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (usingFixedStream) activeFixedStreams--;
 
         if (controllerHandler != null) {
             controllerHandler.destroy();
@@ -1062,6 +1266,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onPause() {
+        // Surface destruction may clear connected before onStop. An explicit
+        // exit (Back, Disconnect) is already finishing at this point.
+        resumeOnStop = connected && !isFinishing() && !isHidingOverlays && !displayedFailureDialog;
+        hideComputerKeyboard();
         if (isFinishing()) {
             // Stop any further input device notifications before we lose focus (and pointer capture)
             if (controllerHandler != null) {
@@ -1076,8 +1284,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    public void onBackPressed() {
+        if (hideComputerKeyboard()) return;
+        if (operationSection != null) showOperationSection(0, 0);
+        else if (operationPanel.getVisibility() == View.VISIBLE) showOperations(false);
+        else if (toolRail.getVisibility() == View.VISIBLE) setToolsExpanded(false);
+        else super.onBackPressed();
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
+        if (resumeOnStop && !isChangingConfigurations() && !isHidingOverlays) {
+            PcView.suspendDesktop(this, viewOnlyToggle.isChecked());
+        }
+        resumeOnStop = false;
 
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
@@ -1147,7 +1368,361 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         finish();
     }
 
+    private void setViewOnly(boolean enabled) {
+        if (enabled) cancelScreenTouches();
+        conn.setViewOnly(enabled);
+        refreshPointerControls();
+        keyboardActionsButton.setEnabled(!enabled);
+        findViewById(R.id.linkdeskStreamDesktop).setEnabled(!enabled);
+        findViewById(R.id.linkdeskStreamWindows).setEnabled(!enabled);
+        findViewById(R.id.linkdeskViewOnlyTile).setSelected(enabled);
+        findViewById(R.id.linkdeskShortcutDesktop).setEnabled(!enabled);
+        findViewById(R.id.linkdeskShortcutWindows).setEnabled(!enabled);
+        findViewById(R.id.linkdeskShortcutLock).setEnabled(!enabled);
+        findViewById(R.id.linkdeskPeripheralsKeyboard).setEnabled(!enabled);
+        ((TextView) findViewById(R.id.linkdeskOperationTitle)).setText(enabled
+                ? R.string.linkdesk_stream_view_only : R.string.linkdesk_stream_control);
+        if (enabled) {
+            hideComputerKeyboard();
+            modifierFlags = 0;
+            lastButtonState = 0;
+            controllerHandler.disableSensors();
+            if (virtualController != null) virtualController.hide();
+        } else if (!isHidingOverlays) {
+            controllerHandler.enableSensors();
+            if (virtualController != null) virtualController.show();
+        }
+        if (!isHidingOverlays) streamView.requestFocus();
+        setInputGrabState(!enabled && !isHidingOverlays);
+    }
+
+    private void cancelScreenTouches() {
+        cancelNativeTouchGesture();
+        for (TouchContext touch : touchContextMap) touch.cancelTouch();
+        threeFingerDownTime = 0;
+    }
+
+    private boolean isNativeTouchMode() {
+        return nativeTouchToggle.getVisibility() == View.VISIBLE && nativeTouchToggle.isChecked();
+    }
+
+    private void createTouchContexts() {
+        for (int i = 0; i < touchContextMap.length; i++) {
+            touchContextMap[i] = prefConfig.touchscreenTrackpad
+                    ? new RelativeTouchContext(conn, i, REFERENCE_HORIZ_RES, REFERENCE_VERT_RES, streamView, prefConfig)
+                    : new AbsoluteTouchContext(conn, i, streamView);
+        }
+    }
+
+    private void setPointerMode(boolean trackpad) {
+        if (!connected || conn.isViewOnly() || prefConfig.touchscreenTrackpad == trackpad) return;
+        cancelScreenTouches();
+        prefConfig.touchscreenTrackpad = trackpad;
+        createTouchContexts();
+        refreshPointerControls();
+    }
+
+    private void refreshPointerControls() {
+        boolean canControl = connected && !conn.isViewOnly() && !isHidingOverlays;
+        boolean trackpad = prefConfig.touchscreenTrackpad;
+        nativeTouchToggle.setVisibility(!trackpad && MoonBridge.hasNativeTouch() ? View.VISIBLE : View.GONE);
+        nativeTouchToggle.setEnabled(canControl);
+        virtualMouseToggle.setEnabled(canControl);
+        View touchMode = findViewById(R.id.linkdeskScreenTouchMode);
+        View pointerMode = findViewById(R.id.linkdeskPointerMode);
+        touchMode.setSelected(!trackpad);
+        pointerMode.setSelected(trackpad);
+        touchMode.setEnabled(canControl);
+        pointerMode.setEnabled(canControl);
+        virtualMouse.setAvailable(canControl && virtualMouseToggle.isChecked() && !prefConfig.onscreenController &&
+                operationPanel.getVisibility() != View.VISIBLE);
+    }
+
+    private void hideStreamControls() {
+        cancelNativeTouchGesture();
+        hideComputerKeyboard();
+        setToolsExpanded(false);
+        streamControls.setVisibility(View.GONE);
+        performanceOverlayView.setVisibility(View.GONE);
+        if (virtualMouse != null) virtualMouse.setAvailable(false);
+        if (decoderRenderer != null) decoderRenderer.setPerfOverlayEnabled(false);
+    }
+
+    private void setToolsExpanded(boolean expanded) {
+        if (expanded) cancelScreenTouches();
+        findViewById(R.id.linkdeskToolScrim).setVisibility(expanded ? View.VISIBLE : View.GONE);
+        toolRail.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        toolsToggle.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        if (!expanded) showOperations(false);
+        toolsToggle.setSelected(expanded);
+        toolsToggle.setContentDescription(getString(expanded
+                ? R.string.linkdesk_stream_close_tools : R.string.linkdesk_stream_tools));
+    }
+
+    private void showOperations(boolean visible) {
+        if (!visible) showOperationSection(0, 0);
+        operationPanel.setVisibility(visible ? View.VISIBLE : View.GONE);
+        findViewById(R.id.linkdeskOperations).setSelected(visible);
+        if (connected && virtualMouse != null) refreshPointerControls();
+    }
+
+    private void bindOperationSection(int button, int section, int title) {
+        findViewById(button).setOnClickListener(view -> showOperationSection(section, title));
+    }
+
+    private void showOperationSection(int section, int title) {
+        if (operationSection != null) operationSection.setVisibility(View.GONE);
+        operationSection = section == 0 ? null : findViewById(section);
+        boolean showDetails = operationSection != null;
+        findViewById(R.id.linkdeskOperationHome).setVisibility(showDetails ? View.GONE : View.VISIBLE);
+        findViewById(R.id.linkdeskOperationDetails).setVisibility(showDetails ? View.VISIBLE : View.GONE);
+        if (showDetails) {
+            operationSection.setVisibility(View.VISIBLE);
+            TextView back = findViewById(R.id.linkdeskOperationBack);
+            String label = getString(title);
+            back.setText(getString(R.string.linkdesk_stream_section_title, label));
+            back.setContentDescription(getString(R.string.linkdesk_back) + ", " + label);
+        }
+        operationPanel.scrollTo(0, 0);
+    }
+
+    private void bindSystemShortcut(int button, StreamShortcut shortcut) {
+        findViewById(button).setOnClickListener(view -> {
+            sendShortcut(shortcut);
+            setToolsExpanded(false);
+        });
+    }
+
+    private void updatePerformanceLabel() {
+        performanceOverlayView.setText(performanceExpanded
+                ? R.string.linkdesk_stream_collecting_performance : R.string.linkdesk_stream_performance);
+        performanceOverlayView.setContentDescription(performanceExpanded
+                ? null : getString(R.string.linkdesk_stream_show_performance));
+    }
+
+    private void showPerformanceOverlay() {
+        if (!connected || isHidingOverlays) return;
+        performanceOverlayView.setVisibility(View.VISIBLE);
+        decoderRenderer.setPerfOverlayEnabled(performanceExpanded);
+    }
+
+    private void configureKeyboard() {
+        findViewById(R.id.linkdeskKeyboardImeTab).setOnClickListener(view -> selectKeyboardTab(0));
+        findViewById(R.id.linkdeskKeyboardShortcutTab).setOnClickListener(view -> selectKeyboardTab(1));
+        findViewById(R.id.linkdeskKeyboardComputerTab).setOnClickListener(view -> selectKeyboardTab(2));
+        findViewById(R.id.linkdeskKeyboardClose).setOnClickListener(view -> hideComputerKeyboard());
+        findViewById(R.id.linkdeskKeyboardSend).setOnClickListener(view -> sendKeyboardText());
+        keyboardText.setOnEditorActionListener((view, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_SEND) return false;
+            sendKeyboardText();
+            return true;
+        });
+    }
+
+    private void showKeyboard() {
+        if (!connected || conn.isViewOnly() || isHidingOverlays) return;
+        setToolsExpanded(false);
+        keyboardPanel.setVisibility(View.VISIBLE);
+        selectKeyboardTab(0);
+        LinearLayout shortcuts = findViewById(R.id.linkdeskKeyboardShortcuts);
+        shortcuts.removeAllViews();
+        for (StreamShortcut shortcut : StreamShortcut.values()) {
+            addKeyboardShortcut(shortcuts, shortcut.label, () -> sendShortcut(shortcut));
+        }
+        addKeyboardShortcut(shortcuts, R.string.linkdesk_stream_local_paste, this::pasteDeviceText);
+        if (clipboardInvitation != null) {
+            addKeyboardShortcut(shortcuts, R.string.linkdesk_stream_copy_host_clipboard, () -> {
+                if (!clipboardRequestPending) copyHostClipboard();
+            });
+            addKeyboardShortcut(shortcuts, R.string.linkdesk_stream_send_device_clipboard, () -> {
+                if (!clipboardRequestPending) shareDeviceClipboard();
+            });
+        }
+    }
+
+    private void addKeyboardShortcut(LinearLayout shortcuts, int label, Runnable action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextColor(0xFFFFF1E8);
+        button.setTextSize(13);
+        button.setAllCaps(false);
+        button.setBackgroundResource(R.drawable.linkdesk_stream_choice);
+        float density = getResources().getDisplayMetrics().density;
+        int padding = Math.round(12 * density);
+        button.setPadding(padding, 0, padding, 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, Math.round(48 * density));
+        params.setMarginEnd(Math.round(6 * density));
+        shortcuts.addView(button, params);
+        button.setOnClickListener(view -> action.run());
+    }
+
+    private void sendKeyboardText() {
+        if (!connected || conn.isViewOnly() || keyboardText.length() == 0) return;
+        conn.sendUtf8Text(keyboardText.getText().toString());
+        keyboardText.setText("");
+    }
+
+    private void selectKeyboardTab(int tab) {
+        if (computerKeyboard != null) computerKeyboard.reset();
+        if (tab != 0) dismissKeyboardIme();
+        findViewById(R.id.linkdeskKeyboardImeTab).setSelected(tab == 0);
+        findViewById(R.id.linkdeskKeyboardShortcutTab).setSelected(tab == 1);
+        findViewById(R.id.linkdeskKeyboardComputerTab).setSelected(tab == 2);
+        findViewById(R.id.linkdeskKeyboardImePage).setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
+        findViewById(R.id.linkdeskKeyboardShortcutPage).setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        computerKeyboardContainer.setVisibility(View.GONE);
+        if (tab == 2) showComputerKeyboard();
+    }
+
+    private void dismissKeyboardIme() {
+        if (!keyboardText.hasFocus()) return;
+        InputMethodManager input = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        input.hideSoftInputFromWindow(keyboardText.getWindowToken(), 0);
+        streamView.requestFocus();
+    }
+
+    private void sendShortcut(StreamShortcut shortcut) {
+        if (connected && !conn.isViewOnly() && !conn.sendKeyboardShortcut(
+                keyboardTranslator.translate(shortcut.modifierKey, -1),
+                keyboardTranslator.translate(shortcut.key, -1), shortcut.modifierMask)) {
+            displayTransientMessage(getString(R.string.linkdesk_stream_release_keys));
+        }
+    }
+
+    private void showComputerKeyboard() {
+        if (!connected || conn.isViewOnly() || isHidingOverlays) return;
+        InputMethodManager input = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        input.hideSoftInputFromWindow(streamView.getWindowToken(), 0);
+
+        if (computerKeyboard == null) {
+            computerKeyboard = new ComputerKeyboardView(this, new ComputerKeyboardView.Listener() {
+                @Override
+                public boolean press(int keyCode, int[] modifierKeys, byte modifierMask) {
+                    if (!connected || conn.isViewOnly()) return false;
+                    short[] modifiers = new short[modifierKeys.length];
+                    for (int index = 0; index < modifierKeys.length; index++) {
+                        modifiers[index] = keyboardTranslator.translate(modifierKeys[index], -1);
+                    }
+                    return conn.pressOnScreenKey(keyboardTranslator.translate(keyCode, -1), modifiers, modifierMask);
+                }
+
+                @Override
+                public void release() {
+                    conn.releaseOnScreenKey();
+                }
+
+            });
+            computerKeyboardContainer.addView(computerKeyboard,
+                    new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        }
+        computerKeyboardContainer.setVisibility(View.VISIBLE);
+    }
+
+    private boolean hideComputerKeyboard() {
+        if (keyboardPanel.getVisibility() != View.VISIBLE) return false;
+        if (computerKeyboard != null) computerKeyboard.reset();
+        dismissKeyboardIme();
+        keyboardPanel.setVisibility(View.GONE);
+        streamView.requestFocus();
+        return true;
+    }
+
+    private CharSequence deviceClipboardText() {
+        ClipboardManager manager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        ClipData clip = manager != null ? manager.getPrimaryClip() : null;
+        return clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+    }
+
+    private void pasteDeviceText() {
+        CharSequence text = deviceClipboardText();
+        if (text == null || text.length() == 0) {
+            displayTransientMessage(getString(R.string.linkdesk_stream_clipboard_empty));
+            return;
+        }
+
+        if (text.length() > MAX_STREAM_PASTE_BYTES) {
+            displayTransientMessage(getString(R.string.linkdesk_stream_clipboard_too_large));
+            return;
+        }
+        byte[] utf8 = text.toString().getBytes(StandardCharsets.UTF_8);
+        if (utf8.length > MAX_STREAM_PASTE_BYTES) {
+            displayTransientMessage(getString(R.string.linkdesk_stream_clipboard_too_large));
+        } else if (!conn.sendClipboardText(utf8)) {
+            displayTransientMessage(getString(R.string.linkdesk_stream_clipboard_send_failed));
+        }
+    }
+
+    private boolean canUseDirectClipboard() {
+        return connected && !conn.isViewOnly() && !isHidingOverlays && !isFinishing() && !isDestroyed() &&
+                clipboardInvitation != null && clipboardInvitation.equals(LinkDeskDirect.currentCode());
+    }
+
+    private void copyHostClipboard() {
+        if (clipboardRequestPending || !canUseDirectClipboard()) return;
+        clipboardRequestPending = true;
+        new Thread(() -> {
+            int status = R.string.linkdesk_stream_host_clipboard_failed;
+            String text = null;
+            try {
+                JSONObject response = new JSONObject(LinkDeskDirect.nativeClipboardText());
+                switch (response.optString("State")) {
+                    case "clipboardText" -> {
+                        text = new String(Base64.decode(response.getString("Value"), Base64.DEFAULT), StandardCharsets.UTF_8);
+                        status = R.string.linkdesk_stream_host_clipboard_copied;
+                    }
+                    case "clipboardUnavailable" -> status = R.string.linkdesk_stream_host_clipboard_unavailable;
+                }
+            } catch (JSONException | IllegalArgumentException ignored) {
+                // An invalid response never replaces the device clipboard.
+            }
+            int message = status;
+            String result = text;
+            runOnUiThread(() -> {
+                clipboardRequestPending = false;
+                if (!canUseDirectClipboard()) return;
+                if (result != null) {
+                    ClipboardManager manager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (manager == null) {
+                        displayTransientMessage(getString(R.string.linkdesk_stream_host_clipboard_failed));
+                        return;
+                    }
+                    manager.setPrimaryClip(ClipData.newPlainText(getString(R.string.linkdesk_stream_copy_host_clipboard), result));
+                }
+                displayTransientMessage(getString(message));
+            });
+        }, "LinkDesk clipboard").start();
+    }
+
+    private void shareDeviceClipboard() {
+        if (clipboardRequestPending || !canUseDirectClipboard()) return;
+        CharSequence text = deviceClipboardText();
+        if (text == null || text.length() == 0) {
+            displayTransientMessage(getString(R.string.linkdesk_stream_clipboard_empty));
+            return;
+        }
+        int maxBytes = 16 * 1024;
+        byte[] utf8 = text.length() <= maxBytes ? text.toString().getBytes(StandardCharsets.UTF_8) : null;
+        if (utf8 == null || utf8.length > maxBytes) {
+            displayTransientMessage(getString(R.string.linkdesk_stream_share_clipboard_too_large));
+            return;
+        }
+        clipboardRequestPending = true;
+        new Thread(() -> {
+            int description = switch (LinkDeskDirect.nativeSubmitClipboard(utf8)) {
+                case 0 -> R.string.linkdesk_stream_send_device_clipboard_done;
+                case 1 -> R.string.linkdesk_stream_send_device_clipboard_denied;
+                default -> R.string.linkdesk_stream_send_device_clipboard_failed;
+            };
+            runOnUiThread(() -> {
+                clipboardRequestPending = false;
+                if (canUseDirectClipboard()) displayTransientMessage(getString(description));
+            });
+        }, "LinkDesk clipboard send").start();
+    }
+
     private void setInputGrabState(boolean grab) {
+        if (grab && conn.isViewOnly()) return;
         // Grab/ungrab the mouse cursor
         if (grab) {
             inputCaptureProvider.enableCapture();
@@ -1233,8 +1808,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         finish();
                         break;
 
+                    case KeyEvent.KEYCODE_V:
+                        if (connected) viewOnlyToggle.toggle();
+                        break;
+
                     // Toggle cursor visibility
                     case KeyEvent.KEYCODE_C:
+                        if (conn.isViewOnly()) break;
                         if (!grabbedInput) {
                             inputCaptureProvider.enableCapture();
                             grabbedInput = true;
@@ -1264,6 +1844,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 case KeyEvent.KEYCODE_Z:
                 case KeyEvent.KEYCODE_Q:
                 case KeyEvent.KEYCODE_C:
+                case KeyEvent.KEYCODE_V:
                     // Remember that a special key combo was activated, so we can consume all key
                     // events until the modifiers come up
                     specialKeyCode = androidKeyCode;
@@ -1321,6 +1902,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyboardText != null && keyboardText.hasFocus()) return super.onKeyDown(keyCode, event);
         return handleKeyDown(event) || super.onKeyDown(keyCode, event);
     }
 
@@ -1403,6 +1985,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyboardText != null && keyboardText.hasFocus()) return super.onKeyUp(keyCode, event);
         return handleKeyUp(event) || super.onKeyUp(keyCode, event);
     }
 
@@ -1467,6 +2050,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean onKeyMultiple(int keyCode, int repeatCount, KeyEvent event) {
+        if (keyboardText != null && keyboardText.hasFocus()) {
+            return super.onKeyMultiple(keyCode, repeatCount, event);
+        }
         return handleKeyMultiple(event) || super.onKeyMultiple(keyCode, repeatCount, event);
     }
 
@@ -1499,7 +2085,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void toggleKeyboard() {
+        if (!connected || conn.isViewOnly() || isHidingOverlays) return;
+        hideComputerKeyboard();
         LimeLog.info("Toggling keyboard overlay");
+        streamView.requestFocus();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = streamView.getWindowInsetsController();
+            WindowInsets insets = streamView.getRootWindowInsets();
+            if (controller != null && insets != null) {
+                if (insets.isVisible(WindowInsets.Type.ime())) controller.hide(WindowInsets.Type.ime());
+                else controller.show(WindowInsets.Type.ime());
+                return;
+            }
+        }
         InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         inputManager.toggleSoftInput(0, 0);
     }
@@ -1750,34 +2348,41 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 normalizedCoords[0], normalizedCoords[1],
                 getPressureOrDistance(event, pointerIndex),
                 normalizedContactArea[0], normalizedContactArea[1],
-                getRotationDegrees(event, pointerIndex)) != MoonBridge.LI_ERR_UNSUPPORTED;
+                getRotationDegrees(event, pointerIndex)) == 0;
     }
 
-    private boolean trySendTouchEvent(View view, MotionEvent event) {
-        byte eventType = getLiTouchTypeFromEvent(event);
-        if (eventType < 0) {
-            return false;
+    private void cancelNativeTouchGesture() {
+        if (nativeTouchGesture) {
+            nativeTouchGesture = false;
+            conn.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0, 0, 0, MoonBridge.LI_ROT_UNKNOWN);
         }
+    }
 
-        if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-            // Move events may impact all active pointers
-            for (int i = 0; i < event.getPointerCount(); i++) {
-                if (!sendTouchEventForPointer(view, event, eventType, i)) {
-                    return false;
-                }
+    private void forwardNativeTouch(View view, MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            cancelNativeTouchGesture();
+            // A gesture beginning in the letterbox should not click the edge of the remote desktop.
+            float x = event.getX() - (view == streamView ? 0f : streamView.getX());
+            float y = event.getY() - (view == streamView ? 0f : streamView.getY());
+            nativeTouchGesture = x >= 0 && y >= 0 && x < streamView.getWidth() && y < streamView.getHeight();
+        }
+        if (!nativeTouchGesture) return;
+        if (action == MotionEvent.ACTION_CANCEL || streamView.getWidth() == 0 || streamView.getHeight() == 0) {
+            cancelNativeTouchGesture();
+            return;
+        }
+        byte eventType = getLiTouchTypeFromEvent(event);
+        if (eventType < 0) return;
+        int first = action == MotionEvent.ACTION_MOVE ? 0 : event.getActionIndex();
+        int end = action == MotionEvent.ACTION_MOVE ? event.getPointerCount() : first + 1;
+        for (int i = first; i < end; i++) {
+            if (!sendTouchEventForPointer(view, event, eventType, i)) {
+                cancelNativeTouchGesture();
+                return;
             }
-            return true;
         }
-        else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-            // Cancel impacts all active pointers
-            return conn.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0,
-                    0, 0, 0, 0, 0,
-                    MoonBridge.LI_ROT_UNKNOWN) != MoonBridge.LI_ERR_UNSUPPORTED;
-        }
-        else {
-            // Up, Down, and Hover events are specific to the action index
-            return sendTouchEventForPointer(view, event, eventType, event.getActionIndex());
-        }
+        if (action == MotionEvent.ACTION_UP) nativeTouchGesture = false;
     }
 
     // Returns true if the event was consumed
@@ -1993,10 +2598,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // This case is for fingers
             else
             {
+                if (virtualMouse.usesVirtualButtons()) return true;
                 if (virtualController != null &&
                         (virtualController.getControllerMode() == VirtualController.ControllerMode.MoveButtons ||
                          virtualController.getControllerMode() == VirtualController.ControllerMode.ResizeButtons)) {
                     // Ignore presses when the virtual controller is being configured
+                    return true;
+                }
+                if (isNativeTouchMode()) {
+                    forwardNativeTouch(view, event);
                     return true;
                 }
 
@@ -2031,15 +2641,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                     return true;
                 }
-
-                // TODO: Re-enable native touch when have a better solution for handling
-                // cancelled touches from Android gestures and 3 finger taps to activate
-                // the software keyboard.
-                /*if (!prefConfig.touchscreenTrackpad && trySendTouchEvent(view, event)) {
-                    // If this host supports touch events and absolute touch is enabled,
-                    // send it directly as a touch event.
-                    return true;
-                }*/
 
                 TouchContext context = getTouchContext(actionIndex);
                 if (context == null) {
@@ -2228,6 +2829,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void stopConnection() {
         if (connecting || connected) {
             connecting = connected = false;
+            hideStreamControls();
             updatePipAutoEnter();
 
             controllerHandler.stop();
@@ -2306,6 +2908,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 // Ungrab input
                 setInputGrabState(false);
+                hideStreamControls();
 
                 if (!displayedFailureDialog) {
                     displayedFailureDialog = true;
@@ -2376,7 +2979,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (prefConfig.disableWarnings) {
+                if (!streamNetworkWarnings) {
                     return;
                 }
 
@@ -2414,6 +3017,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connected = true;
                 connecting = false;
                 updatePipAutoEnter();
+                if (!isHidingOverlays) streamControls.setVisibility(View.VISIBLE);
+                showPerformanceOverlay();
+                nativeTouchToggle.setVisibility(MoonBridge.hasNativeTouch() ? View.VISIBLE : View.GONE);
+                refreshPointerControls();
 
                 // Hide the mouse cursor now after a short delay.
                 // Doing it before dismissing the spinner seems to be undone
@@ -2424,7 +3031,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 h.postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        setInputGrabState(true);
+                        if (connected && !conn.isViewOnly()) setInputGrabState(true);
                     }
                 }, 500);
 
@@ -2515,8 +3122,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             UiHelper.notifyStreamConnecting(Game.this);
 
             decoderRenderer.setRenderTarget(holder);
-            conn.start(new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx),
-                    decoderRenderer, Game.this);
+            conn.start(audioRenderer, decoderRenderer, Game.this);
         }
     }
 
@@ -2662,9 +3268,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void onPerfUpdate(final String text) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
+        runOnUiThread(() -> {
+            if (performanceExpanded && performanceOverlayView.getVisibility() == View.VISIBLE) {
                 performanceOverlayView.setText(text);
             }
         });

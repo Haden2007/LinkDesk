@@ -52,14 +52,15 @@
      // Older GFE and Sunshine versions didn't have this field
      QByteArray rtspSessionUrlStr;
      if (!rtspSessionUrl.isEmpty()) {
-@@ -1651,7 +1662,11 @@
+@@ -1651,7 +1662,12 @@
          hostInfo.rtspSessionUrl = rtspSessionUrlStr.data();
      }
  
 -    if (m_Preferences->packetSize != 0) {
 +    if (linkDeskDirect) {
 +        m_StreamConfig.streamingRemotely = STREAM_CFG_LOCAL;
-+        m_StreamConfig.packetSize = 1024;
++        // Leave room for the RTP and encrypted video headers within one LinkDesk datagram.
++        m_StreamConfig.packetSize = 944;
 +    }
 +    else if (m_Preferences->packetSize != 0) {
          // Override default packet size and remote streaming detection
@@ -139,7 +140,7 @@
                  emit q->searchingComputer();
              }
              break;
-@@ -84,6 +88,14 @@
+@@ -84,6 +88,15 @@
                      m_Computer = event.computer;
                      m_TimeoutTimer->start(APP_SEEK_TIMEOUT);
                      emit q->searchingApp();
@@ -148,13 +149,14 @@
 +                           event.computer->activeAddress.address() == QStringLiteral("127.0.0.1")) {
 +                    m_Computer = event.computer;
 +                    m_State = StatePairing;
-+                    const QString pin = m_ComputerManager->generatePinString();
++                    const bool singleCode = qEnvironmentVariableIntValue("LINKDESK_SINGLE_CODE") == 1;
++                    const QString pin = singleCode ? QStringLiteral("0000") : m_ComputerManager->generatePinString();
 +                    m_ComputerManager->pairHost(m_Computer, pin);
-+                    emit q->pairing(m_Computer->name, pin);
++                    emit q->pairing(m_Computer->name, singleCode ? QString() : pin);
                  } else {
                      m_State = StateFailure;
                      QString msg = QObject::tr("Computer %1 has not been paired. "
-@@ -93,9 +105,21 @@
+@@ -93,9 +106,21 @@
                  }
              }
              break;
@@ -177,7 +179,7 @@
                  int index = getAppIndex();
                  if (-1 != index) {
                      app = m_Computer->appList[index];
-@@ -238,6 +262,15 @@
+@@ -238,6 +263,15 @@
      d->handleEvent(event);
  }
  
@@ -218,7 +220,7 @@
  
  Item {
 +    function onPairing(computer, pin) {
-+        stageLabel.text = Qt.locale().name.startsWith("zh")
++        stageLabel.text = !pin ? (Qt.locale().name.startsWith("zh") ? "正在自动配对…" : "Pairing automatically…") : Qt.locale().name.startsWith("zh")
 +                ? "在被控电脑 %1 的「打开 PIN 页面」输入 %2，配对后自动进入桌面。".arg(computer).arg(pin)
 +                : qsTr("Enter PIN %2 on %1. The desktop opens after pairing.").arg(computer).arg(pin)
 +    }
@@ -278,4 +280,20 @@
 +    }
      QReadLocker readLocker(&lock);
      QVector<NvAddress> uniqueAddressList;
+
+--- a/app/backend/nvhttp.cpp
++++ b/app/backend/nvhttp.cpp
+@@ -498,8 +498,12 @@
+     // Build a URL for the request
+     QUrl url(baseUrl);
+     url.setPath("/" + command);
++    const bool linkDeskDirect = m_Address.port() == LINKDESK_DIRECT_HTTP_PORT &&
++            m_Address.address() == QStringLiteral("127.0.0.1") &&
++            qEnvironmentVariableIsSet("LINKDESK_DIRECT");
+ 
+     // Use a placeholder UID for GFE allow them to quit games for each other.
+     url.setQuery("uniqueid=" + (m_UseTrueUid ? IdentityManager::get()->getUniqueId() : "0123456789ABCDEF") +
+                  "&uuid=" + QUuid::createUuid().toRfc4122().toHex() +
++                 (linkDeskDirect && qEnvironmentVariableIntValue("LINKDESK_SINGLE_CODE") == 1 ? "&linkdesk_direct=1" : "") +
+                  ((arguments != nullptr) ? ("&" + arguments) : ""));
  

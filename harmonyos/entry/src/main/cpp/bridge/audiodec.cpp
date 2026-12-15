@@ -33,6 +33,7 @@ std::vector<int16_t> g_decodeBuffer;
 bool g_started = false;
 bool g_prebuffered = false;
 std::atomic<bool> g_active{false};
+std::atomic<bool> g_muted{false};
 std::atomic<uint64_t> g_underruns{0};
 std::atomic<uint64_t> g_callbacks{0};
 
@@ -65,6 +66,9 @@ OH_AudioData_Callback_Result OnWriteData(OH_AudioRenderer*, void*, void* audioDa
             g_prebuffered = false;
         }
     }
+    if (g_muted.load(std::memory_order_relaxed)) {
+        memset(out, 0, frames * sizeof(int16_t));
+    }
     uint64_t calls = g_callbacks.fetch_add(1) + 1;
     if (calls % 2000 == 0) {
         mdiag::Log("audio", "callback=%llu underruns=%llu queued=%zu",
@@ -94,6 +98,10 @@ void ReleaseLocked() {
 }
 
 } // namespace
+
+void SetMuted(bool muted) {
+    g_muted.store(muted, std::memory_order_relaxed);
+}
 
 bool Init(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, int flags) {
     std::lock_guard<std::mutex> lock(g_mutex);

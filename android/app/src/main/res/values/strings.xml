@@ -231,8 +231,8 @@
     <string name="category_host_settings">Host Settings</string>
     <string name="title_checkbox_enable_sops">Optimize game settings</string>
     <string name="summary_checkbox_enable_sops">Allow GFE to modify game settings for optimal streaming</string>
-    <string name="title_checkbox_host_audio">Play audio on PC</string>
-    <string name="summary_checkbox_host_audio">Play audio from the computer and this device</string>
+    <string name="title_checkbox_host_audio">Also play audio on the host PC</string>
+    <string name="summary_checkbox_host_audio">Keep the host speakers playing during a stream. Changes apply when you reconnect.</string>
 
     <string name="category_advanced_settings">Advanced Settings</string>
     <string name="title_unlock_fps">Unlock all possible frame rates</string>
@@ -274,6 +274,7 @@
     <string name="resolution_720p">720p</string>
     <string name="resolution_1080p">1080p</string>
     <string name="resolution_1440p">1440p</string>
+    <string name="resolution_1600p" translatable="false">2560×1600 (16:10)</string>
     <string name="resolution_4k">4K</string>
 
     <string name="fps_30">30 FPS</string>

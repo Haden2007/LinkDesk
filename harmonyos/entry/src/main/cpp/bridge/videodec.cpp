@@ -7,9 +7,13 @@
 #include <multimedia/player_framework/native_avcodec_videodecoder.h>
 #include <native_window/external_window.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -21,6 +25,8 @@ namespace {
 struct PendingFrame {
     std::vector<unsigned char> data;
     int64_t ptsUs = 0;
+    uint64_t submittedUs = 0;
+    int64_t captureUpperUs = 0;
     bool keyFrame = false;
 };
 
@@ -40,7 +46,100 @@ int g_width = 0;
 int g_height = 0;
 std::atomic<uint64_t> g_decodedFrames{0};
 std::atomic<uint64_t> g_lastRenderUs{0};
+std::atomic<uint64_t> g_peakRenderGapUs{0};
+struct FrameStamp {
+    int64_t pts = -1;
+    uint64_t submittedUs = 0;
+    int64_t captureUpperUs = 0;
+};
+std::mutex g_stampMutex;
+std::array<FrameStamp, 64> g_stamps{};
+size_t g_nextStamp = 0;
+// These timestamps and their write index share g_stampMutex with the frame stamps.
+std::array<int64_t, 16> g_keyTransitions{};
+size_t g_nextKeyTransition = 0;
+int64_t g_frameIntervalUs = 0;
+int64_t g_previousPtsUs = -1;
+int64_t g_previousTargetUs = 0;
+int64_t g_displayTickUs = 0;
+int64_t g_displayPeriodUs = 0;
+std::atomic<int64_t> g_interactiveUntilUs{0};
+constexpr int kKeyboardLeadQuarters = 3;
+constexpr int64_t kNoKeyboardPacing = std::numeric_limits<int64_t>::max();
+std::atomic<int64_t> g_keyboardPacingFromUs{kNoKeyboardPacing};
+std::atomic<int64_t> g_localDecodeUs{-1};
+std::atomic<bool> g_timedRendering{true};
+
+// Estimate the source-to-decoder clock offset without treating a late wireless
+// packet as a permanent change in the playout clock. Protected by g_stampMutex.
+struct SourceClock {
+    std::array<int64_t, 96> samples{};
+    size_t next = 0;
+    size_t count = 0;
+    int64_t offset = 0;
+    int64_t lastPts = -1;
+    int64_t lastSlot = 0;
+
+    void Reset() {
+        next = count = 0;
+        lastPts = -1;
+        lastSlot = 0;
+    }
+
+    int64_t Target(int64_t pts, int64_t now, int64_t period, int64_t tick, int leadQuarters) {
+        if (pts <= lastPts || pts - lastPts > 150000) Reset();
+        const int64_t step = lastPts < 0 ? 0 : pts - lastPts;
+        lastPts = pts;
+        samples[next] = now - pts;
+        next = (next + 1) % samples.size();
+        count = std::min(count + 1, samples.size());
+        if (count == 1 || next % 16 == 0) {
+            auto sorted = samples;
+            auto middle = sorted.begin() + count / 2;
+            std::nth_element(sorted.begin(), middle, sorted.begin() + count);
+            offset = *middle;
+        }
+        if (leadQuarters == 0 || count < 16) {
+            lastSlot = 0;
+            return 0;
+        }
+        const int64_t phase = tick - period / 3;
+        const auto snap = [phase, period](int64_t at) -> int64_t {
+            return phase + std::llround(double(at - phase) / period) * period;
+        };
+        const int64_t predicted = pts + offset + period * leadQuarters / 4;
+        int64_t slot = snap(predicted);
+        if (lastSlot && step > 0 && step < 4 * period) {
+            const int64_t frames = std::max<int64_t>(1, std::llround(double(step) / period));
+            const int64_t following = snap(lastSlot) + frames * period;
+            if (std::abs(following - predicted) < period * 5 / 4) slot = following;
+        }
+        // Two decoded frames can otherwise land on the same refresh while a key is held.
+        // Reserve separate slots only when both the source estimate and the
+        // current callback allow the next slot within a single refresh.
+        if (leadQuarters == kKeyboardLeadQuarters) {
+            int64_t firstFuture = snap(now);
+            if (firstFuture < now) {
+                firstFuture += period;
+            }
+            int64_t candidate = std::max(slot, firstFuture);
+            if (lastSlot && step > 0 && step < 2 * period) {
+                candidate = std::max(candidate, snap(lastSlot) + period);
+            }
+            if (candidate <= now + period && candidate <= predicted + period) {
+                slot = candidate;
+            }
+            lastSlot = std::max(now, slot);
+        } else {
+            lastSlot = slot;
+        }
+        return std::clamp(slot, now, now + period * 7 / 2);
+    }
+};
+SourceClock g_sourceClock;
+
 bool g_waitingKeyFrame = true;
+bool g_allowShortInputBurst = false;
 constexpr unsigned kFullRange = 1;
 constexpr unsigned kStretch = 2;
 std::atomic<unsigned> g_outputOptions{0};
@@ -95,6 +194,11 @@ void PushInputLocked(uint32_t index, OH_AVBuffer* buffer, const PendingFrame& fr
     attr.size = static_cast<int32_t>(frame.data.size());
     attr.flags = frame.keyFrame ? AVCODEC_BUFFER_FLAGS_SYNC_FRAME : AVCODEC_BUFFER_FLAGS_NONE;
     OH_AVBuffer_SetBufferAttr(buffer, &attr);
+    {
+        std::lock_guard<std::mutex> lock(g_stampMutex);
+        g_stamps[g_nextStamp] = {attr.pts, frame.submittedUs, frame.captureUpperUs};
+        g_nextStamp = (g_nextStamp + 1) % g_stamps.size();
+    }
     OH_VideoDecoder_PushInputBuffer(codec, index);
 }
 
@@ -106,6 +210,19 @@ void DrainLocked() {
         g_pendingFrames.pop_front();
         PushInputLocked(fb.index, fb.buffer, frame);
     }
+}
+
+// Called with g_mutex held when at least two compressed frames are waiting.
+bool CanRetainInputBurst(size_t incomingBytes, bool keyFrame) {
+    constexpr uint64_t maxAgeUs = 35000;
+    constexpr uint64_t maxBytes = 1024 * 1024;
+    if (!g_allowShortInputBurst || keyFrame || g_pendingFrames.size() >= 5 ||
+        mdiag::NowUs() - g_pendingFrames.front().submittedUs >= maxAgeUs) {
+        return false;
+    }
+    uint64_t bytes = incomingBytes;
+    for (const auto& queued : g_pendingFrames) bytes += queued.data.size();
+    return bytes <= maxBytes;
 }
 
 void OnError(OH_AVCodec*, int32_t errorCode, void*) {
@@ -134,11 +251,114 @@ void OnNeedInputBuffer(OH_AVCodec*, uint32_t index, OH_AVBuffer* buffer, void*) 
     DrainLocked();
 }
 
-void OnNewOutputBuffer(OH_AVCodec* codec, uint32_t index, OH_AVBuffer*, void*) {
+FrameStamp* FindStampLocked(int64_t pts) {
+    for (auto& stamp : g_stamps) {
+        if (stamp.submittedUs && stamp.pts == pts) return &stamp;
+    }
+    return nullptr;
+}
+
+// Host capture precedes first packet arrival by encoding and network transit.
+// Subtract only known durations, leaving the unknown transit time in the bound.
+int64_t CaptureUpperBoundUs(uint64_t submittedUs, uint64_t receiverNowUs,
+                            uint64_t firstPacketUs, uint16_t hostLatencyTenthsMs) {
+    if (!hostLatencyTenthsMs || !firstPacketUs || receiverNowUs < firstPacketUs) return 0;
+    const uint64_t receiveAgeUs = receiverNowUs - firstPacketUs;
+    if (receiveAgeUs >= 150000) return 0;
+    const uint64_t knownElapsedUs = receiveAgeUs + uint64_t(hostLatencyTenthsMs) * 100;
+    return submittedUs > knownElapsedUs ? int64_t(submittedUs - knownElapsedUs) : 0;
+}
+
+int64_t KeyboardAdvanceUs(int64_t captureUpperUs, int64_t periodUs) {
+    int64_t precedingKeyUs = 0;
+    for (const int64_t keyUs : g_keyTransitions) {
+        if (keyUs <= captureUpperUs) precedingKeyUs = std::max(precedingKeyUs, keyUs);
+    }
+    if (!precedingKeyUs) return 0;
+    // Advance by one refresh while the first response is likely to arrive,
+    // then return to ordinary pacing over the next five refreshes.
+    const int64_t ageUs = captureUpperUs - precedingKeyUs;
+    const int64_t rampUs = 5 * periodUs;
+    const int64_t remainingUs = std::clamp(8 * periodUs - ageUs, int64_t(0), rampUs);
+    return periodUs * remainingUs / rampUs;
+}
+
+int64_t PresentationTimeUs(int64_t pts) {
+    const int64_t now = static_cast<int64_t>(mdiag::NowUs());
+    std::lock_guard<std::mutex> lock(g_stampMutex);
+    const bool stream120 = g_frameIntervalUs == 1000000 / 120;
+    const int64_t interactiveUntil = g_interactiveUntilUs.load(std::memory_order_relaxed);
+    // Let scrolling and tap animations finish before rebuilding a video reserve.
+    const bool interactive = now < interactiveUntil || (stream120 && now - interactiveUntil < 1300000);
+    const int64_t tickAge = now - g_displayTickUs;
+    // Use the calibrated clock only for a matching 120 Hz desktop and panel.
+    if (pts >= 0 && stream120 && g_displayPeriodUs > 0 &&
+        std::abs(g_displayPeriodUs - g_frameIntervalUs) < g_frameIntervalUs / 20 &&
+        tickAge >= -1000 && tickAge < 5 * g_displayPeriodUs) {
+        int leadQuarters = 9;
+        int64_t advanceUs = 0;
+        if (interactive) {
+            const int64_t pacingFromUs = g_keyboardPacingFromUs.load(std::memory_order_relaxed);
+            leadQuarters = now >= pacingFromUs ? kKeyboardLeadQuarters : 0;
+            const FrameStamp* stamp = pacingFromUs != kNoKeyboardPacing ? FindStampLocked(pts) : nullptr;
+            if (stamp && stamp->captureUpperUs > 0) {
+                leadQuarters = 6;
+                advanceUs = KeyboardAdvanceUs(stamp->captureUpperUs, g_displayPeriodUs);
+            }
+        }
+        const int64_t target = g_sourceClock.Target(pts, now, g_displayPeriodUs, g_displayTickUs, leadQuarters);
+        if (target) {
+            g_previousPtsUs = pts;
+            g_previousTargetUs = std::max(now, target - advanceUs);
+            return g_previousTargetUs;
+        }
+    } else {
+        g_sourceClock.Reset();
+    }
+    if (!g_frameIntervalUs || interactive) {
+        g_previousPtsUs = -1;
+        return now;
+    }
+    int64_t target = now;
+    if (g_previousPtsUs >= 0 && pts > g_previousPtsUs) {
+        const int64_t step = pts - g_previousPtsUs;
+        if (step <= 2 * g_frameIntervalUs) {
+            if (g_displayPeriodUs > 0 && std::abs(g_displayPeriodUs - g_frameIntervalUs) < g_frameIntervalUs / 20 &&
+                tickAge >= -1000 && tickAge < 5 * g_frameIntervalUs) {
+                // Submit inside separate refresh intervals while the output is bursting.
+                const int64_t period = g_displayPeriodUs;
+                const int64_t phase = g_displayTickUs - period / 3;
+                const int64_t nearest = phase + std::llround(double(now - phase) / period) * period;
+                const int64_t following = phase + (std::llround(double(g_previousTargetUs - phase) / period) + 1) * period;
+                target = std::clamp(std::max(nearest, following), now, now + 3 * period / 2);
+            } else {
+                // Source timestamps still space bursts if the panel changes modes.
+                target = std::clamp(g_previousTargetUs + step - g_frameIntervalUs / 64,
+                                    now, now + g_frameIntervalUs);
+            }
+        }
+    }
+    g_previousPtsUs = pts;
+    g_previousTargetUs = target;
+    return target;
+}
+
+void OnNewOutputBuffer(OH_AVCodec* codec, uint32_t index, OH_AVBuffer* buffer, void*) {
     if (codec == nullptr) {
         return;
     }
-    OH_AVErrCode ret = OH_VideoDecoder_RenderOutputBuffer(codec, index);
+    OH_AVCodecBufferAttr attr{};
+    const bool hasPts = buffer && OH_AVBuffer_GetBufferAttr(buffer, &attr) == AV_ERR_OK;
+    OH_AVErrCode ret;
+    if (g_timedRendering.load()) {
+        ret = OH_VideoDecoder_RenderOutputBufferAtTime(codec, index, PresentationTimeUs(hasPts ? attr.pts : -1) * 1000);
+        if (ret == AV_ERR_UNSUPPORT) {
+            g_timedRendering.store(false);
+            ret = OH_VideoDecoder_RenderOutputBuffer(codec, index);
+        }
+    } else {
+        ret = OH_VideoDecoder_RenderOutputBuffer(codec, index);
+    }
     if (ret != AV_ERR_OK) {
         static std::atomic<uint64_t> fails{0};
         uint64_t f = fails.fetch_add(1) + 1;
@@ -148,7 +368,23 @@ void OnNewOutputBuffer(OH_AVCodec* codec, uint32_t index, OH_AVBuffer*, void*) {
         OH_VideoDecoder_FreeOutputBuffer(codec, index);
         return;
     }
-    g_lastRenderUs.store(mdiag::NowUs());
+    uint64_t now = mdiag::NowUs();
+    int64_t elapsedUs = -1;
+    if (hasPts) {
+        std::lock_guard<std::mutex> lock(g_stampMutex);
+        if (auto* stamp = FindStampLocked(attr.pts)) {
+            elapsedUs = static_cast<int64_t>(now - stamp->submittedUs);
+            stamp->submittedUs = 0;
+        }
+    }
+    g_localDecodeUs.store(elapsedUs);
+    uint64_t previous = g_lastRenderUs.exchange(now);
+    if (previous != 0 && now > previous) {
+        uint64_t gap = now - previous;
+        uint64_t peak = g_peakRenderGapUs.load();
+        while (gap > peak && !g_peakRenderGapUs.compare_exchange_weak(peak, gap)) {
+        }
+    }
     uint64_t n = g_decodedFrames.fetch_add(1) + 1;
     if (n == 1 || n % 300 == 0) {
         mdiag::Log("vdec", "rendered frames=%llu", static_cast<unsigned long long>(n));
@@ -156,6 +392,32 @@ void OnNewOutputBuffer(OH_AVCodec* codec, uint32_t index, OH_AVBuffer*, void*) {
 }
 
 } // namespace
+
+void NotifyInput(bool held, InputUpdate update) {
+    constexpr int64_t inputResponseUs = 200000;
+    constexpr int64_t keyResponseUs = 64000;
+    const int64_t now = static_cast<int64_t>(mdiag::NowUs());
+    if (update == InputUpdate::KeyTransition) {
+        std::lock_guard<std::mutex> lock(g_stampMutex);
+        g_keyTransitions[g_nextKeyTransition] = now;
+        g_nextKeyTransition = (g_nextKeyTransition + 1) % g_keyTransitions.size();
+    }
+    if (update == InputUpdate::Other) {
+        g_keyboardPacingFromUs.store(kNoKeyboardPacing, std::memory_order_relaxed);
+    } else if (update == InputUpdate::KeyTransition ||
+               g_keyboardPacingFromUs.load(std::memory_order_relaxed) == kNoKeyboardPacing) {
+        g_keyboardPacingFromUs.store(now + keyResponseUs, std::memory_order_relaxed);
+    }
+    g_interactiveUntilUs.store(held ? std::numeric_limits<int64_t>::max() : now + inputResponseUs,
+                               std::memory_order_relaxed);
+}
+
+void SetDisplayTiming(int64_t frameNs, int64_t nextFrameNs) {
+    if (frameNs <= 0 || nextFrameNs <= frameNs) return;
+    std::lock_guard<std::mutex> lock(g_stampMutex);
+    g_displayTickUs = frameNs / 1000;
+    g_displayPeriodUs = (nextFrameNs - frameNs) / 1000;
+}
 
 void SetSurfaceId(const std::string& surfaceId) {
     uint64_t id = 0;
@@ -188,6 +450,22 @@ bool Setup(int videoFormat, int width, int height, int fps) {
         g_freeInput.clear();
     }
     DestroyPair(oldCodec, oldWindow);
+    g_timedRendering.store(true);
+    {
+        std::lock_guard<std::mutex> lock(g_stampMutex);
+        g_stamps.fill(FrameStamp{});
+        g_keyTransitions.fill(0);
+        g_nextKeyTransition = 0;
+        g_nextStamp = 0;
+        g_sourceClock.Reset();
+        g_keyboardPacingFromUs.store(kNoKeyboardPacing, std::memory_order_relaxed);
+        g_frameIntervalUs = fps > 60 ? 1000000 / fps : 0;
+        g_previousPtsUs = -1;
+        g_previousTargetUs = 0;
+        g_displayTickUs = 0;
+        g_displayPeriodUs = 0;
+        g_localDecodeUs.store(-1);
+    }
 
     const char* mime = MimeForFormat(videoFormat);
     if (mime == nullptr) {
@@ -232,7 +510,11 @@ bool Setup(int videoFormat, int width, int height, int fps) {
     }
     OH_AVFormat_SetIntValue(format, OH_MD_KEY_WIDTH, width);
     OH_AVFormat_SetIntValue(format, OH_MD_KEY_HEIGHT, height);
-    OH_AVFormat_SetIntValue(format, OH_MD_KEY_FRAME_RATE, fps);
+    OH_AVFormat_SetDoubleValue(format, OH_MD_KEY_FRAME_RATE, static_cast<double>(fps));
+    if (fps > 60) {
+        // Let the compositor follow the hardware decoder's Surface during high-FPS playback.
+        OH_AVFormat_SetIntValue(format, OH_MD_KEY_VIDEO_DECODER_OUTPUT_ENABLE_VRR, 1);
+    }
     OH_AVFormat_SetIntValue(format, OH_MD_KEY_VIDEO_ENABLE_LOW_LATENCY, 1);
     const unsigned outputOptions = g_outputOptions.load();
     OH_AVFormat_SetIntValue(format, OH_MD_KEY_RANGE_FLAG, (outputOptions & kFullRange) ? 1 : 0);
@@ -270,9 +552,11 @@ bool Setup(int videoFormat, int width, int height, int fps) {
         g_width = width;
         g_height = height;
         g_configured = true;
+        g_allowShortInputBurst = fps == 120;
         g_waitingKeyFrame = true;
         g_decodedFrames.store(0);
         g_lastRenderUs.store(0);
+        g_peakRenderGapUs.store(0);
     }
 
     if (OH_VideoDecoder_Start(codec) != AV_ERR_OK) {
@@ -300,7 +584,8 @@ bool Submit(PDECODE_UNIT du) {
     if (!g_configured || g_codec == nullptr) {
         return true;
     }
-    if (g_pendingFrames.size() >= 2) {
+    if (g_pendingFrames.size() >= 2 &&
+        !CanRetainInputBurst(static_cast<size_t>(du->fullLength), du->frameType == FRAME_TYPE_IDR)) {
         // Dropping a compressed reference frame breaks subsequent inter-frames.
         g_pendingFrames.clear();
         g_waitingKeyFrame = true;
@@ -315,6 +600,9 @@ bool Submit(PDECODE_UNIT du) {
         return false;
     }
     PendingFrame frame;
+    frame.submittedUs = mdiag::NowUs();
+    frame.captureUpperUs = CaptureUpperBoundUs(frame.submittedUs, LiGetMicroseconds(),
+                                               du->receiveTimeUs, du->frameHostProcessingLatency);
     frame.ptsUs = static_cast<int64_t>(du->presentationTimeUs);
     frame.keyFrame = du->frameType == FRAME_TYPE_IDR;
     frame.data.resize(static_cast<size_t>(du->fullLength));
@@ -341,6 +629,14 @@ uint64_t RenderedFrames() {
 
 uint64_t LastRenderUs() {
     return g_lastRenderUs.load();
+}
+
+int64_t LocalDecodeUs() {
+    return g_localDecodeUs.load();
+}
+
+uint64_t TakePeakRenderGapUs() {
+    return g_peakRenderGapUs.exchange(0);
 }
 
 void SetOutputOptions(bool fullRange, bool stretch) {

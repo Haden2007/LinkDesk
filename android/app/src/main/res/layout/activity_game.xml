@@ -26,12 +26,15 @@
         android:id="@+id/performanceOverlay"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="10dp"
         android:layout_marginStart="10dp"
         android:layout_marginTop="10dp"
-        android:layout_gravity="left"
+        android:layout_gravity="top|start"
+        android:minWidth="48dp"
+        android:minHeight="48dp"
+        android:padding="8dp"
         android:textAppearance="?android:attr/textAppearanceSmall"
-        android:gravity="left"
+        android:textColor="#FFFFFF"
+        android:gravity="start|center_vertical"
         android:background="#80000000"
         android:preferKeepClear="true"
         android:visibility="gone" />
@@ -42,12 +45,182 @@
         android:layout_height="wrap_content"
         android:layout_marginRight="10dp"
         android:layout_marginEnd="10dp"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="62dp"
         android:layout_gravity="right"
         android:textAppearance="?android:attr/textAppearanceLarge"
         android:gravity="right"
         android:background="#80000000"
         android:preferKeepClear="true"
         android:visibility="gone" />
+
+    <View android:id="@+id/linkdeskToolScrim"
+        android:layout_width="match_parent" android:layout_height="match_parent"
+        android:visibility="gone" android:background="#19000000"
+        android:importantForAccessibility="no" />
+
+    <com.limelight.ui.VirtualMouseView
+        android:id="@+id/linkdeskVirtualMouse"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <FrameLayout
+        android:id="@+id/linkdeskStreamControls"
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
+        android:layout_gravity="top|end"
+        android:preferKeepClear="true"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/linkdeskToolsToggle"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="14dp"
+            android:layout_marginEnd="10dp"
+            android:scaleType="centerInside"
+            android:background="@drawable/linkdesk_stream_tool_button"
+            android:contentDescription="@string/linkdesk_stream_tools"
+            android:src="@drawable/linkdesk_tools_icon" />
+
+        <LinearLayout
+            android:id="@+id/linkdeskToolRail"
+            android:layout_width="60dp"
+            android:layout_height="match_parent"
+            android:layout_gravity="end"
+            android:orientation="vertical"
+            android:background="@drawable/linkdesk_stream_rail"
+            android:visibility="gone">
+            <Button android:id="@+id/linkdeskRailClose" style="@style/LinkDeskStreamAction"
+                android:layout_height="44dp" android:text="×" android:gravity="center"
+                android:textSize="22sp" android:contentDescription="@string/linkdesk_stream_close_tools" />
+            <Button android:id="@+id/linkdeskOperations" style="@style/LinkDeskRailAction"
+                android:drawableTop="@drawable/linkdesk_tools_icon"
+                android:text="@string/linkdesk_stream_operations" />
+            <Button android:id="@+id/linkdeskKeyboardActions" style="@style/LinkDeskRailAction"
+                android:drawableTop="@drawable/linkdesk_keyboard_icon"
+                android:text="@string/linkdesk_stream_keyboard" />
+            <Button android:id="@+id/linkdeskStreamDesktop" style="@style/LinkDeskRailAction"
+                android:drawableTop="@drawable/linkdesk_monitor"
+                android:text="@string/linkdesk_stream_desktop_action" />
+            <Button android:id="@+id/linkdeskStreamWindows" style="@style/LinkDeskRailAction"
+                android:drawableTop="@drawable/linkdesk_windows_icon"
+                android:text="@string/linkdesk_stream_windows_action" />
+        </LinearLayout>
+
+        <ScrollView
+            android:id="@+id/linkdeskOperationPanel"
+            android:layout_width="300dp"
+            android:layout_height="match_parent"
+            android:layout_gravity="end"
+            android:layout_marginEnd="60dp"
+            android:background="@drawable/linkdesk_stream_panel"
+            android:fillViewport="true"
+            android:clickable="true"
+            android:visibility="gone">
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:padding="12dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:gravity="center_vertical">
+                    <TextView android:id="@+id/linkdeskOperationTitle"
+                        android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                        android:text="@string/linkdesk_stream_control" android:textColor="#FFFFB38A"
+                        android:textStyle="bold" android:textSize="15sp" />
+                    <Button android:id="@+id/linkdeskOperationClose" style="@style/LinkDeskStreamAction"
+                        android:layout_width="48dp" android:gravity="center" android:text="×"
+                        android:textSize="22sp" android:contentDescription="@string/linkdesk_stream_close_panel" />
+                </LinearLayout>
+                <LinearLayout android:id="@+id/linkdeskOperationHome" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:orientation="vertical">
+                <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:scrollbars="none">
+                    <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content">
+                        <Button android:id="@+id/linkdeskStreamDisconnect" style="@style/LinkDeskStreamTile"
+                            android:drawableTop="@drawable/linkdesk_stream_exit"
+                            android:text="@string/linkdesk_stream_disconnect_action" />
+                        <Button android:id="@+id/linkdeskStreamRotate" style="@style/LinkDeskStreamTile"
+                            android:drawableTop="@drawable/linkdesk_stream_rotate"
+                            android:text="@string/linkdesk_stream_rotate" />
+                        <Button android:id="@+id/linkdeskStreamSound" style="@style/LinkDeskStreamTile"
+                            android:drawableTop="@drawable/linkdesk_stream_audio"
+                            android:text="@string/linkdesk_stream_sound" />
+                        <Button android:id="@+id/linkdeskViewOnlyTile" style="@style/LinkDeskStreamTile"
+                            android:drawableTop="@drawable/linkdesk_stream_eye"
+                            android:text="@string/linkdesk_stream_view_only" />
+                        <Button android:id="@+id/linkdeskPictureInPicture" style="@style/LinkDeskStreamTile"
+                            android:drawableTop="@drawable/linkdesk_monitor"
+                            android:text="@string/linkdesk_stream_small_window" />
+                        <Button android:id="@+id/linkdeskStreamFullscreen" style="@style/LinkDeskStreamTile"
+                            android:drawableTop="@drawable/linkdesk_stream_fullscreen"
+                            android:text="@string/linkdesk_stream_fullscreen" />
+                    </LinearLayout>
+                </HorizontalScrollView>
+                <LinearLayout style="@style/LinkDeskStreamGroup">
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:padding="4dp">
+                        <Button android:id="@+id/linkdeskScreenTouchMode" style="@style/LinkDeskStreamSegment"
+                            android:text="@string/linkdesk_stream_screen_touch" />
+                        <Button android:id="@+id/linkdeskPointerMode" style="@style/LinkDeskStreamSegment"
+                            android:text="@string/linkdesk_stream_pointer_mode" />
+                    </LinearLayout>
+                    <Switch android:id="@+id/linkdeskNativeTouch" style="@style/LinkDeskStreamSwitch"
+                        android:text="@string/linkdesk_stream_native_touch_description"
+                        android:visibility="gone" />
+                    <Switch android:id="@+id/linkdeskStreamVirtualMouse" style="@style/LinkDeskStreamSwitch"
+                        android:text="@string/linkdesk_stream_virtual_mouse" />
+                </LinearLayout>
+                    <LinearLayout style="@style/LinkDeskStreamGroup">
+                        <Button android:id="@+id/linkdeskOpenDisplay" style="@style/LinkDeskStreamNavigation"
+                            android:text="@string/linkdesk_stream_display" />
+                        <Button android:id="@+id/linkdeskOpenSecurity" style="@style/LinkDeskStreamNavigation"
+                            android:text="@string/linkdesk_stream_security" />
+                        <Button android:id="@+id/linkdeskOpenPeripherals" style="@style/LinkDeskStreamNavigation"
+                            android:text="@string/linkdesk_stream_peripherals" />
+                        <Button android:id="@+id/linkdeskOpenMore" style="@style/LinkDeskStreamNavigation"
+                            android:text="@string/linkdesk_stream_more" />
+                        <Button android:id="@+id/linkdeskOpenSystem" style="@style/LinkDeskStreamNavigation"
+                            android:text="@string/linkdesk_stream_system" />
+                    </LinearLayout>
+                </LinearLayout>
+                <LinearLayout android:id="@+id/linkdeskOperationDetails" style="@style/LinkDeskStreamGroup"
+                    android:visibility="gone">
+                    <Button android:id="@+id/linkdeskOperationBack" style="@style/LinkDeskStreamAction"
+                        android:layout_height="48dp" />
+                    <LinearLayout android:id="@+id/linkdeskDisplayPage" style="@style/LinkDeskStreamDetails">
+                        <Switch android:id="@+id/linkdeskStreamStretch" style="@style/LinkDeskStreamSwitch"
+                            android:text="@string/linkdesk_stream_stretch" />
+                        <Switch android:id="@+id/linkdeskStreamStats" style="@style/LinkDeskStreamSwitch"
+                            android:text="@string/linkdesk_stream_details" />
+                    </LinearLayout>
+                    <LinearLayout android:id="@+id/linkdeskSecurityPage" style="@style/LinkDeskStreamDetails">
+                        <Switch android:id="@+id/linkdeskViewOnly" style="@style/LinkDeskStreamSwitch"
+                            android:text="@string/linkdesk_stream_view_only" />
+                    </LinearLayout>
+                    <LinearLayout android:id="@+id/linkdeskPeripheralsPage" style="@style/LinkDeskStreamDetails">
+                        <Button android:id="@+id/linkdeskPeripheralsKeyboard" style="@style/LinkDeskStreamNavigation"
+                            android:text="@string/linkdesk_stream_computer_keyboard" />
+                        <Switch android:id="@+id/linkdeskReverseScroll" style="@style/LinkDeskStreamSwitch"
+                            android:text="@string/linkdesk_stream_reverse_scroll" />
+                    </LinearLayout>
+                    <LinearLayout android:id="@+id/linkdeskMorePage" style="@style/LinkDeskStreamDetails">
+                        <Switch android:id="@+id/linkdeskStreamNetworkWarnings" style="@style/LinkDeskStreamSwitch"
+                            android:text="@string/linkdesk_stream_network_warning" />
+                    </LinearLayout>
+                    <LinearLayout android:id="@+id/linkdeskSystemPage" style="@style/LinkDeskStreamDetails">
+                        <Button android:id="@+id/linkdeskShortcutDesktop" style="@style/LinkDeskStreamAction"
+                            android:text="@string/linkdesk_stream_desktop_action" />
+                        <Button android:id="@+id/linkdeskShortcutWindows" style="@style/LinkDeskStreamAction"
+                            android:text="@string/linkdesk_stream_windows_action" />
+                        <Button android:id="@+id/linkdeskShortcutLock" style="@style/LinkDeskStreamAction"
+                            android:text="@string/linkdesk_stream_lock" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <include layout="@layout/linkdesk_stream_keyboard" />
 
 </merge>

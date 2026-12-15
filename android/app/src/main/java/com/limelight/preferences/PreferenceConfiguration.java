@@ -74,7 +74,7 @@ public class PreferenceConfiguration {
     private static final boolean DEFAULT_STRETCH = false;
     private static final boolean DEFAULT_SOPS = true;
     private static final boolean DEFAULT_DISABLE_TOASTS = false;
-    private static final boolean DEFAULT_HOST_AUDIO = false;
+    private static final boolean DEFAULT_HOST_AUDIO = true;
     private static final int DEFAULT_DEADZONE = 7;
     private static final int DEFAULT_OPACITY = 90;
     public static final String DEFAULT_LANGUAGE = "default";
@@ -119,6 +119,7 @@ public class PreferenceConfiguration {
     public static final String RES_720P = "1280x720";
     public static final String RES_1080P = "1920x1080";
     public static final String RES_1440P = "2560x1440";
+    public static final String RES_1600P = "2560x1600";
     public static final String RES_4K = "3840x2160";
     public static final String RES_NATIVE = "Native";
 
@@ -170,7 +171,7 @@ public class PreferenceConfiguration {
         else if (width == 1920 && height == 1080) {
             return false;
         }
-        else if (width == 2560 && height == 1440) {
+        else if (width == 2560 && (height == 1440 || height == 1600)) {
             return false;
         }
         else if (width == 3840 && height == 2160) {
@@ -230,11 +231,11 @@ public class PreferenceConfiguration {
         }
     }
 
-    private static int getWidthFromResolutionString(String resString) {
+    static int getWidthFromResolutionString(String resString) {
         return Integer.parseInt(resString.split("x")[0]);
     }
 
-    private static int getHeightFromResolutionString(String resString) {
+    static int getHeightFromResolutionString(String resString) {
         return Integer.parseInt(resString.split("x")[1]);
     }
 

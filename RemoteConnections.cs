@@ -14,10 +14,12 @@ namespace LinkDesk;
 
 internal sealed record RemoteDevice(string Name, string Address, string App, string Mac, string Broadcast)
 {
+    public Guid? DirectId { get; init; }
+    public string? Invitation { get; init; }
     public override string ToString() => Name;
 }
 
-internal sealed record StreamPreset(string Name, string Resolution, string Fps, string Bitrate)
+internal sealed record StreamPreset(string Id, string Name, string Resolution, string Fps, string Bitrate)
 {
     public override string ToString() => Name;
 }
@@ -29,13 +31,15 @@ internal sealed record LocalAddress(IPAddress Address, string Adapter, bool HasG
     public override string ToString() => $"{Address}   {Adapter}";
 }
 
-internal sealed class LocalSettings
+internal sealed record LocalSettings
 {
     private static readonly string PathToSettings = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LinkDesk", "devices.json");
 
     public List<RemoteDevice> Devices { get; set; } = [];
     public string? MoonlightPath { get; set; }
+    public string? StreamPresetId { get; init; }
+    public bool PlayAudioOnHost { get; init; } = true;
 
     public static LocalSettings Load()
     {
@@ -93,9 +97,36 @@ internal static class RemoteConnections
         return integrated is null ? SunshineServiceName : LinkDeskHostServiceName;
     }
 
-    public static async Task SetHostServiceRunningAsync(bool start)
+    public static async Task StopIntegratedHostAsync()
+    {
+        using var installed = Registry.LocalMachine.OpenSubKey(ServicesRegistry + LinkDeskHostServiceName);
+        if (installed is null) return;
+        using var host = new ServiceController(LinkDeskHostServiceName);
+        if (host.Status != ServiceControllerStatus.Stopped)
+            await SetServiceRunningAsync(LinkDeskHostServiceName, false);
+    }
+
+    public static Task SetHostServiceRunningAsync(bool start) => SetServiceRunningAsync(HostServiceName(), start);
+
+    public static async Task EnsureHostServiceRunningAsync()
     {
         var serviceName = HostServiceName();
+        using var service = new ServiceController(serviceName);
+        var status = GetHostServiceStatus();
+        if (status is null) throw new InvalidOperationException(T("尚未找到被控服务。请运行 LinkDesk 双角色安装包。"));
+        if (status == ServiceControllerStatus.Running) return;
+        if (status == ServiceControllerStatus.StartPending)
+        {
+            await Task.Run(() => service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(12)));
+            return;
+        }
+        if (status == ServiceControllerStatus.StopPending)
+            await Task.Run(() => service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(12)));
+        await SetServiceRunningAsync(serviceName, start: true);
+    }
+
+    private static async Task SetServiceRunningAsync(string serviceName, bool start)
+    {
         if (start && serviceName == LinkDeskHostServiceName)
         {
             using var legacy = Registry.LocalMachine.OpenSubKey(ServicesRegistry + SunshineServiceName);
@@ -106,6 +137,26 @@ internal static class RemoteConnections
                     throw new InvalidOperationException(T("旧版被控服务正在占用串流端口。请先在 Windows 服务管理器中停止旧服务。"));
             }
         }
+        var expected = start ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped;
+        if (await Task.Run(() =>
+        {
+            using var service = new ServiceController(serviceName);
+            try
+            {
+                if (service.Status != expected)
+                {
+                    if (start) service.Start();
+                    else service.Stop(stopDependentServices: false);
+                }
+            }
+            catch (InvalidOperationException error) when (error.InnerException is System.ComponentModel.Win32Exception { NativeErrorCode: 5 })
+            {
+                return false;
+            }
+            service.WaitForStatus(expected, TimeSpan.FromSeconds(12));
+            return true;
+        })) return;
+
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"))
         {
             UseShellExecute = true,
@@ -122,7 +173,7 @@ internal static class RemoteConnections
         await Task.Run(() =>
         {
             using var service = new ServiceController(serviceName);
-            service.WaitForStatus(start ? ServiceControllerStatus.Running : ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(12));
+            service.WaitForStatus(expected, TimeSpan.FromSeconds(12));
         });
     }
 
@@ -183,13 +234,14 @@ internal static class RemoteConnections
     {
         var start = new ProcessStartInfo(path) { WorkingDirectory = Path.GetDirectoryName(path)! };
         foreach (var argument in args) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start);
+        DesktopStreams.Start(start);
     }
 
-    public static string[] StreamArguments(RemoteDevice device, StreamPreset preset, bool desktopMouse) =>
+    public static string[] StreamArguments(RemoteDevice device, StreamPreset preset, bool desktopMouse, bool playAudioOnHost) =>
     [
         "stream", "--resolution", preset.Resolution, "--fps", preset.Fps, "--bitrate", preset.Bitrate,
-        desktopMouse ? "--absolute-mouse" : "--no-absolute-mouse", "--", device.Address, device.App
+        desktopMouse ? "--absolute-mouse" : "--no-absolute-mouse",
+        playAudioOnHost ? "--audio-on-host" : "--no-audio-on-host", "--", device.Address, device.App
     ];
 
     public static async Task<ConnectionCheck> CheckHostAsync(string address)

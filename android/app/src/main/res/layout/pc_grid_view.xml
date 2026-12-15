@@ -3,8 +3,7 @@
     android:id="@+id/fragmentView"
     android:layout_width="fill_parent"
     android:layout_height="fill_parent"
-    android:numColumns="auto_fit"
-    android:columnWidth="280dp"
+    android:numColumns="1"
     android:stretchMode="columnWidth"
     android:verticalSpacing="8dp"
     android:horizontalSpacing="8dp"
@@ -14,7 +13,7 @@
     android:paddingBottom="12dp"
     android:focusable="true"
     android:focusableInTouchMode="true"
-    android:nextFocusLeft="@id/settingsButton"
+    android:nextFocusDown="@id/linkdeskDevicesTab"
     android:clipToPadding="false"
     android:listSelector="@android:color/transparent"
     android:gravity="center"/>

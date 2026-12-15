@@ -4,106 +4,37 @@ package main
 
 import "C"
 
-import (
-	"context"
-	"encoding/json"
-	"net"
-	"strings"
-	"sync"
-
-	"github.com/quic-go/quic-go"
-)
-
-type mobileState struct {
-	event
-	Answer string
+//export LDHapReview
+func LDHapReview(op C.int, value *C.char) *C.char {
+	return C.CString(mobileHapReview(int(op), C.GoString(value)))
 }
 
-var mobile struct {
-	sync.Mutex
-	cancel context.CancelFunc
-	state  mobileState
-	conn   *quic.Conn
+//export LDProbeFixedInvitation
+func LDProbeFixedInvitation(code *C.char) C.int {
+	return C.int(probeMobileFixedInvitation(C.GoString(code)))
 }
 
 //export LDDirectStart
 func LDDirectStart(code *C.char) C.int {
-	invitation := strings.TrimSpace(C.GoString(code))
-	prefix := offer
-	if strings.HasPrefix(invitation, offer6) {
-		prefix = offer6
-	}
-	if _, err := decodeCode(invitation, prefix); err != nil {
-		return 1
-	}
-	mobile.Lock()
-	defer mobile.Unlock()
-	if mobile.cancel != nil {
-		return 2
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	mobile.cancel = cancel
-	mobile.state = mobileState{event: event{State: "starting"}}
-	input := make(chan string, 1)
-	input <- invitation
-	go func() {
-		emit := func(state, value string) {
-			mobile.Lock()
-			defer mobile.Unlock()
-			if state == "answer" {
-				mobile.state.Answer = value
-				mobile.state.event = event{State: "waiting"}
-			} else {
-				mobile.state.event = event{State: state, Value: value}
-			}
-		}
-		// The existing mobile streaming engine uses its standard local ports.
-		endpoint := clientEndpoint{
-			address: net.IPv4(127, 0, 0, 2),
-			onConnect: func(conn *quic.Conn) {
-				mobile.Lock()
-				defer mobile.Unlock()
-				mobile.conn = conn
-			},
-		}
-		err := runSession(ctx, false, false, input, emit, endpoint)
-		mobile.Lock()
-		defer mobile.Unlock()
-		mobile.conn = nil
-		mobile.state = mobileState{event: event{State: "closed"}}
-		if ctx.Err() == nil && err != nil {
-			mobile.state.event = event{State: "error", Value: err.Error()}
-		}
-		cancel()
-		mobile.cancel = nil
-	}()
-	return 0
+	return C.int(startMobileDirect(C.GoString(code)))
 }
 
 //export LDDirectPoll
-func LDDirectPoll() *C.char {
-	mobile.Lock()
-	defer mobile.Unlock()
-	data, _ := json.Marshal(mobile.state)
-	return C.CString(string(data))
-}
+func LDDirectPoll() *C.char { return C.CString(pollMobileDirect()) }
 
 //export LDDirectStop
-func LDDirectStop() {
-	mobile.Lock()
-	defer mobile.Unlock()
-	if mobile.cancel != nil {
-		mobile.cancel()
-	}
-}
+func LDDirectStop() { stopMobileDirect() }
 
 //export LDDirectRttMs
-func LDDirectRttMs() C.int {
-	mobile.Lock()
-	conn := mobile.conn
-	mobile.Unlock()
-	if conn == nil {
-		return -1
-	}
-	return C.int(conn.ConnectionStats().SmoothedRTT.Milliseconds())
+func LDDirectRttMs() C.int { return C.int(mobileDirectRttMs()) }
+
+//export LDDirectFileStart
+func LDDirectFileStart(upload C.int, path *C.char) C.int {
+	return C.int(startMobileFile(upload != 0, C.GoString(path), "", false))
 }
+
+//export LDDirectFilePoll
+func LDDirectFilePoll() *C.char { return C.CString(pollMobileFile()) }
+
+//export LDDirectFileCancel
+func LDDirectFileCancel() { cancelMobileFile(true) }

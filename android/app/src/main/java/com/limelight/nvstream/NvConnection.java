@@ -16,9 +16,12 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.Semaphore;
@@ -38,7 +41,9 @@ import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.http.PairingManager;
 import com.limelight.nvstream.input.MouseButtonPacket;
+import com.limelight.nvstream.input.KeyboardPacket;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.utils.LinkDeskDirect;
 
 public class NvConnection {
     // Context parameters
@@ -48,6 +53,15 @@ public class NvConnection {
     private static Semaphore connectionAllowed = new Semaphore(1);
     private final boolean isMonkey;
     private final Context appContext;
+    private boolean viewOnly;
+    private boolean scrollReversed;
+    private int heldMouseButtons, usedControllers, usedControllerTouchpads;
+    private short activeControllerMask;
+    private boolean sentTouch, sentPen;
+    private final Map<Short, Byte> heldKeys = new HashMap<>();
+    private short onScreenKey;
+    private short[] onScreenModifiers;
+    private byte onScreenModifierMask;
 
     public NvConnection(Context appContext, ComputerDetails.AddressTuple host, int httpsPort, String uniqueId, StreamConfiguration config, LimelightCryptoProvider cryptoProvider, X509Certificate serverCert)
     {
@@ -280,7 +294,13 @@ public class NvConnection {
         }
 
         // We will perform some connection type detection if the caller asked for it
-        if (context.streamConfig.getRemote() == StreamConfiguration.STREAM_CFG_AUTO) {
+        if (LinkDeskDirect.ADDRESS.equals(context.serverAddress.address) &&
+                context.serverAddress.port == NvHTTP.DEFAULT_HTTP_PORT && LinkDeskDirect.isConnected()) {
+            // Leave room for the RTP and encrypted video headers within one LinkDesk datagram.
+            context.negotiatedRemoteStreaming = StreamConfiguration.STREAM_CFG_LOCAL;
+            context.negotiatedPacketSize = 944;
+        }
+        else if (context.streamConfig.getRemote() == StreamConfiguration.STREAM_CFG_AUTO) {
             context.negotiatedRemoteStreaming = detectServerConnectionType();
             context.negotiatedPacketSize =
                     context.negotiatedRemoteStreaming == StreamConfiguration.STREAM_CFG_REMOTE ?
@@ -450,100 +470,185 @@ public class NvConnection {
         }).start();
     }
     
-    public void sendMouseMove(final short deltaX, final short deltaY)
+    public synchronized boolean isViewOnly() {
+        return viewOnly;
+    }
+
+    public synchronized void setViewOnly(boolean enabled) {
+        if (viewOnly == enabled) return;
+        viewOnly = enabled;
+        if (!enabled || isMonkey) return;
+
+        // Release remote controls before suppressing subsequent local input.
+        releaseOnScreenKey();
+        heldKeys.forEach((key, flags) -> MoonBridge.sendKeyboardInput(key, KeyboardPacket.KEY_UP, (byte) 0, flags));
+        heldKeys.clear();
+        for (byte button = MouseButtonPacket.BUTTON_LEFT; button <= MouseButtonPacket.BUTTON_X2; button++) {
+            if ((heldMouseButtons & (1 << button)) != 0) {
+                MoonBridge.sendMouseButton(MouseButtonPacket.RELEASE_EVENT, button);
+            }
+        }
+        heldMouseButtons = 0;
+        if (sentTouch) {
+            MoonBridge.sendTouchEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0, 0, 0, MoonBridge.LI_ROT_UNKNOWN);
+        }
+        if (sentPen) {
+            MoonBridge.sendPenEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, MoonBridge.LI_TOOL_TYPE_UNKNOWN,
+                    (byte) 0, 0, 0, 0, 0, 0, MoonBridge.LI_ROT_UNKNOWN, MoonBridge.LI_TILT_UNKNOWN);
+        }
+        sentTouch = sentPen = false;
+        for (short controller = 0; controller < Short.SIZE; controller++) {
+            int bit = 1 << controller;
+            if ((usedControllers & bit) != 0) {
+                MoonBridge.sendMultiControllerInput(controller, activeControllerMask, 0, (byte) 0, (byte) 0,
+                        (short) 0, (short) 0, (short) 0, (short) 0);
+            }
+            if ((usedControllerTouchpads & bit) != 0) {
+                MoonBridge.sendControllerTouchEvent((byte) controller, MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0);
+            }
+        }
+        usedControllers = usedControllerTouchpads = 0;
+    }
+
+    public synchronized void sendMouseMove(final short deltaX, final short deltaY)
     {
-        if (!isMonkey) {
+        if (!isMonkey && !viewOnly) {
             MoonBridge.sendMouseMove(deltaX, deltaY);
         }
     }
 
-    public void sendMousePosition(short x, short y, short referenceWidth, short referenceHeight)
+    public synchronized void sendMousePosition(short x, short y, short referenceWidth, short referenceHeight)
     {
-        if (!isMonkey) {
+        if (!isMonkey && !viewOnly) {
             MoonBridge.sendMousePosition(x, y, referenceWidth, referenceHeight);
         }
     }
 
-    public void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight)
+    public synchronized void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight)
     {
-        if (!isMonkey) {
+        if (!isMonkey && !viewOnly) {
             MoonBridge.sendMouseMoveAsMousePosition(deltaX, deltaY, referenceWidth, referenceHeight);
         }
     }
 
-    public void sendMouseButtonDown(final byte mouseButton)
+    public synchronized void sendMouseButtonDown(final byte mouseButton)
     {
-        if (!isMonkey) {
+        if (!isMonkey && !viewOnly) {
+            heldMouseButtons |= 1 << mouseButton;
             MoonBridge.sendMouseButton(MouseButtonPacket.PRESS_EVENT, mouseButton);
         }
     }
     
-    public void sendMouseButtonUp(final byte mouseButton)
+    public synchronized void sendMouseButtonUp(final byte mouseButton)
     {
-        if (!isMonkey) {
+        if (!isMonkey && !viewOnly) {
+            heldMouseButtons &= ~(1 << mouseButton);
             MoonBridge.sendMouseButton(MouseButtonPacket.RELEASE_EVENT, mouseButton);
         }
     }
     
-    public void sendControllerInput(final short controllerNumber,
+    public synchronized void sendControllerInput(final short controllerNumber,
             final short activeGamepadMask, final int buttonFlags,
             final byte leftTrigger, final byte rightTrigger,
             final short leftStickX, final short leftStickY,
             final short rightStickX, final short rightStickY)
     {
-        if (!isMonkey) {
+        if (!isMonkey && !viewOnly) {
+            activeControllerMask = activeGamepadMask;
+            usedControllers |= 1 << controllerNumber;
             MoonBridge.sendMultiControllerInput(controllerNumber, activeGamepadMask, buttonFlags,
                     leftTrigger, rightTrigger, leftStickX, leftStickY, rightStickX, rightStickY);
         }
     }
 
-    public void sendKeyboardInput(final short keyMap, final byte keyDirection, final byte modifier, final byte flags) {
-        if (!isMonkey) {
+    public synchronized void sendKeyboardInput(final short keyMap, final byte keyDirection, final byte modifier, final byte flags) {
+        if (!isMonkey && !viewOnly) {
+            if (keyDirection == KeyboardPacket.KEY_DOWN) releaseOnScreenKey();
+            if (keyDirection == KeyboardPacket.KEY_DOWN) heldKeys.put(keyMap, flags);
+            else heldKeys.remove(keyMap);
             MoonBridge.sendKeyboardInput(keyMap, keyDirection, modifier, flags);
         }
     }
-    
-    public void sendMouseScroll(final byte scrollClicks) {
-        if (!isMonkey) {
-            MoonBridge.sendMouseHighResScroll((short)(scrollClicks * 120)); // WHEEL_DELTA
+
+    public synchronized boolean sendKeyboardShortcut(short modifierKey, short key, byte modifierMask) {
+        if (!pressOnScreenKey(key, new short[] {modifierKey}, modifierMask)) return false;
+        releaseOnScreenKey();
+        return true;
+    }
+
+    public synchronized boolean pressOnScreenKey(short key, short[] modifiers, byte modifierMask) {
+        if (isMonkey || viewOnly || key == 0 || onScreenKey != 0 || !heldKeys.isEmpty()) return false;
+
+        onScreenKey = key;
+        onScreenModifiers = modifiers.clone();
+        onScreenModifierMask = modifierMask;
+        for (short modifier : onScreenModifiers) {
+            MoonBridge.sendKeyboardInput(modifier, KeyboardPacket.KEY_DOWN, modifierMask, (byte) 0);
         }
+        MoonBridge.sendKeyboardInput(key, KeyboardPacket.KEY_DOWN, modifierMask, (byte) 0);
+        return true;
+    }
+
+    public synchronized void releaseOnScreenKey() {
+        if (onScreenKey == 0) return;
+
+        MoonBridge.sendKeyboardInput(onScreenKey, KeyboardPacket.KEY_UP, onScreenModifierMask, (byte) 0);
+        for (int index = onScreenModifiers.length - 1; index >= 0; index--) {
+            MoonBridge.sendKeyboardInput(onScreenModifiers[index], KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+        }
+        onScreenKey = 0;
+        onScreenModifiers = null;
+    }
+    
+    public synchronized void setScrollReversed(boolean enabled) {
+        scrollReversed = enabled;
+    }
+
+    public void sendMouseScroll(final byte scrollClicks) {
+        sendMouseHighResScroll((short)(scrollClicks * 120)); // WHEEL_DELTA
     }
 
     public void sendMouseHScroll(final byte scrollClicks) {
-        if (!isMonkey) {
-            MoonBridge.sendMouseHighResHScroll((short)(scrollClicks * 120)); // WHEEL_DELTA
+        sendMouseHighResHScroll((short)(scrollClicks * 120)); // WHEEL_DELTA
+    }
+
+    public synchronized void sendMouseHighResScroll(final short scrollAmount) {
+        if (!isMonkey && !viewOnly) {
+            MoonBridge.sendMouseHighResScroll(scrollDelta(scrollAmount));
         }
     }
 
-    public void sendMouseHighResScroll(final short scrollAmount) {
-        if (!isMonkey) {
-            MoonBridge.sendMouseHighResScroll(scrollAmount);
+    public synchronized void sendMouseHighResHScroll(final short scrollAmount) {
+        if (!isMonkey && !viewOnly) {
+            MoonBridge.sendMouseHighResHScroll(scrollDelta(scrollAmount));
         }
     }
 
-    public void sendMouseHighResHScroll(final short scrollAmount) {
-        if (!isMonkey) {
-            MoonBridge.sendMouseHighResHScroll(scrollAmount);
-        }
+    private short scrollDelta(short amount) {
+        return scrollReversed ? (short)Math.min(Short.MAX_VALUE, -(int)amount) : amount;
     }
 
-    public int sendTouchEvent(byte eventType, int pointerId, float x, float y, float pressureOrDistance,
+    public synchronized int sendTouchEvent(byte eventType, int pointerId, float x, float y, float pressureOrDistance,
                               float contactAreaMajor, float contactAreaMinor, short rotation) {
-        if (!isMonkey) {
-            return MoonBridge.sendTouchEvent(eventType, pointerId, x, y, pressureOrDistance,
+        if (!isMonkey && !viewOnly) {
+            int result = MoonBridge.sendTouchEvent(eventType, pointerId, x, y, pressureOrDistance,
                     contactAreaMajor, contactAreaMinor, rotation);
+            if (result == 0) sentTouch = eventType != MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL;
+            return result;
         }
         else {
             return MoonBridge.LI_ERR_UNSUPPORTED;
         }
     }
 
-    public int sendPenEvent(byte eventType, byte toolType, byte penButtons, float x, float y,
+    public synchronized int sendPenEvent(byte eventType, byte toolType, byte penButtons, float x, float y,
                             float pressureOrDistance, float contactAreaMajor, float contactAreaMinor,
                             short rotation, byte tilt) {
-        if (!isMonkey) {
-            return MoonBridge.sendPenEvent(eventType, toolType, penButtons, x, y, pressureOrDistance,
+        if (!isMonkey && !viewOnly) {
+            int result = MoonBridge.sendPenEvent(eventType, toolType, penButtons, x, y, pressureOrDistance,
                     contactAreaMajor, contactAreaMinor, rotation, tilt);
+            if (result == 0) sentPen = eventType != MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL;
+            return result;
         }
         else {
             return MoonBridge.LI_ERR_UNSUPPORTED;
@@ -555,19 +660,21 @@ public class NvConnection {
         return MoonBridge.sendControllerArrivalEvent(controllerNumber, activeGamepadMask, type, supportedButtonFlags, capabilities);
     }
 
-    public int sendControllerTouchEvent(byte controllerNumber, byte eventType, int pointerId,
+    public synchronized int sendControllerTouchEvent(byte controllerNumber, byte eventType, int pointerId,
                                         float x, float y, float pressure) {
-        if (!isMonkey) {
-            return MoonBridge.sendControllerTouchEvent(controllerNumber, eventType, pointerId, x, y, pressure);
+        if (!isMonkey && !viewOnly) {
+            int result = MoonBridge.sendControllerTouchEvent(controllerNumber, eventType, pointerId, x, y, pressure);
+            if (result == 0) usedControllerTouchpads |= 1 << controllerNumber;
+            return result;
         }
         else {
             return MoonBridge.LI_ERR_UNSUPPORTED;
         }
     }
 
-    public int sendControllerMotionEvent(byte controllerNumber, byte motionType,
+    public synchronized int sendControllerMotionEvent(byte controllerNumber, byte motionType,
                                          float x, float y, float z) {
-        if (!isMonkey) {
+        if (!isMonkey && !viewOnly) {
             return MoonBridge.sendControllerMotionEvent(controllerNumber, motionType, x, y, z);
         }
         else {
@@ -579,10 +686,15 @@ public class NvConnection {
         MoonBridge.sendControllerBatteryEvent(controllerNumber, batteryState, batteryPercentage);
     }
 
-    public void sendUtf8Text(final String text) {
-        if (!isMonkey) {
-            MoonBridge.sendUtf8Text(text);
+    public synchronized void sendUtf8Text(final String text) {
+        if (!isMonkey && !viewOnly) {
+            releaseOnScreenKey();
+            MoonBridge.sendUtf8Text(text.getBytes(StandardCharsets.UTF_8));
         }
+    }
+
+    public synchronized boolean sendClipboardText(byte[] utf8) {
+        return !isMonkey && !viewOnly && onScreenKey == 0 && heldKeys.isEmpty() && MoonBridge.sendUtf8Text(utf8) == 0;
     }
 
     public static String findExternalAddressForMdns(String stunHostname, int stunPort) {

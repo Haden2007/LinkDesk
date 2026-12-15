@@ -31,8 +31,15 @@ export class MoonBridgeService {
   private initialized: boolean = false;
   private logDir: string = '';
 
+  // Owned by the device page. Only the existing process can resume a tunnel.
+  resumeTunnel: ((identity: string, reset: boolean) => boolean) | undefined = undefined;
+
   directStart(code: string): number {
     return moonbridge.directStart(code);
+  }
+
+  probeFixedInvitation(code: string): Promise<number> {
+    return moonbridge.probeFixedInvitation(code);
   }
 
   directPoll(): string {
@@ -41,6 +48,18 @@ export class MoonBridgeService {
 
   directStop(): void {
     moonbridge.directStop();
+  }
+
+  directFileStart(upload: boolean, path: string): number {
+    return moonbridge.directFileStart(upload ? 1 : 0, path);
+  }
+
+  directFilePoll(): string {
+    return moonbridge.directFilePoll();
+  }
+
+  directFileCancel(): void {
+    moonbridge.directFileCancel();
   }
 
   directRttMs(): number {
@@ -104,6 +123,10 @@ export class MoonBridgeService {
     return moonbridge.testConnectivity(host, timeoutMs);
   }
 
+  setDisplayTiming(frameNs: number, nextFrameNs: number): void {
+    moonbridge.setDisplayTiming(frameNs, nextFrameNs);
+  }
+
   getStats(): string {
     return moonbridge.getStats();
   }
@@ -137,6 +160,10 @@ export class MoonBridgeService {
     moonbridge.sendControllerEvent(flags, lt, rt, lx, ly, rx, ry);
   }
 
+  setViewOnly(enabled: boolean): void {
+    moonbridge.setViewOnly(enabled ? 1 : 0);
+  }
+
 
 
   emitTestEvent(message: string): void {
@@ -151,8 +178,8 @@ export class MoonBridgeService {
     return moonbridge.pairComplete(host, pin);
   }
 
-  async getHostInfo(host: string): Promise<string> {
-    return moonbridge.getHostInfo(host);
+  async getHostInfo(host: string, pairedProbe: boolean = false, checkOldTunnel: boolean = false): Promise<string> {
+    return moonbridge.getHostInfo(host, pairedProbe, checkOldTunnel);
   }
 
   async getAppList(host: string): Promise<string> {
@@ -186,8 +213,12 @@ export class MoonBridgeService {
     moonbridge.sendMouseButton(buttonEvent, mouseButton);
   }
 
-  sendMouseScroll(amount: number): void {
-    moonbridge.sendMouseScroll(amount);
+  sendMouseScroll(amount: number, horizontal: boolean = false): void {
+    moonbridge.sendMouseScroll(amount, horizontal ? 1 : 0);
+  }
+
+  setAudioMuted(muted: boolean): void {
+    moonbridge.setAudioMuted(muted ? 1 : 0);
   }
 
   sendUtf8Text(text: string): void {

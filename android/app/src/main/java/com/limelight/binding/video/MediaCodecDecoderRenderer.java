@@ -107,6 +107,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private VideoStats activeWindowVideoStats;
     private VideoStats lastWindowVideoStats;
     private VideoStats globalVideoStats;
+    private volatile boolean perfOverlayEnabled;
+
+    public void setPerfOverlayEnabled(boolean enabled) {
+        perfOverlayEnabled = enabled;
+    }
 
     private long lastTimestampUs;
     private int lastFrameNumber;
@@ -1372,7 +1377,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         // Flip stats windows roughly every second
         if (SystemClock.uptimeMillis() >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
-            if (prefs.enablePerfOverlay) {
+            if (perfOverlayEnabled) {
                 VideoStats lastTwo = new VideoStats();
                 lastTwo.add(lastWindowVideoStats);
                 lastTwo.add(activeWindowVideoStats);

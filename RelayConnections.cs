@@ -78,7 +78,7 @@ internal sealed class RelayConnections : IDisposable
         if (!File.Exists(path)) throw new InvalidOperationException(T("当前安装缺少 LinkDesk 串流组件。"));
         var start = new ProcessStartInfo(path) { WorkingDirectory = profile, UseShellExecute = false };
         foreach (var argument in args) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException(T("无法启动 LinkDesk 串流组件。"));
+        DesktopStreams.Start(start);
     }
 
     public void Dispose()

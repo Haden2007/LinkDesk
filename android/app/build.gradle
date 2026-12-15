@@ -10,13 +10,16 @@ android {
     if (providers.gradleProperty("linkdeskRelayLibs").isPresent()) {
         sourceSets.main.jniLibs.srcDir(providers.gradleProperty("linkdeskRelayLibs").get())
     }
+    if (providers.gradleProperty("linkdeskDirectLibs").isPresent()) {
+        sourceSets.main.jniLibs.srcDir(providers.gradleProperty("linkdeskDirectLibs").get())
+    }
 
     defaultConfig {
         minSdk 21
         targetSdk 36
 
-        versionName "0.6.3"
-        versionCode = 320
+        versionName "0.6.41"
+        versionCode = 358
         resourceConfigurations += ["en", "zh-rCN"]
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes

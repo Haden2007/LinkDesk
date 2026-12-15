@@ -20,11 +20,11 @@ struct AppListPage {
     this.hostName = saved?.name ?? this.hostAddress;
     this.hostOnline = saved?.online ?? false;
     if (params?.enterDesktop === true) {
-      this.enterDesktop();
+      this.enterDesktop(params.viewOnly === true, true);
     }
   }
 
-  private async enterDesktop(): Promise<void> {
+  private async enterDesktop(viewOnly: boolean = false, fromDeviceList: boolean = false): Promise<void> {
     if (this.checking || this.hostAddress.length === 0) {
       return;
     }
@@ -40,7 +40,8 @@ struct AppListPage {
         return;
       }
       if (info.pairStatus !== 1) {
-        promptAction.showToast({ message: '此设备的配对已失效，请返回设备列表重新配对' });
+        promptAction.showToast({ message: info.pairStatus === 0 ? '此设备的配对已失效，请返回设备列表重新配对' :
+          '暂时无法验证已配对的电脑，请检查网络后重试' });
         return;
       }
       const list = JSON.parse(await this.bridge.getAppList(this.hostAddress)) as MoonAppList;
@@ -64,7 +65,12 @@ struct AppListPage {
       route.address = this.hostAddress;
       route.appId = desktop.id;
       route.appTitle = desktop.title;
-      await router.pushUrl({ url: 'pages/StreamPage', params: route });
+      route.viewOnly = viewOnly;
+      if (fromDeviceList) {
+        await router.replaceUrl({ url: 'pages/StreamPage', params: route });
+      } else {
+        await router.pushUrl({ url: 'pages/StreamPage', params: route });
+      }
     } catch (error) {
       promptAction.showToast({ message: '进入桌面失败，请重试' });
     } finally {
@@ -106,6 +112,7 @@ struct AppListPage {
         }
         .width('100%').aspectRatio(1.78).clip(true).borderRadius(13)
         .accessibilityText('进入桌面').onClick(() => { this.enterDesktop(); })
+        Button('观看桌面').enabled(!this.checking).onClick(() => { this.enterDesktop(true); })
       }
       .width('100%').constraintSize({ maxWidth: 700 })
       .padding({ top: 10, bottom: 24, left: 16, right: 16 })

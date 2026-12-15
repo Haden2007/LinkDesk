@@ -508,12 +508,22 @@ struct SettingsPage {
         this.bundleVersion = info.versionName;
       })
       .catch(() => {});
-    if (this.resPreset.length === 0) {
-      if (this.streamWidth === 1280) { this.resPreset = this.streamHeight === 800 ? '800' : '720'; }
-      else if (this.streamWidth === 1920) { this.resPreset = '1080'; }
-      else if (this.streamWidth === 2560) { this.resPreset = '1440'; }
-      else if (this.streamWidth === 3840) { this.resPreset = '4k'; }
-      else if (this.nativeW > 0 && this.streamWidth === this.nativeW) { this.resPreset = 'native'; }
+    if (this.resPreset !== 'native') {
+      this.resPreset = this.resolutionPreset(this.streamWidth, this.streamHeight);
+    }
+  }
+
+  private resolutionPreset(width: number, height: number): string {
+    const size: string = width.toString() + 'x' + height.toString();
+    switch (size) {
+      case '1280x720': return '720';
+      case '1280x800': return '800';
+      case '1920x1080': return '1080';
+      case '1920x1200': return '1200';
+      case '2560x1440': return '1440';
+      case '2560x1600': return '1600';
+      case '3840x2160': return '4k';
+      default: return 'custom';
     }
   }
 
@@ -585,7 +595,7 @@ struct SettingsPage {
         widthText: this.streamWidth.toString(),
         heightText: this.streamHeight.toString(),
         onApply: (width: number, height: number) => {
-          this.resPreset = 'custom';
+          this.resPreset = this.resolutionPreset(width, height);
           this.setResolution(width, height);
         }
       }),
@@ -594,6 +604,18 @@ struct SettingsPage {
       alignment: DialogAlignment.Center
     });
     this.customResolutionDialog.open();
+  }
+
+  @Builder
+  widePreset(width: number, height: number) {
+    Button(width.toString() + '×' + height.toString())
+      .layoutWeight(1)
+      .fontSize(14)
+      .backgroundColor(this.resPreset === height.toString() ? $r('app.color.app_primary') : $r('app.color.app_button_bg'))
+      .onClick(() => {
+        this.resPreset = height.toString();
+        this.setResolution(width, height);
+      })
   }
 
   @Builder
@@ -624,7 +646,7 @@ struct SettingsPage {
       this.pickerOptions = ['自动', 'H.264', 'HEVC'];
     } else if (kind === 'bitrate') {
       this.pickerTitle = '视频码率 (kbps)';
-      this.pickerOptions = ['10000', '20000', '30000', '50000', '75000', '100000', '150000'];
+      this.pickerOptions = ['5000', '6000', '8000', '10000', '15000', '20000', '30000', '50000', '75000', '100000', '150000'];
     } else if (kind === 'audio') {
       this.pickerTitle = '音频配置';
       this.pickerOptions = ['立体声', '5.1 环绕声', '7.1 环绕声'];
@@ -656,13 +678,10 @@ struct SettingsPage {
         return;
       }
       const parts: string[] = option.split('x');
-      if (option === '1280x800') { this.resPreset = '800'; }
-      else if (option === '1280x720') { this.resPreset = '720'; }
-      else if (option === '1920x1080') { this.resPreset = '1080'; }
-      else if (option === '2560x1440') { this.resPreset = '1440'; }
-      else if (option === '3840x2160') { this.resPreset = '4k'; }
-      else { this.resPreset = 'custom'; }
-      this.setResolution(Number.parseInt(parts[0]), Number.parseInt(parts[1]));
+      const width: number = Number.parseInt(parts[0]);
+      const height: number = Number.parseInt(parts[1]);
+      this.resPreset = this.resolutionPreset(width, height);
+      this.setResolution(width, height);
     } else if (this.pickerKind === 'fps') {
       this.streamFps = Number.parseInt(option);
     } else if (this.pickerKind === 'codec') {
@@ -715,6 +734,21 @@ struct SettingsPage {
               .onChange((isOn: boolean) => {
                 this.useVirtualDisplay = isOn;
               })
+          }
+          .width('100%')
+
+          Column({ space: 5 }) {
+            Button('流畅优先 · 120 帧 / 8 Mbps')
+              .width('100%')
+              .backgroundColor(this.streamFps === 120 && this.streamBitrate === 8000 ?
+                $r('app.color.app_primary') : $r('app.color.app_button_bg'))
+              .onClick(() => {
+                this.bitrateLive = -1;
+                this.streamFps = 120;
+                this.streamBitrate = 8000;
+              })
+            Text('保留当前分辨率和编码，下次连接生效。可在下方单独调整帧率和码率。')
+              .fontSize(13).fontColor($r('app.color.app_text_dim')).width('100%')
           }
           .width('100%')
 
@@ -794,13 +828,12 @@ struct SettingsPage {
               })
           }
           .width('100%')
-          Button('1280×800 · 16:10')
-            .width('100%')
-            .backgroundColor(this.resPreset === '800' ? $r('app.color.app_primary') : $r('app.color.app_button_bg'))
-            .onClick(() => {
-              this.resPreset = '800';
-              this.setResolution(1280, 800);
-            })
+          Row({ space: 8 }) {
+            this.widePreset(1280, 800)
+            this.widePreset(1920, 1200)
+            this.widePreset(2560, 1600)
+          }
+          .width('100%')
           Button('更多分辨率').width('100%').onClick(() => { this.openPicker('res'); })
           Text('当前分辨率：' + this.streamWidth.toString() + '×' + this.streamHeight.toString() +
             (this.resPreset === 'native' ? ('（原生屏 ' + this.nativeW.toString() + '×' + this.nativeH.toString() + '，点击原生可调整比例）') : ''))
@@ -862,7 +895,7 @@ struct SettingsPage {
             value: this.streamBitrate,
             min: 5000,
             max: 150000,
-            step: 5000,
+            step: 1000,
             onChanged: (v: number) => {
               this.streamBitrate = v;
             },

@@ -301,21 +301,6 @@ static int ConnectTcpWithTimeout(const std::string& host, int port, int timeoutM
 
 HttpResult HttpGetPlain(const std::string& host, int port, const std::string& url, int timeoutMs) {
     HttpResult result;
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-
-    char portStr[8];
-    snprintf(portStr, sizeof(portStr), "%d", port);
-
-    struct addrinfo* res = nullptr;
-    if (getaddrinfo(host.c_str(), portStr, &hints, &res) != 0 || res == nullptr) {
-        result.error = "getaddrinfo";
-        return result;
-    }
-
-    freeaddrinfo(res);
     int fd = -1;
     if (ConnectTcpWithTimeout(host, port, timeoutMs, &fd) != 0) {
         result.error = "connect";
@@ -371,7 +356,7 @@ HttpResult HttpGetPlain(const std::string& host, int port, const std::string& ur
 }
 
 HttpResult HttpGetTls(const std::string& host, int port, const std::string& url, int timeoutMs,
-                      const mbedtls_x509_crt* pairingCertificate) {
+                      const mbedtls_x509_crt* pairingCertificate, int connectedFd = -1) {
     HttpResult result;
     mbedtls_net_context server;
     mbedtls_ssl_context ssl;
@@ -382,8 +367,8 @@ HttpResult HttpGetTls(const std::string& host, int port, const std::string& url,
     mbedtls_ssl_config_init(&conf);
 
     do {
-        int tcpFd = -1;
-        if (ConnectTcpWithTimeout(host, port, timeoutMs, &tcpFd) != 0) {
+        int tcpFd = connectedFd;
+        if (tcpFd < 0 && ConnectTcpWithTimeout(host, port, timeoutMs, &tcpFd) != 0) {
             result.error = "connect";
             break;
         }
@@ -750,8 +735,12 @@ mbedtls_pk_context* ClientKey() {
     return &g_clientKey;
 }
 
-HostInfo GetServerInfo(const std::string& host, int timeoutMs) {
-    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+HostInfo GetServerInfo(const std::string& host, int timeoutMs, bool pairedOnly) {
+    // Waiting for an old address must not serialize all other probes behind it.
+    // Only the TLS operation uses the shared key, certificate and RNG.
+    int fd = -1;
+    ConnectTcpWithTimeout(host, 47984, timeoutMs, &fd);
+    std::unique_lock<std::recursive_mutex> lock(g_mutex);
     HostInfo info;
     const auto loadPairedIdentity = [&]() {
         std::ifstream pin(HostPinPath(host));
@@ -763,13 +752,16 @@ HostInfo GetServerInfo(const std::string& host, int timeoutMs) {
     };
     loadPairedIdentity();
     if (!EnsureRng()) {
+        if (fd >= 0) close(fd);
         info.error = "rng";
         return info;
     }
     // HTTPS reports the real PairStatus; plain HTTP always reports 0.
     HttpResult r;
-    if (EnsureClientCert(nullptr)) {
-        r = HttpGet(host, 47984, true, "serverinfo", "", timeoutMs);
+    if (fd >= 0 && EnsureClientCert(nullptr)) {
+        const auto url = BuildPath("serverinfo", "", "0123456789ABCDEF");
+        r = HttpGetTls(host, 47984, url, timeoutMs, nullptr, fd);
+        fd = -1; // HttpGetTls owns and closes the connected socket.
         std::string statusCode = XmlAttr(r.body, "status_code");
         if (r.status == 200 && !statusCode.empty() && statusCode != "200") {
             mdiag::Log("nvhttp", "https serverinfo status_code=%s, falling back to http",
@@ -777,8 +769,12 @@ HostInfo GetServerInfo(const std::string& host, int timeoutMs) {
             r = HttpResult();
         }
     }
-    if (r.status != 200) {
-        r = HttpGet(host, 47989, false, "serverinfo", "", timeoutMs);
+    if (fd >= 0) close(fd);
+    const bool authenticated = r.status == 200;
+    if (!authenticated && !pairedOnly) {
+        const auto url = BuildPath("serverinfo", "", "0123456789ABCDEF");
+        lock.unlock();
+        r = HttpGetPlain(host, 47989, url, timeoutMs);
     }
     if (r.status != 200) {
         info.error = r.error.empty() ? ("http_" + std::to_string(r.status)) : r.error;
@@ -789,8 +785,11 @@ HostInfo GetServerInfo(const std::string& host, int timeoutMs) {
     info.appVersion = XmlTag(r.body, "appversion");
     info.uniqueId = XmlTag(r.body, "uniqueid");
     info.state = XmlTag(r.body, "state");
-    info.pairStatus = atoi(XmlTag(r.body, "PairStatus").c_str());
-    if (info.pairStatus == 1) {
+    if (authenticated) {
+        const auto pairing = XmlTag(r.body, "PairStatus");
+        if (pairing == "0" || pairing == "1") {
+            info.pairStatus = pairing == "1" ? 1 : 0;
+        }
         loadPairedIdentity();
     }
     info.serverCodecModeSupport = atoi(XmlTag(r.body, "ServerCodecModeSupport").c_str());
@@ -853,6 +852,9 @@ std::string PairBegin(const std::string& host, int timeoutMs) {
     if (!info.online) {
         return "FAILED:" + info.error;
     }
+    if (info.pairStatus == 1) {
+        return "ALREADY_PAIRED";
+    }
     int major = atoi(info.appVersion.c_str());
     bool sha256 = major >= 7;
     mdiag::Log("pair", "host=%s appversion=%s pairStatus=%d sha256=%d",
@@ -878,6 +880,9 @@ std::string PairBegin(const std::string& host, int timeoutMs) {
 
     std::string query = "devicename=roth&updateState=1&phrase=getservercert&salt=" +
                         Hex(g_pair.salt, sizeof(g_pair.salt)) + "&clientcert=" + pemHex;
+    if (host == "127.0.0.2") {
+        query += "&linkdesk_direct=1";
+    }
     HttpResult r = HttpGet(host, 47989, false, "pair", query, 120000, g_pair.uniqueId);
     if (r.status != 200) {
         return "FAILED:http_" + std::to_string(r.status);

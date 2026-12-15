@@ -9,6 +9,7 @@ import android.media.MediaCodecInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.os.Handler;
 import android.os.Vibrator;
 import android.preference.CheckBoxPreference;
@@ -26,6 +27,7 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.EditText;
 
 import com.limelight.LimeLog;
 import com.limelight.PcView;
@@ -63,8 +65,14 @@ public class StreamSettings extends Activity {
         UiHelper.setLocale(this);
 
         setContentView(R.layout.activity_stream_settings);
+        findViewById(R.id.linkdeskSettingsBack).setOnClickListener(view -> onBackPressed());
 
         UiHelper.notifyNewRootView(this);
+        View decor = getWindow().getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        decor.setSystemUiVisibility(flags);
     }
 
     @Override
@@ -122,6 +130,7 @@ public class StreamSettings extends Activity {
     }
 
     public static class SettingsFragment extends PreferenceFragment {
+        private static final String CUSTOM_RESOLUTION = "custom";
         private int nativeResolutionStartIndex = Integer.MAX_VALUE;
         private boolean nativeFramerateShown = false;
 
@@ -257,10 +266,59 @@ public class StreamSettings extends Activity {
                 fps = prefs.getString(PreferenceConfiguration.FPS_PREF_STRING, PreferenceConfiguration.DEFAULT_FPS);
             }
 
-            prefs.edit()
-                    .putInt(PreferenceConfiguration.BITRATE_PREF_STRING,
-                            PreferenceConfiguration.getDefaultBitrate(res, fps))
-                    .apply();
+            int bitrate = PreferenceConfiguration.getDefaultBitrate(res, fps);
+            prefs.edit().putInt(PreferenceConfiguration.BITRATE_PREF_STRING, bitrate).apply();
+            SeekBarPreference bitratePreference = (SeekBarPreference) findPreference(PreferenceConfiguration.BITRATE_PREF_STRING);
+            bitratePreference.setProgress(bitrate);
+        }
+
+        private void showCustomResolution(ListPreference preference) {
+            Activity activity = getActivity();
+            View form = activity.getLayoutInflater().inflate(R.layout.linkdesk_custom_resolution, null);
+            EditText width = form.findViewById(R.id.linkdeskResolutionWidth);
+            EditText height = form.findViewById(R.id.linkdeskResolutionHeight);
+            String current = preference.getValue();
+            width.setText(Integer.toString(PreferenceConfiguration.getWidthFromResolutionString(current)));
+            height.setText(Integer.toString(PreferenceConfiguration.getHeightFromResolutionString(current)));
+            AlertDialog dialog = new AlertDialog.Builder(activity)
+                    .setTitle(R.string.linkdesk_settings_custom_resolution)
+                    .setView(form)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .create();
+            dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+                int w = parseDimension(width);
+                int h = parseDimension(height);
+                boolean validWidth = w >= 320 && w <= 4096 && w % 2 == 0;
+                boolean validHeight = h >= 240 && h <= 4096 && h % 2 == 0;
+                if (!validWidth || !validHeight) {
+                    (!validWidth ? width : height).setError(getString(R.string.linkdesk_settings_resolution_error));
+                    return;
+                }
+                String value = w + "x" + h;
+                if (!value.equals(current)) {
+                    preference.setValue(value);
+                    resetBitrateToDefault(PreferenceManager.getDefaultSharedPreferences(activity), value, null);
+                }
+                dialog.dismiss();
+            });
+        }
+
+        private int parseDimension(EditText field) {
+            try {
+                return Integer.parseInt(field.getText().toString().trim());
+            } catch (NumberFormatException invalid) {
+                return 0;
+            }
+        }
+
+        private void removeUnsupported1600p(String fallback) {
+            removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1600P, () -> {
+                SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getActivity());
+                setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, fallback);
+                resetBitrateToDefault(prefs, fallback, null);
+            });
         }
 
         @Override
@@ -353,6 +411,7 @@ public class StreamSettings extends Activity {
 
             Display display = getActivity().getWindowManager().getDefaultDisplay();
             float maxSupportedFps = display.getRefreshRate();
+            boolean supports1600p = false;
 
             // Hide non-supported resolution/FPS combinations
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -404,6 +463,7 @@ public class StreamSettings extends Activity {
 
                     int width = Math.max(candidate.getPhysicalWidth(), candidate.getPhysicalHeight());
                     int height = Math.min(candidate.getPhysicalWidth(), candidate.getPhysicalHeight());
+                    supports1600p |= width >= 2560 && height >= 1600;
 
                     // Some TVs report strange values here, so let's avoid native resolutions on a TV
                     // unless they report greater than 4K resolutions.
@@ -435,7 +495,9 @@ public class StreamSettings extends Activity {
                 MediaCodecInfo hevcDecoder = MediaCodecHelper.findProbableSafeDecoder("video/hevc", -1);
 
                 if (avcDecoder != null) {
-                    Range<Integer> avcWidthRange = avcDecoder.getCapabilitiesForType("video/avc").getVideoCapabilities().getSupportedWidths();
+                    MediaCodecInfo.VideoCapabilities capabilities = avcDecoder.getCapabilitiesForType("video/avc").getVideoCapabilities();
+                    Range<Integer> avcWidthRange = capabilities.getSupportedWidths();
+                    supports1600p |= capabilities.isSizeSupported(2560, 1600);
 
                     LimeLog.info("AVC supported width range: "+avcWidthRange.getLower()+" - "+avcWidthRange.getUpper());
 
@@ -454,7 +516,9 @@ public class StreamSettings extends Activity {
                 }
 
                 if (hevcDecoder != null) {
-                    Range<Integer> hevcWidthRange = hevcDecoder.getCapabilitiesForType("video/hevc").getVideoCapabilities().getSupportedWidths();
+                    MediaCodecInfo.VideoCapabilities capabilities = hevcDecoder.getCapabilitiesForType("video/hevc").getVideoCapabilities();
+                    Range<Integer> hevcWidthRange = capabilities.getSupportedWidths();
+                    supports1600p |= capabilities.isSizeSupported(2560, 1600);
 
                     LimeLog.info("HEVC supported width range: "+hevcWidthRange.getLower()+" - "+hevcWidthRange.getUpper());
 
@@ -472,6 +536,9 @@ public class StreamSettings extends Activity {
                     }
                 }
 
+                if (supports1600p) maxSupportedResW = Math.max(maxSupportedResW, 2560);
+                else removeUnsupported1600p(maxSupportedResW != 0 && maxSupportedResW < 2560
+                        ? PreferenceConfiguration.RES_1080P : PreferenceConfiguration.RES_1440P);
                 LimeLog.info("Maximum resolution slot: "+maxSupportedResW);
 
                 if (maxSupportedResW != 0) {
@@ -519,6 +586,7 @@ public class StreamSettings extends Activity {
                 int width = Math.max(metrics.widthPixels, metrics.heightPixels);
                 int height = Math.min(metrics.widthPixels, metrics.heightPixels);
                 addNativeResolutionEntries(width, height, false);
+                if (width < 2560 || height < 1600) removeUnsupported1600p(PreferenceConfiguration.RES_1440P);
             }
 
             if (!PreferenceConfiguration.readPreferences(this.getActivity()).unlockFps) {
@@ -613,9 +681,18 @@ public class StreamSettings extends Activity {
 
             // Add a listener to the FPS and resolution preference
             // so the bitrate can be auto-adjusted
-            findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+            ListPreference resolution = (ListPreference) findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING);
+            appendPreferenceEntry(resolution, getString(R.string.linkdesk_settings_custom_resolution), CUSTOM_RESOLUTION);
+            resolution.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
                 @Override
                 public boolean onPreferenceChange(Preference preference, Object newValue) {
+                    if (CUSTOM_RESOLUTION.equals(newValue)) {
+                        // The list dialog closes after this callback. Open the editor afterwards.
+                        getView().post(() -> {
+                            if (isAdded()) showCustomResolution(resolution);
+                        });
+                        return false;
+                    }
                     SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
                     String valueStr = (String) newValue;
 

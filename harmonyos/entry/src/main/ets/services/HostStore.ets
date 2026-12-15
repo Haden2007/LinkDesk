@@ -4,6 +4,7 @@ export class HostEntry {
   paired: boolean = false;
   online: boolean = false;
   pairedIdentity: string = '';
+  manual: boolean = false;
 
   constructor(name: string, address: string, paired: boolean, online: boolean) {
     this.name = name;
@@ -17,6 +18,7 @@ PersistentStorage.persistProp('moonHostList', '[]');
 PersistentStorage.persistProp('moonHost', '');
 PersistentStorage.persistProp('recentHosts', '[]');
 PersistentStorage.persistProp('hiddenLanHosts', '[]');
+PersistentStorage.persistProp('directReconnect', '');
 PersistentStorage.persistProp('streamWidth', 1280);
 PersistentStorage.persistProp('streamHeight', 720);
 PersistentStorage.persistProp('streamFps', 60);
@@ -36,6 +38,14 @@ PersistentStorage.persistProp('hostAudio', true);
 PersistentStorage.persistProp('nativeTouchMode', false);
 
 export class HostStore {
+  static saveDirect(identity: string, code: string): void {
+    AppStorage.setOrCreate('directReconnect', identity + ' ' + code);
+  }
+
+  static directRoute(): string[] {
+    return (AppStorage.get<string>('directReconnect') ?? '').split(' ');
+  }
+
   static load(): HostEntry[] {
     const raw: string = AppStorage.get<string>('moonHostList') ?? '[]';
     try {
@@ -49,9 +59,16 @@ export class HostStore {
     AppStorage.setOrCreate('moonHostList', JSON.stringify(list));
   }
 
+  // Old versions also persisted unsolicited mDNS announcements.
+  static saved(list: HostEntry[] = HostStore.load()): HostEntry[] {
+    const recent = HostStore.recentAddresses();
+    return list.filter((entry: HostEntry) => entry.paired || entry.manual || !!entry.pairedIdentity ||
+      entry.address === entry.name || recent.includes(entry.address));
+  }
+
   static visible(list: HostEntry[] = HostStore.load()): HostEntry[] {
     const devices = new Map<string, HostEntry>();
-    for (const entry of list) {
+    for (const entry of HostStore.saved(list)) {
       const key = entry.pairedIdentity || entry.address;
       const current = devices.get(key);
       if (current === undefined || HostStore.rank(entry) > HostStore.rank(current)) {
@@ -62,7 +79,7 @@ export class HostStore {
   }
 
   private static rank(entry: HostEntry): number {
-    return (entry.online ? 4 : 0) + (entry.paired ? 2 : 0) + (entry.address === '127.0.0.2' ? 0 : 1);
+    return (entry.paired ? 8 : 0) + (entry.online ? 4 : 0) + (entry.address === '127.0.0.2' ? 0 : 1);
   }
 
   private static hidden(): string[] {
@@ -124,6 +141,9 @@ export class HostStore {
   static remove(address: string): void {
     const list = HostStore.load();
     const identity = list.find((entry: HostEntry) => entry.address === address)?.pairedIdentity ?? '';
+    if (identity && HostStore.directRoute()[0] === identity) {
+      AppStorage.setOrCreate('directReconnect', '');
+    }
     const removed = list.filter((entry: HostEntry) =>
       entry.address === address || (identity.length > 0 && entry.pairedIdentity === identity));
     const addresses = new Set(removed.map((entry: HostEntry) => entry.address));

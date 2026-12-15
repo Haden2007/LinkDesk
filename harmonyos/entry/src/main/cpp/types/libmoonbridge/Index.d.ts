@@ -14,8 +14,12 @@ export interface MoonBridgePortTest {
 
 export interface MoonBridgeModule {
   directStart(code: string): number;
+  probeFixedInvitation(code: string): Promise<number>;
   directPoll(): string;
   directStop(): void;
+  directFileStart(upload: number, path: string): number;
+  directFilePoll(): string;
+  directFileCancel(): void;
   directRttMs(): number;
   init(): number;
   setEventCallback(callback: (type: string, payload: string) => void): number;
@@ -38,6 +42,7 @@ export interface MoonBridgeModule {
   interruptConnection(): number;
   getStageName(stage: number): string;
   getStats(): string;
+  setDisplayTiming(frameNs: number, nextFrameNs: number): void;
   getStreamRxBytes(): number;
   logUi(message: string): void;
   getDiagLogSize(): number;
@@ -49,7 +54,9 @@ export interface MoonBridgeModule {
   sendMouseMove(deltaX: number, deltaY: number): number;
   sendMousePosition(x: number, y: number, referenceWidth: number, referenceHeight: number): number;
   sendMouseButton(buttonEvent: number, mouseButton: number): number;
-  sendMouseScroll(amount: number): number;
+  sendMouseScroll(amount: number, horizontal?: number): number;
+  setAudioMuted(muted: number): number;
+  setViewOnly(enabled: number): void;
   sendKeyboard(keyMap: number, keyDirection: number, modifier: number, flags: number): number;
   sendTouch(eventType: number, pointerId: number, x: number, y: number, pressure: number,
     contactAreaMajor: number, contactAreaMinor: number, rotation: number): number;
@@ -63,7 +70,7 @@ export interface MoonBridgeModule {
   emitTestEvent(message: string): number;
   pairBegin(host: string): Promise<string>;
   pairComplete(host: string, pin: string): Promise<string>;
-  getHostInfo(host: string): Promise<string>;
+  getHostInfo(host: string, pairedProbe?: boolean, checkOldTunnel?: boolean): Promise<string>;
   getAppList(host: string): Promise<string>;
   launchApp(host: string, appId: number, width: number, height: number, fps: number,
     bitrate: number, riKeyHex: string, riKeyId: number, virtualDisplay: number,

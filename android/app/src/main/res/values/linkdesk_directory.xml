@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="linkdesk_directory_width">-1px</dimen>
+    <color name="linkdesk_surface">#FFFFFF</color>
+    <color name="linkdesk_online_fill">#E1F5E9</color>
+    <color name="linkdesk_online_text">#226442</color>
+    <style name="LinkDeskTextAction" parent="android:style/Widget.Material.Button.Borderless">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/linkdesk_orange</item>
+        <item name="android:minWidth">0dp</item>
+    </style>
+    <style name="LinkDeskConnectionInput">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:layout_marginTop">12dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:background">@drawable/linkdesk_tinted_button</item>
+        <item name="android:textColor">@color/linkdesk_text</item>
+        <item name="android:textColorHint">@color/linkdesk_muted</item>
+        <item name="android:hint">@string/linkdesk_partner_code_hint</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:maxLength">12000</item>
+        <item name="android:inputType">textVisiblePassword|textNoSuggestions</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:imeOptions">actionGo|flagNoExtractUi</item>
+        <item name="android:importantForAutofill">no</item>
+        <item name="android:saveEnabled">false</item>
+    </style>
+    <style name="LinkDeskConnectButton" parent="LinkDeskTextAction">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_marginTop">12dp</item>
+        <item name="android:background">@drawable/linkdesk_primary</item>
+        <item name="android:textColor">@android:color/white</item>
+    </style>
+    <style name="LinkDeskStreamSwitch">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="android:switchPadding">5dp</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">#FFF1E8</item>
+        <item name="android:thumbTint">@color/linkdesk_switch_thumb</item>
+        <item name="android:trackTint">#AA91837D</item>
+    </style>
+    <style name="LinkDeskTab" parent="LinkDeskTextAction">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:drawableTint">@color/linkdesk_tab_color</item>
+        <item name="android:textColor">@color/linkdesk_tab_color</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+    <style name="LinkDeskPageTitle">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">64dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:textColor">@color/linkdesk_text</item>
+        <item name="android:textSize">25sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:accessibilityHeading">true</item>
+    </style>
+    <style name="LinkDeskProfileAction" parent="LinkDeskTextAction">
+        <item name="android:drawablePadding">12dp</item>
+        <item name="android:drawableTint">@color/linkdesk_orange</item>
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">54dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:drawableEnd">@drawable/linkdesk_chevron</item>
+        <item name="android:textColor">@color/linkdesk_text</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
+    </style>
+    <style name="LinkDeskRowDivider">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">1dp</item>
+        <item name="android:background">@color/linkdesk_line</item>
+    </style>
+    <style name="LinkDeskStreamAction" parent="android:style/Widget.Material.Button.Borderless">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">#FFF1E8</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+    <style name="LinkDeskRailAction" parent="LinkDeskStreamAction">
+        <item name="android:layout_height">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:gravity">center</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:padding">3dp</item>
+        <item name="android:drawableTint">#FFF1E8</item>
+        <item name="android:drawablePadding">4dp</item>
+        <item name="android:textSize">11sp</item>
+    </style>
+    <style name="LinkDeskStreamTile" parent="LinkDeskStreamAction">
+        <item name="android:layout_width">76dp</item>
+        <item name="android:layout_height">68dp</item>
+        <item name="android:layout_marginEnd">6dp</item>
+        <item name="android:background">@drawable/linkdesk_stream_choice</item>
+        <item name="android:gravity">center</item>
+        <item name="android:padding">5dp</item>
+        <item name="android:drawablePadding">4dp</item>
+        <item name="android:drawableTint">#FFF1E8</item>
+        <item name="android:textSize">12sp</item>
+    </style>
+    <style name="LinkDeskStreamGroup">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">10dp</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:background">@drawable/linkdesk_stream_choice</item>
+    </style>
+    <style name="LinkDeskStreamSegment" parent="LinkDeskStreamAction">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_margin">2dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:padding">4dp</item>
+        <item name="android:background">@drawable/linkdesk_stream_choice</item>
+    </style>
+    <style name="LinkDeskStreamNavigation" parent="LinkDeskStreamAction">
+        <item name="android:drawableEnd">@drawable/linkdesk_chevron</item>
+        <item name="android:drawableTint">#F8C5A7</item>
+        <item name="android:layout_height">48dp</item>
+    </style>
+    <style name="LinkDeskStreamDetails">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:visibility">gone</item>
+    </style>
+    <string name="linkdesk_my_devices">My devices</string>
+    <string name="linkdesk_available_devices">Available devices</string>
+    <string name="linkdesk_assistance">Remote assistance</string>
+    <string name="linkdesk_profile">Profile</string>
+    <string name="linkdesk_search_devices">Search</string>
+    <string name="linkdesk_search_started">Searching for devices…</string>
+    <string name="linkdesk_partner_device">Control a partner device</string>
+    <string name="linkdesk_partner_code">Partner’s connection code</string>
+    <string name="linkdesk_partner_code_hint">Enter an invitation or computer address</string>
+    <string name="linkdesk_connect_computer">Connect to a computer</string>
+    <string name="linkdesk_recent_connections">Recent connections</string>
+    <string name="linkdesk_no_recent_connections">No recent connections</string>
+    <string name="linkdesk_choose_file_device">Choose a device</string>
+    <string name="linkdesk_assistance_files_hint">Choose a paired direct-connect device to upload or download files.</string>
+    <string name="linkdesk_no_file_devices">Add a direct invitation before transferring files.</string>
+    <string name="linkdesk_device_group_online">Online devices · %1$d</string>
+    <string name="linkdesk_device_group_checking">Checking devices · %1$d</string>
+    <string name="linkdesk_device_group_offline">Offline devices · %1$d</string>
+    <string name="linkdesk_group_expanded">Expanded</string>
+    <string name="linkdesk_group_collapsed">Collapsed</string>
+    <string name="linkdesk_device_accessibility">%1$s, %2$s</string>
+    <string name="linkdesk_assistance_hint">A direct invitation pairs automatically. Adding a computer by address requires confirmation on the computer the first time.</string>
+    <string name="linkdesk_assistance_start">Start remote control</string>
+    <string name="linkdesk_settings_video">Video</string>
+    <string name="linkdesk_settings_video_codec">Video codec</string>
+    <string name="linkdesk_settings_bitrate_value">%1$d kbps</string>
+    <string name="linkdesk_settings_custom_resolution">Custom resolution…</string>
+    <string name="linkdesk_settings_resolution_width">Width in pixels</string>
+    <string name="linkdesk_settings_resolution_height">Height in pixels</string>
+    <string name="linkdesk_settings_resolution_error">Enter even pixel values. Width must be 320–4096 and height 240–4096.</string>
+    <string name="linkdesk_stream_tools">Stream tools</string>
+    <string name="linkdesk_stream_close_tools">Close stream tools</string>
+    <string name="linkdesk_stream_disconnect_action">Disconnect</string>
+    <string name="linkdesk_stream_desktop_action">Show desktop</string>
+    <string name="linkdesk_stream_windows_action">All windows</string>
+    <string name="linkdesk_stream_operations">Controls</string>
+    <string name="linkdesk_stream_close_panel">Close controls</string>
+    <string name="linkdesk_stream_rotate">Rotate</string>
+    <string name="linkdesk_stream_sound">Sound</string>
+    <string name="linkdesk_stream_fullscreen">Full screen</string>
+    <string name="linkdesk_stream_screen_touch">Screen touch</string>
+    <string name="linkdesk_stream_pointer_mode">Mouse pointer</string>
+    <string name="linkdesk_stream_virtual_mouse">Virtual mouse</string>
+    <string name="linkdesk_stream_details">Stream statistics</string>
+    <string name="linkdesk_stream_ime_tab">Text input</string>
+    <string name="linkdesk_stream_shortcuts_tab">Shortcuts</string>
+    <string name="linkdesk_stream_enter_text">Type text to send to the computer</string>
+    <string name="linkdesk_stream_send_text">Send</string>
+    <string name="linkdesk_stream_display">Display</string>
+    <string name="linkdesk_stream_security">Security</string>
+    <string name="linkdesk_stream_peripherals">Peripherals</string>
+    <string name="linkdesk_stream_reverse_scroll">Reverse scrolling</string>
+    <string name="linkdesk_stream_more">More</string>
+    <string name="linkdesk_stream_system">System shortcuts</string>
+    <string name="linkdesk_stream_stretch">Stretch to fill</string>
+    <string name="linkdesk_stream_network_warning">Network quality warnings</string>
+    <string name="linkdesk_stream_lock">Lock computer</string>
+    <string name="linkdesk_stream_section_title">‹  %1$s</string>
+</resources>

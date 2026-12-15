@@ -2,16 +2,23 @@ package com.limelight.ui;
 
 import android.annotation.TargetApi;
 import android.content.Context;
+import android.text.InputType;
 import android.util.AttributeSet;
 import android.view.KeyEvent;
 import android.view.SurfaceView;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 
 public class StreamView extends SurfaceView {
     private double desiredAspectRatio;
     private InputCallbacks inputCallbacks;
 
     public void setDesiredAspectRatio(double aspectRatio) {
-        this.desiredAspectRatio = aspectRatio;
+        if (desiredAspectRatio != aspectRatio) {
+            desiredAspectRatio = aspectRatio;
+            requestLayout();
+        }
     }
 
     public void setInputCallbacks(InputCallbacks callbacks) {
@@ -56,6 +63,20 @@ public class StreamView extends SurfaceView {
         }
 
         setMeasuredDimension(measuredWidth, measuredHeight);
+    }
+
+    @Override
+    public boolean onCheckIsTextEditor() {
+        return true;
+    }
+
+    @Override
+    public InputConnection onCreateInputConnection(EditorInfo editorInfo) {
+        editorInfo.inputType = InputType.TYPE_CLASS_TEXT;
+        editorInfo.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN |
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+        // The editable field is on the host. Deliver committed text as key events.
+        return new BaseInputConnection(this, false);
     }
 
     @Override

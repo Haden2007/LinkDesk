@@ -12,6 +12,14 @@ $Wix = (Resolve-Path -LiteralPath $Wix).Path
 $EnginePackage = (Resolve-Path -LiteralPath $EnginePackage).Path
 $PatchedStreamer = (Resolve-Path -LiteralPath $PatchedStreamer).Path
 $HostPackage = (Resolve-Path -LiteralPath $HostPackage).Path
+# Legacy packages use the same executable name and product version.
+foreach ($engine in @((Join-Path $HostPackage 'sunshine.exe'), $PatchedStreamer)) {
+    $image = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($engine))
+    if (!$image.Contains('linkdesk_direct')) {
+        throw "The selected engine lacks support for LinkDesk invitation pairing: $engine"
+    }
+}
+$image = $null
 $root = Split-Path -Parent $PSScriptRoot
 $version = ([xml](Get-Content -LiteralPath (Join-Path $root 'LinkDesk.csproj') -Raw)).Project.PropertyGroup.Version
 $stage = Join-Path $root ('obj\installer\direct-' + [guid]::NewGuid().ToString('N'))
@@ -48,8 +56,10 @@ dotnet publish (Join-Path $root 'LinkDesk.csproj') -c Release -r win-x64 --self-
 if ($LASTEXITCODE -ne 0) { throw 'LinkDesk publish failed.' }
 
 $output = Join-Path $root "dist\LinkDesk-Windows-$version-ipv4-preview.msi"
-& $Wix build (Join-Path $PSScriptRoot 'LinkDesk.wxs') -arch x64 `
+& $Wix build (Join-Path $PSScriptRoot 'LinkDesk.wxs') -arch x64 -ext WixToolset.Firewall.wixext `
+    -d "AppVersion=$version" `
     -d "AppExe=$(Join-Path $app 'LinkDesk.exe')" -d "DirectDir=$direct" `
     -d "RelayPreviewDir=$engines" -d "RelayHostDir=$HostPackage" -o $output
 if ($LASTEXITCODE -ne 0) { throw 'LinkDesk MSI build failed.' }
+& (Join-Path $PSScriptRoot 'Assert-MsiVersion.ps1') -Installer $output -ExpectedVersion $version
 Get-Item -LiteralPath $output

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/linkdeskProfilePage" android:layout_width="@dimen/linkdesk_directory_width" android:layout_height="match_parent"
+    android:layout_gravity="center_horizontal"
+    android:clipToPadding="false" android:visibility="gone">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:paddingStart="18dp" android:paddingEnd="18dp" android:paddingBottom="20dp">
+        <TextView style="@style/LinkDeskPageTitle" android:text="@string/linkdesk_profile" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="84dp" android:gravity="center_vertical"
+            android:background="@drawable/linkdesk_surface_card" android:padding="16dp">
+            <ImageView android:layout_width="46dp" android:layout_height="46dp" android:src="@drawable/linkdesk_launcher"
+                android:importantForAccessibility="no" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginStart="12dp" android:text="@string/linkdesk_brand" android:textSize="19sp"
+                android:textStyle="bold" android:textColor="@color/linkdesk_text" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:orientation="vertical" android:background="@drawable/linkdesk_surface_card"
+            android:paddingStart="8dp" android:paddingEnd="8dp">
+            <Button android:id="@+id/settingsButton" style="@style/LinkDeskProfileAction"
+                android:text="@string/linkdesk_settings" android:drawableStart="@drawable/linkdesk_tools_icon" />
+            <View style="@style/LinkDeskRowDivider" />
+            <Button android:id="@+id/helpButton" style="@style/LinkDeskProfileAction"
+                android:text="@string/linkdesk_getting_started" android:drawableStart="@drawable/linkdesk_assist_icon" />
+            <View style="@style/LinkDeskRowDivider" />
+            <Button android:id="@+id/linkdeskLanguage" style="@style/LinkDeskProfileAction"
+                android:text="@string/linkdesk_interface_language" android:drawableStart="@drawable/linkdesk_keyboard_icon" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

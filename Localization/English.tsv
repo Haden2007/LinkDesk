@@ -21,12 +21,32 @@ Windows 返回错误代码 {0}。请在 Windows 服务管理器中检查被控�
 请输入有效的网卡 MAC 地址。	Enter a valid network adapter MAC address.
 请输入 IPv4 广播地址。	Enter an IPv4 broadcast address.
 桌面鼠标模式	Desktop mouse mode
+共享剪贴板文字	Share clipboard text
+清除共享文字	Clear shared text
+本机剪贴板没有可共享的文字。	This PC has no clipboard text to share.
+剪贴板文字超过 16 KB。	The clipboard text exceeds 16 KB.
+无法共享剪贴板文字。	Could not share clipboard text.
+文字已共享给当前直连设备。	Text is shared with the currently connected device.
+共享文字已清除。	The shared text was cleared.
+无法共享剪贴板文字，请检查当前直连。	Could not share clipboard text. Check the direct connection.
+允许接收一段文字	Allow one text transfer
+取消接收文字	Cancel text reception
+复制收到的文字	Copy received text
+无法更新剪贴板接收权限。	Could not change clipboard reception.
+当前设备可发送一段剪贴板文字。	The connected device can send one text selection.
+已取消接收剪贴板文字。	Clipboard reception canceled.
+已收到设备共享的文字。	Text received from the connected device.
+收到的文字已复制到本机剪贴板。	The received text was copied to this PC.
+同时在被控电脑播放声音	Also play audio on the host PC
+声音设置将在本次连接生效，但无法保存到下次启动。	The audio setting will apply to the next connection but could not be saved.
 暂无可用网络地址	No network address available
 无法读取设备列表，原文件已保留。	Could not read the device list. The original file was kept.
 编辑	Edit
 移除	Remove
 添加设备	Add device
 标清 · 720p / 30 帧	Standard · 720p / 30 FPS
+低延迟 · 1080p60 / 6 Mbps	Low latency · 1080p60 / 6 Mbps
+本次画质已选择，但无法保存到下次启动。	The selected quality is active for this session. It could not be saved.
 均衡 · 1080p / 60 帧	Balanced · 1080p / 60 FPS
 高清 · 1440p / 60 帧	High · 1440p / 60 FPS
 超清 · 4K / 60 帧	Ultra · 4K / 60 FPS
@@ -114,6 +134,12 @@ TCP 47989 不可达	TCP 47989 unreachable
 本设备地址	Device address
 配对验证	Pairing
 打开 PIN 页面	Open PIN page
+接收直连	Receive direct connections
+连接另一台电脑	Connect to another computer
+生成邀请并发送给控制端。	Create an invitation and send it to the controlling device.
+输入被控电脑发来的邀请码。	Enter the invitation from the computer you want to control.
+用同一个 LinkDesk 接收连接，也可以连接另一台电脑。	Use LinkDesk to receive connections or control another computer.
+UDP 已直连（{0}）。单码邀请会自动完成首次配对。	UDP connected ({0}). Single-code invitations pair automatically.
 复制并分享	Copy address
 本机管理	Host settings
 输入 IP、主机名或 LD6 直连码	Enter IP address, host name, or LD6 code
@@ -161,7 +187,6 @@ LinkDesk 自建中继	LinkDesk self-hosted relay
 中继设备	Relay device
 中继已建立，正在打开远程桌面。	Relay connected. Opening the remote desktop.
 在这台电脑接收连接	Receive connections on this PC
-连接另一台电脑	Connect to another PC
 旧版被控服务正在占用串流端口。请先在 Windows 服务管理器中停止旧服务。	The previous host service is using the streaming ports. Stop it in Windows Services before starting LinkDesk Host.
 导入中继配置	Import relay settings
 请先停止共享，再更换中继设置。	Stop sharing before changing relay settings.
@@ -174,11 +199,11 @@ LinkDesk 自建中继	LinkDesk self-hosted relay
 Android 请安装 LinkDesk APK。手机用流量或另一处 Wi-Fi 时，点首页「输入连接码」。	Install the LinkDesk APK on Android. On mobile data or another Wi-Fi, choose Enter connection code on the home screen.
 在要控制的 Windows 电脑打开 LinkDesk，进入「远程协助」，开启接收连接。首次使用时，点「本机管理」设置被控端的管理凭据。	Open LinkDesk on the Windows computer you want to control. Go to Remote assistance and enable incoming connections. On first use, open Local management to create the host credentials.
 两台电脑在同一个网络时，在主控电脑的「全部设备」中添加对方的本机地址，打开设备并选择「首次配对」。	On the same network, add the host address under All devices on the controlling PC. Open the device and select Pair.
-两台电脑在不同网络时，都打开「异地连接 → 使用连接码」并导入中继配置。在被控端生成码，在主控端输入该码并点「用连接码配对」。	Across networks, open Remote networks → Use connection code and import the relay settings on both computers. Generate a code on the host and enter it on the controlling PC, then select Pair with code.
+被控电脑在「异地连接 → 接收直连」生成 IPv4 邀请。主控电脑在「使用连接码」输入邀请，再点「连接对方」。	On the host, generate an IPv4 invitation under Remote networks → Receive direct connection. On the controller, enter it under Use connection code and select Connect.
 手机和电脑连同一个 Wi-Fi 时，在 Android 版 LinkDesk 点「添加设备」，填写被控电脑的本机地址。	On the same Wi-Fi, choose Add device in LinkDesk on Android and enter the host’s local address.
-手机用流量或另一处 Wi-Fi 时，在 Android 首页点「输入连接码」，粘贴被控电脑生成的码。首次使用还需粘贴管理员提供的中继配置。	On mobile data or another Wi-Fi, choose Enter connection code on Android and paste the host’s code. On first use, also paste the relay settings from your administrator.
+在鸿蒙手机或平板的「我的设备」点加号，输入电脑生成的邀请。Android 用户可在首页点「输入连接码」。	On HarmonyOS, select + under My devices and enter the PC's invitation. On Android, choose Enter connection code on the home screen.
 首次配对时，把主控端显示的 PIN 输入被控电脑的「远程协助 → 配对验证」。配对完成后，在主控端点「进入桌面」或「进入远程桌面」。	Enter the PIN shown on the controlling device under Remote assistance → Pairing verification on the host. After pairing, choose Enter desktop or Open remote desktop on the controlling device.
-异地连接时，被控电脑要保持开机并正在共享，两端都要能访问同一个公网中继。连接码用于找到共享，PIN 用于确认首次配对。	Across networks, keep the host awake and sharing. Both devices must be able to reach the same public relay. The connection code identifies the share. The PIN approves the first pairing.
+LD4 邀请需要把主控端生成的确认码导入被控电脑，再点「确认连接」。配置信令服务后，LD-D 邀请会自动交换参数。	For an LD4 invitation, import the controller's response code on the host and select Confirm connection. With signaling configured, LD-D invitations exchange connection details automatically.
 Windows IPv4 直连	Windows IPv4 Direct
 两台 Windows 电脑交换一次性连接码，通过 IPv4 UDP 直连。	Exchange one-time codes between two Windows PCs to connect directly over IPv4 UDP.
 被控端发送邀请码。控制端生成确认码并发回，被控端导入后开始直连。	Send an invitation from the host. The controller returns a reply code. The host imports it to connect.
@@ -212,6 +237,111 @@ IPv4 UDP 打洞失败。请检查两端网络是否允许直连。	Could not est
 被控电脑与 Windows 或鸿蒙控制端交换一次性连接码，通过 IPv4 UDP 直连。	Exchange one-time codes with Windows or HarmonyOS to connect directly over IPv4 UDP.
 UDP 直连	Direct UDP
 生成 IPv6 邀请	Create IPv6 invitation
+生成 IPv6 单码邀请	Create single-code IPv6 invitation
+单码邀请已开启。可在后台接收已配对设备的重连。	The invitation is active. Paired devices can reconnect while LinkDesk runs in the background.
+后台接收	Receive in background
+下次打开 LinkDesk 时恢复 IPv6 单码邀请	Resume the IPv6 invitation when LinkDesk opens
+撤销已保存的邀请	Revoke saved invitation
+已保存直连邀请	Direct invitation saved
+恢复已保存的邀请	Resume saved invitation
+Windows 已取消启动被控服务。允许后可恢复已保存的邀请。	Windows canceled starting the host service. Approve the request to resume the saved invitation.
+保存的邀请暂时不可用，请检查原公网 IPv6 地址和 TCP 48108。	The saved invitation is unavailable. Check the original public IPv6 address and TCP port 48108.
+无法读取或保存长期直连邀请。	Could not read or save the persistent direct invitation.
+正在等待原 IPv6 地址或邀请端口恢复，LinkDesk 会自动重试。	LinkDesk will retry when the original IPv6 address and invitation port are available.
+直连邀请运行中	Direct invitation active
+选择共享文件	Choose file to share
+选择共享文件夹	Choose folder to share
+停止共享文件夹	Stop sharing folder
+共享文件夹：{0}	Shared folder: {0}
+正在准备共享文件夹…	Preparing the shared folder…
+共享文件夹已准备好。	The shared folder is ready.
+已停止共享文件夹。	Folder sharing stopped.
+无法更新共享文件夹。	Could not update the shared folder.
+无法准备共享文件夹，请检查读取权限、目录内容和可用空间。	Could not prepare the shared folder. Check its contents, read permissions, and available space.
+允许接收文件	Allow one incoming file
+允许接收文件夹	Allow one incoming folder
+取消接收文件夹	Cancel incoming folder permission
+选择收到的文件夹存放位置	Select where to save the incoming folder
+无法更新文件夹接收授权。	Could not update incoming folder permission.
+已允许接收一个文件夹。	Ready to receive one folder.
+已接收并校验文件夹：{0}	Received and verified folder: {0}
+无法使用所选文件夹接收文件。	Could not receive files in the selected folder.
+已取消文件夹接收授权。	Incoming folder permission was cleared.
+正在从断点继续接收文件夹…	Resuming the incoming folder…
+清除文件接收授权	Clear incoming file permission
+接收文件名：{0}	Save incoming file as: {0}
+上传文件	Upload file
+正在上传文件…	Uploading the file…
+批量上传文件	Upload multiple files
+粘贴文件	Paste files
+请选择资源管理器中的文件或文件夹。	Select files or folders in File Explorer.
+请先在资源管理器中复制文件或文件夹。	Copy files or folders in File Explorer first.
+剪贴板暂时无法读取，请稍后重试。	The clipboard is busy. Try again in a moment.
+正在整理并上传所选文件…	Preparing and uploading the selected files…
+所选文件的路径总长度过长，请分批选择。	The selected paths are too long. Select a smaller batch.
+批量文件会保存为一个文件夹，请让对方点「允许接收文件夹」。	The files will be saved in one folder. Ask the recipient to select Allow folder uploads.
+无法整理所选文件，请检查文件是否同名、可读取，以及磁盘空间是否足够。	Could not prepare the batch. Check for duplicate names, confirm the files are readable, and check available disk space.
+文件传输队列	File transfer queue
+传输任务	Transfer
+传输状态	Status
+此任务已在传输队列中。	This transfer is already queued.
+暂停队列	Pause queue
+继续队列	Resume queue
+取消所选待传任务	Cancel selected pending transfer
+重试所选任务	Retry selected transfer
+等待重连	Waiting for reconnection
+已暂停	Paused
+等待传输	Queued
+传输中 {0}%	Transferring {0}%
+正在校验	Verifying
+正在取消	Cancelling
+传输完成	Completed
+传输失败	Failed
+已取消	Cancelled
+上传文件夹	Upload folder
+下载共享文件夹	Download shared folder
+选择要上传的文件夹	Select a folder to upload
+选择下载文件夹的存放位置	Select where to save the downloaded folder
+文件夹路径过长，请选择其他位置。	The folder path is too long. Select another location.
+正在整理并上传文件夹…	Preparing and uploading the folder…
+正在下载并校验文件夹…	Downloading and verifying the folder…
+已校验并保存文件夹：{0}	Folder verified and saved: {0}
+文件夹已上传，对方已确认校验通过。	Folder uploaded. The other device verified it.
+所选文件已上传，对方已确认整批文件通过校验。	Selected files uploaded. The other device verified the complete batch.
+对方没有可下载的共享文件夹。	The other device has no shared folder available.
+对方尚未允许接收文件夹。	The other device has not allowed an incoming folder.
+已有同名文件夹，请选择其他存放位置。	A folder with this name already exists. Choose another location.
+无法读取所选文件夹，请检查目录内容、读取权限和可用空间。	Could not read the selected folder. Check its contents, permissions and available space.
+无法使用所选位置保存文件夹。	Could not save a folder in the selected location.
+对方的 LinkDesk 版本尚不支持接收文件夹。	The other device's LinkDesk version does not support receiving folders.
+取消传输	Cancel transfer
+正在取消文件传输…	Cancelling the file transfer…
+正在完成文件校验…	Finishing file verification…
+文件传输已取消。	File transfer cancelled.
+文件路径过长，请选择其他文件。	File path is too long. Select another file.
+正在上传文件，等待对方校验…	Uploading and waiting for verification…
+对方未允许接收文件。	The other device has not allowed incoming files.
+对方的接收位置已使用，请让对方重新设置。	The other device's destination has been used. Ask them to set a new one.
+文件已接收并通过校验。	File received and verified.
+文件已上传，对方已确认校验通过。	Upload complete. The other device verified the file.
+文件传输失败，请检查网络和磁盘空间。	File transfer failed. Check the connection and available disk space.
+清除共享文件	Clear shared file
+将共享文件：{0}	File to share: {0}
+下载共享文件	Download shared file
+目标文件已存在，请选择新文件名。	The destination exists. Choose a new filename.
+目标路径过长，请选择其他位置。	The destination path is too long. Choose another location.
+正在下载并校验文件…	Downloading and verifying the file…
+文件校验通过，下载完成。	Download complete. File integrity verified.
+UDP 已直连（{0}）。可以下载共享文件。	UDP connected ({0}). The shared file can be downloaded.
+对方没有可下载的共享文件。	The other device has no shared file available.
+文件校验失败，下载已丢弃。	File integrity check failed. The download was discarded.
+文件下载失败，请检查磁盘空间后重试。	Download failed. Check the destination and available disk space.
+所选文件不可读取，或超过 32 GB。	The selected file cannot be read or is larger than 32 GB.
+正在自动交换直连参数…	Exchanging direct connection details…
+请把这个连接码发给控制端。双方会在后台交换直连参数。	Send this code to the controller. LinkDesk will exchange connection details automatically.
+无法启动本机 IPv6 邀请，请检查 TCP 48108 是否被占用。	Could not start the local IPv6 invitation. Check whether TCP port 48108 is in use.
+连接协调服务不可用，请检查网络后重试。	Could not reach the connection coordinator. Check your network and try again.
+连接参数校验失败，请重新生成邀请码。	Could not authenticate the connection details. Create a new invitation.
 生成 IPv4 邀请	Create IPv4 invitation
 被控电脑生成 IPv6 或 IPv4 邀请，控制端输入邀请码。	Create an IPv6 or IPv4 invitation on the host and enter it on the controller.
 被控电脑与 Windows 或鸿蒙控制端交换一次性连接码，通过 IPv6 或 IPv4 UDP 直连。	Exchange one-time codes with Windows or HarmonyOS to connect directly over IPv6 or IPv4 UDP.
@@ -229,3 +359,31 @@ UDP 直连失败。请检查两端网络是否允许直连。	The direct UDP con
 确认连接	Confirm connection
 IPv4 UDP 已直连（{0}）。如果对方首次连接，请在本机输入对方显示的 PIN。	IPv4 UDP connected ({0}). For a first connection, enter the PIN shown on the other PC.
 IPv4 UDP 已直连（{0}）。点「进入桌面」开始。	IPv4 UDP connected ({0}). Open the desktop to begin.
+正在等待已保存的地址和邀请端口恢复。	Waiting for the saved address and invitation port to become available.
+无法开启固定设备邀请，请检查网络地址和 TCP 48108。	Unable to listen for invitations. Check the network address and TCP port 48108.
+无法读取已保存的邀请，请重新导入固定设备邀请。	The saved invitation could not be read. Import the fixed-device invitation again.
+IPv4 固定设备邀请	IPv4 fixed-device invitation
+下次打开 LinkDesk 时恢复固定设备邀请	Resume the fixed-device invitation when LinkDesk opens
+未能确认已保存电脑的身份，请检查被控服务和邀请。	Could not confirm the saved PC’s identity. Check the host service and invitation.
+直连会话正在使用中。切换电脑前请先断开。	A direct session is in use. Disconnect before switching PCs.
+已直连	Connected directly
+正在查找	Checking availability
+{0} 邀请可达	{0} invitation available
+邀请暂不可用	Invitation unavailable
+固定设备首次连接时，在被控电脑的「接收直连」生成 IPv4 固定设备邀请或 IPv6 单码邀请。主控电脑输入一次邀请并进入桌面，以后可从「全部设备」直接进入。主控需要能访问邀请地址的 TCP 48108 端口。	On the host PC, open Receive direct connections and create an IPv4 fixed-device or IPv6 single-code invitation. On the controller, enter it and open the desktop. Next time, open the desktop from All devices. The host invitation must be reachable on TCP port 48108.
+正在重试共享信令和直连网络。	Reconnecting to the coordinator and checking direct connectivity.
+请输入不含路径的 HTTPS 信令地址。	Enter an HTTPS coordinator address without a path.
+信令设置已保存。新生成的固定设备邀请使用此设置。	Coordinator settings saved. Newly created fixed-device invitations will use this setting.
+共享信令	Shared signaling
+填写两端可访问的自建 HTTPS 地址以交换打洞参数。留空时使用本机邀请。	Enter the HTTPS address of your coordinator to exchange connection details. Leave it empty to use a host-local invitation.
+无法读取共享信令的 CA 证书。	Could not read the coordinator CA certificate.
+两端无法直接访问本机邀请端口时，在被控电脑「设置 → 共享信令」填写已部署的服务地址。生成新的固定设备邀请，主控输入 LD-F 码一次。两端只向信令服务交换连接参数，画面仍走 UDP 直连。	If the controller cannot reach the host invitation port, enter your deployed coordinator in Settings → Shared signaling on the host. Create a new fixed-device invitation and enter its LD-F code once on the controller. Only connection details use the coordinator; media travels directly over UDP.
+未配置共享信令时，固定设备邀请使用被控电脑自己的地址。主控需要能访问该地址的 TCP 48108 端口。首次输入邀请并进入桌面，以后可从「全部设备」直接进入。	Without shared signaling, fixed-device invitations use the host address. The controller must reach its TCP port 48108. Enter the invitation and open the desktop once, then use All devices to reconnect.
+打开主界面	Open LinkDesk
+彻底退出	Quit LinkDesk completely
+未能彻底退出。{0}	Could not quit LinkDesk. {0}
+电脑互连	PC to PC
+在一台电脑上生成邀请，在另一台输入连接码。两端都可接收连接。	Create an invitation on one PC and enter it on the other. Either PC can host.
+邀请对方连接	Invite a PC
+地址或连接码	Address or code
+粘贴对方的连接码即可连接。使用 IP 地址时，首次连接需配对。	Paste a code to connect. An IP address requires pairing on the first connection.

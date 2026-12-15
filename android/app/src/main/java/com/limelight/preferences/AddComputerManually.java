@@ -39,6 +39,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 public class AddComputerManually extends Activity {
+    public static final String EXTRA_ADDRESS = "com.limelight.extra.ADDRESS";
     private TextView hostText;
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private final LinkedBlockingQueue<String> computersToAdd = new LinkedBlockingQueue<>();
@@ -306,6 +307,11 @@ public class AddComputerManually extends Activity {
         // Bind to the ComputerManager service
         bindService(new Intent(AddComputerManually.this,
                     ComputerManagerService.class), serviceConnection, Service.BIND_AUTO_CREATE);
+        String initialAddress = getIntent().getStringExtra(EXTRA_ADDRESS);
+        if (savedInstanceState == null && initialAddress != null && !initialAddress.isEmpty()) {
+            hostText.setText(initialAddress);
+            computersToAdd.add(initialAddress);
+        }
     }
 
     // Returns true if the event should be eaten

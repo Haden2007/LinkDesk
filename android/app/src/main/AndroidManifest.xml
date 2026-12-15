@@ -88,6 +88,7 @@
 
         <activity
             android:name=".PcView"
+            android:launchMode="singleTop"
             android:exported="true"
             android:theme="@style/LinkDeskTheme"
             android:resizeableActivity="true"
@@ -126,6 +127,7 @@
         </activity>
         <activity
             android:name=".preferences.StreamSettings"
+            android:theme="@style/LinkDeskTheme"
             android:resizeableActivity="true"
             android:enableOnBackInvokedCallback="true"
             android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|layoutDirection"
@@ -135,6 +137,7 @@
         </activity>
         <activity
             android:name=".preferences.AddComputerManually"
+            android:theme="@style/LinkDeskTheme"
             android:resizeableActivity="true"
             android:windowSoftInputMode="stateVisible"
             android:enableOnBackInvokedCallback="true"

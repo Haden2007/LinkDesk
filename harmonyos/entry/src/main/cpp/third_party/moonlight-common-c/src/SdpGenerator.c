@@ -208,7 +208,15 @@ static int addGen5Options(PSDP_OPTION* head) {
         // than would generate 2 FEC shards, it will increase the FEC percentage for that frame
         // above the set value (even going as high as 200% FEC to generate 2 FEC shards from a
         // 1 data shard frame).
-        err |= addAttributeString(head, "x-nv-vqos[0].fec.minRequiredFecPackets", "2");
+        const char* minFecPackets = "2";
+        // On LinkDesk's direct route, protect the small frames in the 120 FPS
+        // low-bit-rate preset. Higher rates need the normal bandwidth budget.
+        if (IS_SUNSHINE() && StreamConfig.fps == 120 && StreamConfig.bitrate == 6000 &&
+                RemoteAddrString != NULL && strcmp(RemoteAddrString, "127.0.0.2") == 0) {
+            minFecPackets = "4";
+            Limelog("LinkDesk direct video: requesting four recovery packets per FEC block\n");
+        }
+        err |= addAttributeString(head, "x-nv-vqos[0].fec.minRequiredFecPackets", minFecPackets);
 
         // BLL-FEC appears to adjust dynamically based on the loss rate and instantaneous bitrate
         // of each frame, however we can't dynamically control it from our side yet. As a result,

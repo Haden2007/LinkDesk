@@ -24,6 +24,7 @@ import com.limelight.nvstream.http.PairingManager;
 import com.limelight.nvstream.mdns.MdnsComputer;
 import com.limelight.nvstream.mdns.MdnsDiscoveryListener;
 import com.limelight.utils.CacheHelper;
+import com.limelight.utils.LinkDeskDirect;
 import com.limelight.utils.NetHelper;
 import com.limelight.utils.ServerHelper;
 
@@ -161,6 +162,23 @@ public class ComputerManagerService extends Service {
         return true;
     }
 
+    private volatile long nearbyUntil;
+
+    private boolean isSavedOrSearching(ComputerDetails pc) {
+        return pc.serverCert != null || pc.manualAddress != null ||
+                SystemClock.elapsedRealtime() < nearbyUntil;
+    }
+
+    private boolean acceptAnnouncement(String name) {
+        if (SystemClock.elapsedRealtime() < nearbyUntil) return true;
+        synchronized (pollingTuples) {
+            for (PollingTuple tuple : pollingTuples) {
+                if (name != null && name.equalsIgnoreCase(tuple.computer.name) && isSavedOrSearching(tuple.computer)) return true;
+            }
+        }
+        return false;
+    }
+
     private Thread createPollingThread(final PollingTuple tuple) {
         Thread t = new Thread() {
             @Override
@@ -169,6 +187,12 @@ public class ComputerManagerService extends Service {
                 int offlineCount = 0;
                 while (!isInterrupted() && pollingActive && tuple.thread == this) {
                     try {
+                        if (!isSavedOrSearching(tuple.computer)) {
+                            synchronized (pollingTuples) {
+                                if (tuple.thread == this) tuple.thread = null;
+                            }
+                            return;
+                        }
                         // Only allow one request to the machine at a time
                         synchronized (tuple.networkLock) {
                             // Check if this poll has modified the details
@@ -194,6 +218,10 @@ public class ComputerManagerService extends Service {
     }
 
     public class ComputerManagerBinder extends Binder {
+        public void requestNearby(long deadline) {
+            nearbyUntil = deadline;
+        }
+
         public void startPolling(ComputerManagerListener listener) {
             // Polling is active
             pollingActive = true;
@@ -206,6 +234,7 @@ public class ComputerManagerService extends Service {
 
             synchronized (pollingTuples) {
                 for (PollingTuple tuple : pollingTuples) {
+                    if (!isSavedOrSearching(tuple.computer)) continue;
                     // Enforce the poll data TTL
                     if (SystemClock.elapsedRealtime() - tuple.lastSuccessfulPollMs > POLL_DATA_TTL_MS) {
                         LimeLog.info("Timing out polled state for "+tuple.computer.name);
@@ -397,16 +426,11 @@ public class ComputerManagerService extends Service {
             public void notifyComputerAdded(MdnsComputer computer) {
                 ComputerDetails details = new ComputerDetails();
 
+                if (!acceptAnnouncement(computer.getName())) return;
                 // Populate the computer template with mDNS info
                 if (computer.getLocalAddress() != null) {
                     details.localAddress = new ComputerDetails.AddressTuple(computer.getLocalAddress().getHostAddress(), computer.getPort());
 
-                    // Since we're on the same network, we can use STUN to find
-                    // our WAN address, which is also very likely the WAN address
-                    // of the PC. We can use this later to connect remotely.
-                    if (computer.getLocalAddress() instanceof Inet4Address) {
-                        populateExternalAddress(details);
-                    }
                 }
                 if (computer.getIpv6Address() != null) {
                     details.ipv6Address = new ComputerDetails.AddressTuple(computer.getIpv6Address().getHostAddress(), computer.getPort());
@@ -630,69 +654,35 @@ public class ComputerManagerService extends Service {
         ParallelPollTuple remoteInfo = new ParallelPollTuple(details.remoteAddress, details);
         ParallelPollTuple ipv6Info = new ParallelPollTuple(details.ipv6Address, details);
 
-        // These must be started in order of precedence for the deduplication algorithm
-        // to result in the correct behavior.
+        // Keep pairing and streaming on the authenticated tunnel while it is open.
+        boolean direct = details.manualAddress != null &&
+                LinkDeskDirect.ADDRESS.equals(details.manualAddress.address) && LinkDeskDirect.isConnected();
+        ParallelPollTuple[] byPriority = direct
+                ? new ParallelPollTuple[]{manualInfo, localInfo, remoteInfo, ipv6Info}
+                : new ParallelPollTuple[]{localInfo, manualInfo, remoteInfo, ipv6Info};
+
         HashSet<ComputerDetails.AddressTuple> uniqueAddresses = new HashSet<>();
-        startParallelPollThread(localInfo, uniqueAddresses);
-        startParallelPollThread(manualInfo, uniqueAddresses);
-        startParallelPollThread(remoteInfo, uniqueAddresses);
-        startParallelPollThread(ipv6Info, uniqueAddresses);
-
+        for (ParallelPollTuple entry : byPriority) {
+            startParallelPollThread(entry, uniqueAddresses);
+        }
         try {
-            // Check local first
-            synchronized (localInfo) {
-                while (!localInfo.complete) {
-                    localInfo.wait();
-                }
-
-                if (localInfo.returnedDetails != null) {
-                    localInfo.returnedDetails.activeAddress = localInfo.address;
-                    return localInfo.returnedDetails;
-                }
-            }
-
-            // Now manual
-            synchronized (manualInfo) {
-                while (!manualInfo.complete) {
-                    manualInfo.wait();
-                }
-
-                if (manualInfo.returnedDetails != null) {
-                    manualInfo.returnedDetails.activeAddress = manualInfo.address;
-                    return manualInfo.returnedDetails;
-                }
-            }
-
-            // Now remote IPv4
-            synchronized (remoteInfo) {
-                while (!remoteInfo.complete) {
-                    remoteInfo.wait();
-                }
-
-                if (remoteInfo.returnedDetails != null) {
-                    remoteInfo.returnedDetails.activeAddress = remoteInfo.address;
-                    return remoteInfo.returnedDetails;
-                }
-            }
-
-            // Now global IPv6
-            synchronized (ipv6Info) {
-                while (!ipv6Info.complete) {
-                    ipv6Info.wait();
-                }
-
-                if (ipv6Info.returnedDetails != null) {
-                    ipv6Info.returnedDetails.activeAddress = ipv6Info.address;
-                    return ipv6Info.returnedDetails;
+            for (ParallelPollTuple entry : byPriority) {
+                synchronized (entry) {
+                    while (!entry.complete) {
+                        entry.wait();
+                    }
+                    if (entry.returnedDetails != null) {
+                        entry.returnedDetails.activeAddress = entry.address;
+                        return entry.returnedDetails;
+                    }
                 }
             }
         } finally {
             // Stop any further polling if we've found a working address or we've been
             // interrupted by an attempt to stop polling.
-            localInfo.interrupt();
-            manualInfo.interrupt();
-            remoteInfo.interrupt();
-            ipv6Info.interrupt();
+            for (ParallelPollTuple entry : byPriority) {
+                entry.interrupt();
+            }
         }
 
         return null;
@@ -751,13 +741,18 @@ public class ComputerManagerService extends Service {
                                 listener.notifyComputerUpdated(tuple.computer);
                             }
                         }
+                        if (listener != null) listener.notifyDefaultNetworkChanged();
                     }
                 }
 
                 @Override
                 public void onLost(Network network) {
-                    LimeLog.info("Offlining PCs due to network loss");
+                    ConnectivityManager connMgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
                     synchronized (pollingTuples) {
+                        if (listener != null) listener.notifyDefaultNetworkChanged();
+                        if (connMgr.getActiveNetwork() != null) return;
+
+                        LimeLog.info("Offlining PCs due to network loss");
                         for (PollingTuple tuple : pollingTuples) {
                             tuple.computer.state = ComputerDetails.State.OFFLINE;
                             if (listener != null) {

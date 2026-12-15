@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>LinkDesk 浏览器</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <a class="brand" href="/" aria-label="LinkDesk 首页">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>LinkDesk</span>
+    </a>
+    <span class="status" id="status" role="status" data-state="idle">等待连接</span>
+    <div class="actions" id="actions" hidden>
+      <button type="button" id="keyboard">输入文字</button>
+      <button type="button" id="fullscreen">全屏</button>
+      <button type="button" id="disconnect">断开</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="welcome" class="welcome" aria-labelledby="welcome-title">
+      <div class="screen-mark" aria-hidden="true"><span></span></div>
+      <h1 id="welcome-title">连接电脑</h1>
+      <p>打开 Windows 接收端生成的浏览器邀请。</p>
+      <form id="connect-form">
+        <label for="invitation">浏览器邀请</label>
+        <input id="invitation" type="password" name="invitation" placeholder="粘贴当前地址的邀请链接"
+          autocomplete="off" spellcheck="false" autocapitalize="none" required>
+        <label for="connection-mode">连接方式</label>
+        <select id="connection-mode"><option value="auto">自动</option><option value="relay">HTTPS 兼容模式</option></select>
+        <button type="submit" id="connect">连接</button>
+      </form>
+      <p class="error" id="error" role="alert" hidden></p>
+    </section>
+    <section id="stream" aria-label="远程桌面，点按后使用键鼠" tabindex="0" hidden>
+      <video id="screen" autoplay muted playsinline></video>
+      <canvas id="relay-screen" hidden></canvas>
+      <div id="stream-status" class="stream-status" role="status">等待电脑画面</div>
+      <form id="text-input" class="text-input" hidden>
+        <input id="remote-text" type="text" aria-label="输入到远程电脑的文字" maxlength="120" enterkeyhint="send" required>
+        <button type="submit">发送</button>
+        <button type="button" id="close-keyboard">收起</button>
+      </form>
+    </section>
+  </main>
+  <footer id="metrics" class="metrics" hidden aria-label="当前串流指标"></footer>
+</body>
+</html>

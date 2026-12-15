@@ -19,8 +19,8 @@ internal sealed partial class MainWindow
 
     private readonly Panel pageSlot = new() { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Canvas };
     private readonly Dictionary<Panel, Button> navigation = [];
+    private readonly Dictionary<RemoteDevice, Label> directoryStatus = [];
     private readonly Label settingsLabel = Heading(T("连接设置"), 18);
-    private readonly Button quickAppButton = StyledButton("Desktop");
     private readonly Panel directoryRows = new()
     {
         Dock = DockStyle.Top, Height = 0, Margin = Padding.Empty
@@ -117,7 +117,7 @@ internal sealed partial class MainWindow
         caption.Controls.Add(CaptionAction("\uE72B", T("返回"), () => Navigate(previousPage ?? directoryPage)), 0, 0);
         caption.Controls.Add(appIcon, 1, 0);
         caption.Controls.Add(name, 2, 0);
-        caption.Controls.Add(CaptionAction("\uE72C", T("刷新"), () => { RefreshLocalAddresses(); RefreshHostStatus(); }), 3, 0);
+        caption.Controls.Add(CaptionAction("\uE72C", T("刷新"), () => { RefreshLocalAddresses(); RefreshHostStatus(); _ = RefreshDeviceStatusAsync(restart: true); }), 3, 0);
         caption.Controls.Add(CaptionAction("\uE700", T("设置"), () => Navigate(settingsPage)), 4, 0);
         caption.Controls.Add(CaptionAction("\uE921", T("最小化"), () => WindowState = FormWindowState.Minimized), 6, 0);
         caption.Controls.Add(CaptionAction("\uE922", T("最大化或还原"), ToggleMaximize), 7, 0);
@@ -231,8 +231,10 @@ internal sealed partial class MainWindow
 
     private Panel BuildDirectoryPage(Button addDevice, Panel mobilePage)
     {
-        var cardContents = Stack(Heading(T("添加你的其他设备"), 12),
-            Note(T("添加另一台已安装 LinkDesk 的电脑，即可进行远程办公、游戏和桌面操作。")), addDevice);
+        var cardContents = Stack(Heading(T("电脑互连"), 12),
+            Note(T("在一台电脑上生成邀请，在另一台输入连接码。两端都可接收连接。")),
+            Row(Action(T("连接另一台电脑"), () => ShowDirect(), primary: true),
+                Action(T("邀请对方连接"), () => ShowDirect(incoming: true)), addDevice));
         cardContents.Padding = new Padding(16, 13, 12, 0);
         var dismiss = StyledButton("×");
         dismiss.Size = new Size(29, 27);
@@ -247,7 +249,7 @@ internal sealed partial class MainWindow
         notice.Controls.Add(cardContents, 0, 0);
         notice.Controls.Add(dismiss, 1, 0);
         var banner = Sheet(notice);
-        banner.Height = 110;
+        banner.Height = 120;
         banner.Dock = DockStyle.Top;
 
         var addAgain = Action(T("添加设备"), () => EditDevice());
@@ -271,12 +273,18 @@ internal sealed partial class MainWindow
         devices.Height = devices.ItemHeight * Math.Min(6, devices.Items.Count);
         deviceCount.Text = F("⌄  电脑 {0}", devices.Items.Count + 1);
         directoryRows.SuspendLayout();
+        directoryStatus.Clear();
         while (directoryRows.Controls.Count > 0) directoryRows.Controls[0].Dispose();
         var scale = new SizeF(DeviceDpi / 96f, DeviceDpi / 96f);
         foreach (var entry in settings.Devices.AsEnumerable().Reverse())
         {
             directoryRows.Controls.Add(Spacer(6));
-            directoryRows.Controls.Add(DirectoryRow(entry.Name, entry.Address, T("打开设备"), () => OpenDevice(entry)));
+            directoryRows.Controls.Add(DirectoryRow(entry.Name, DeviceStatus(entry),
+                entry.DirectId.HasValue ? T("进入桌面") : T("打开设备"), () =>
+                {
+                    if (entry.DirectId.HasValue) ShowDirect(saved: entry);
+                    else OpenDevice(entry);
+                }, device: entry));
         }
         directoryRows.Controls.Add(Spacer(6));
         directoryRows.Controls.Add(DirectoryRow(Environment.MachineName, T("本机"), T("管理"), () => Navigate(assistancePage)));
@@ -295,7 +303,7 @@ internal sealed partial class MainWindow
         if (Selected is not null) Navigate(deviceDetails);
     }
 
-    private Panel DirectoryRow(string name, string detail, string button, Action callback, string glyph = "\uE7F4")
+    private Panel DirectoryRow(string name, string detail, string button, Action callback, string glyph = "\uE7F4", RemoteDevice? device = null)
     {
         var inside = Grid(4, 1);
         inside.BackColor = Color.White;
@@ -311,6 +319,7 @@ internal sealed partial class MainWindow
         };
         var title = new Label { Text = name, AutoEllipsis = true, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Margin = Padding.Empty };
         var description = new Label { Text = detail, AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = Accent, Margin = new Padding(5, 0, 14, 0) };
+        if (device is not null) directoryStatus[device] = description;
         var action = Action(button, callback);
         action.Anchor = AnchorStyles.Right;
         action.Margin = Padding.Empty;
@@ -355,9 +364,10 @@ internal sealed partial class MainWindow
         image.Click += (_, _) => Guard(OpenRemoteDesktop);
 
         var more = new ContextMenuStrip();
-        more.Items.Add(T("首次配对"), null, (_, _) => Guard(Pair));
+        var pairItem = more.Items.Add(T("首次配对"), null, (_, _) => Guard(Pair));
         more.Items.Add(T("连接设置"), null, (_, _) => Navigate(settingsPage));
-        more.Items.Add(T("编辑设备"), null, (_, _) => Guard(() => EditDevice(Selected)));
+        var editItem = more.Items.Add(T("编辑设备"), null, (_, _) => Guard(() => EditDevice(Selected)));
+        more.Opening += (_, _) => pairItem.Visible = editItem.Visible = Selected is { DirectId: null };
         more.Items.Add(T("移除设备"), null, (_, _) => Guard(RemoveDevice));
         var strip = new RoundedPanel(14, CornerEdges.Bottom) { Dock = DockStyle.Top, Height = 51, BackColor = Color.White };
         var moreButton = ToolbarAction(T("⋯  更多"), null);
@@ -365,23 +375,10 @@ internal sealed partial class MainWindow
         moreButton.Disposed += (_, _) => more.Dispose();
         strip.Controls.Add(moreButton);
 
-        var actionRow = FullWidthRow(Heading(T("快速启动"), 11), Action(T("应用管理"), () => EditDevice(Selected)));
-        actionRow.Dock = DockStyle.Top;
-        actionRow.Height = 44;
-        actionRow.Padding = new Padding(0, 10, 0, 0);
-        quickAppButton.Width = 142;
-        quickAppButton.AutoEllipsis = true;
-        quickAppButton.Click += (_, _) => Guard(Connect);
-        var quickList = Stack(Row(quickAppButton, Action(T("编辑应用"), () => EditDevice(Selected))));
-        quickList.Padding = new Padding(14, 13, 14, 6);
-        var quickCard = Sheet(quickList);
-        quickCard.Dock = DockStyle.Top;
-        quickCard.Height = 70;
-
         var actionBar = Row(pairButton, checkButton, wakeButton);
         actionBar.Dock = DockStyle.Top;
         actionBar.Padding = new Padding(0, 12, 0, 0);
-        return Page(null, heading, image, strip, actionRow, quickCard, actionBar);
+        return Page(null, heading, image, strip, actionBar);
     }
 
     private Panel BuildAssistancePage()
@@ -419,15 +416,34 @@ internal sealed partial class MainWindow
         }
         var localCard = SectionCard(178, localInfo, localStatus, Rule(), localBody);
 
-        var address = new TextBox { PlaceholderText = T("输入 IP、主机名或 LD6 直连码"), Width = 186, MaxLength = 253, Margin = Padding.Empty };
+        var address = new TextBox { PlaceholderText = T("地址或连接码"), Width = 186, MaxLength = DirectConnection.MaxCodeLength, Margin = Padding.Empty };
         var sendPair = Action(T("开始配对"), () => WithPartnerAddress(address, Pair));
-        var sendConnect = Action(T("连接"), () => WithPartnerAddress(address, host =>
+        var sendConnect = Action(T("连接"), () =>
         {
+            var code = address.Text.Trim();
+            if (IsDesktopInvitation(code))
+            {
+                ShowDirect(invitation: code);
+                address.Clear();
+                return;
+            }
+            if (!RemoteConnections.TryNormalizeDirectAddress(code, out var host)) return;
             var device = settings.Devices.Find(entry => string.Equals(entry.Address, host, StringComparison.OrdinalIgnoreCase));
             Connect(device is null ? new RemoteDevice(host, host, "Desktop", "", "255.255.255.255") : device with { App = "Desktop" });
-        }), primary: true);
+        }, primary: true);
         sendPair.Enabled = sendConnect.Enabled = false;
-        address.TextChanged += (_, _) => sendPair.Enabled = sendConnect.Enabled = RemoteConnections.TryNormalizeDirectAddress(address.Text, out _);
+        address.TextChanged += (_, _) =>
+        {
+            var code = IsDesktopInvitation(address.Text.Trim());
+            sendPair.Enabled = !code && RemoteConnections.TryNormalizeDirectAddress(address.Text, out _);
+            sendConnect.Enabled = code || sendPair.Enabled;
+        };
+        address.KeyDown += (_, args) =>
+        {
+            if (args.KeyCode != Keys.Enter) return;
+            args.SuppressKeyPress = true;
+            if (sendConnect.Enabled) sendConnect.PerformClick();
+        };
         var partnerBody = ThreeColumns(Stack(Note(T("伙伴的设备地址")), address), Stack(Note(T("首次连接")), sendPair), Stack(Note(T("已配对")), sendConnect));
         partnerBody.Dock = DockStyle.Top;
         partnerBody.Height = 96;
@@ -439,12 +455,13 @@ internal sealed partial class MainWindow
         var partnerHeading = Heading(T("远控伙伴设备"), 12);
         partnerHeading.Dock = DockStyle.Top;
         partnerHeading.Padding = new Padding(15, 0, 0, 0);
-        var partnerHint = Note(T("通过伙伴设备的地址发起连接，首次配对需在对方电脑确认 PIN。"));
+        var partnerHint = Note(T("粘贴对方的连接码即可连接。使用 IP 地址时，首次连接需配对。"));
         partnerHint.Dock = DockStyle.Top;
         partnerHint.Padding = new Padding(15, 0, 0, 4);
         var partnerCard = SectionCard(157, partnerHeading, partnerHint, Rule(), partnerBody);
 
-        var diagnostics = Row(Action(T("本机网络地址"), () => Navigate(settingsPage)), Action(T("刷新状态"), RefreshHostStatus));
+        var diagnostics = Row(Action(T("邀请对方连接"), () => ShowDirect(incoming: true)),
+            Action(T("本机网络地址"), () => Navigate(settingsPage)), Action(T("刷新状态"), RefreshHostStatus));
         diagnostics.Dock = DockStyle.Top;
         diagnostics.Height = 36;
         return Page(T("远程协助"), localCard, Spacer(16), partnerCard, Spacer(12), diagnostics);
@@ -487,10 +504,21 @@ internal sealed partial class MainWindow
         };
         localAddresses.BorderStyle = BorderStyle.FixedSingle;
         localAddresses.Width = 480;
+        var signalOrigin = new TextBox { Width = 300, PlaceholderText = "https://connect.example.com", MaxLength = 300 };
+        try { signalOrigin.Text = DirectConnection.ReadSignalOrigin(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { state.Text = e.Message; }
+        var saveSignal = Action(T("保存"), () =>
+        {
+            DirectConnection.SaveSignalOrigin(signalOrigin.Text);
+            signalOrigin.Text = DirectConnection.ReadSignalOrigin();
+            state.Text = T("信令设置已保存。新生成的固定设备邀请使用此设置。");
+        });
         return Page(T("设置"), SectionCard(98, Stack(Heading(T("界面语言"), 12), languages)), Spacer(15),
-            SectionCard(148, Stack(settingsLabel,
-                Row(presetBox, desktopMouse), Row(Action(T("选择 Moonlight 路径"), ChooseMoonlight),
+            SectionCard(184, Stack(settingsLabel,
+                Row(presetBox, desktopMouse), Row(playAudioOnHost), Row(Action(T("选择 Moonlight 路径"), ChooseMoonlight),
                     Action(T("打开 Moonlight"), () => Launch()), Action(T("下载 Moonlight"), () => Open(RemoteConnections.MoonlightDownload))))),
+            Spacer(15), SectionCard(160, Stack(Heading(T("共享信令"), 12),
+                Note(T("填写两端可访问的自建 HTTPS 地址以交换打洞参数。留空时使用本机邀请。")), Row(signalOrigin, saveSignal))),
             Spacer(15), SectionCard(230, Stack(Heading(T("本机网络地址"), 12), hostState, localAddresses,
                 Row(Action(T("刷新地址"), RefreshLocalAddresses), startHostButton, stopHostButton))));
     }

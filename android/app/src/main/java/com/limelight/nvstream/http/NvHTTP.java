@@ -51,6 +51,7 @@ import com.limelight.LimeLog;
 import com.limelight.nvstream.ConnectionContext;
 import com.limelight.nvstream.http.PairingManager.PairState;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.utils.LinkDeskDirect;
 
 import okhttp3.ConnectionPool;
 import okhttp3.HttpUrl;
@@ -61,7 +62,8 @@ import okhttp3.ResponseBody;
 
 
 public class NvHTTP {
-    private String uniqueId;
+    private static final String STREAMING_UNIQUE_ID = "0123456789ABCDEF";
+    private final String pairingUniqueId;
     private PairingManager pm;
 
     private static final int DEFAULT_HTTPS_PORT = 47984;
@@ -201,9 +203,7 @@ public class NvHTTP {
     }
     
     public NvHTTP(ComputerDetails.AddressTuple address, int httpsPort, String uniqueId, X509Certificate serverCert, LimelightCryptoProvider cryptoProvider) throws IOException {
-        // Use the same UID for all Moonlight clients so we can quit games
-        // started by other Moonlight clients.
-        this.uniqueId = "0123456789ABCDEF";
+        this.pairingUniqueId = uniqueId;
 
         this.serverCert = serverCert;
 
@@ -350,6 +350,21 @@ public class NvHTTP {
         }
     }
 
+    public ComputerDetails getAuthenticatedComputerDetails() throws IOException, XmlPullParserException {
+        return getAuthenticatedComputerDetails(0);
+    }
+
+    public ComputerDetails getAuthenticatedComputerDetails(int budgetMs) throws IOException, XmlPullParserException {
+        if (serverCert == null) {
+            throw new IOException("Server certificate is not pinned");
+        }
+        OkHttpClient client = budgetMs > 0 ? httpClientShortConnectTimeout.newBuilder()
+                .callTimeout(budgetMs, TimeUnit.MILLISECONDS).build() : httpClientShortConnectTimeout;
+        String response = openHttpConnectionToString(client, getHttpsUrl(false), "serverinfo");
+        getServerVersion(response);
+        return getComputerDetails(response);
+    }
+
     private static ComputerDetails.AddressTuple makeTuple(String address, int port) {
         if (address == null) {
             return null;
@@ -411,12 +426,19 @@ public class NvHTTP {
     }
 
     private HttpUrl getCompleteUrl(HttpUrl baseUrl, String path, String query) {
-        return baseUrl.newBuilder()
+        boolean direct = LinkDeskDirect.ADDRESS.equals(baseUrl.host()) && LinkDeskDirect.isConnected();
+        boolean directPairing = direct && ("pair".equals(path) || "unpair".equals(path));
+        // Pairing sessions are keyed by device. Keep the shared UID for stream
+        // commands so other Moonlight clients can still stop a running session.
+        HttpUrl.Builder builder = baseUrl.newBuilder()
                 .addPathSegment(path)
                 .query(query)
-                .addQueryParameter("uniqueid", uniqueId)
-                .addQueryParameter("uuid", UUID.randomUUID().toString())
-                .build();
+                .addQueryParameter("uniqueid", directPairing ? pairingUniqueId : STREAMING_UNIQUE_ID)
+                .addQueryParameter("uuid", UUID.randomUUID().toString());
+        if (direct) {
+            builder.addQueryParameter("linkdesk_direct", "1");
+        }
+        return builder.build();
     }
 
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path) throws IOException {

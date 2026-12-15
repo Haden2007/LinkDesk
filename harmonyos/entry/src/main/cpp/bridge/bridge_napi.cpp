@@ -8,13 +8,22 @@
 //   - structured JSONL diagnostics written to the app sandbox for `hdc file recv`
 
 #include <napi/native_api.h>
+#include <multimedia/player_framework/native_avcapability.h>
+#include <multimedia/player_framework/native_avcodec_base.h>
 #include <cstdlib>
 
 #ifdef LINKDESK_DIRECT_OHOS
+#ifdef LINKDESK_HAP_REVIEW
+extern "C" char* LDHapReview(int op, char* value);
+#endif
 extern "C" int LDDirectStart(char* code);
+extern "C" int LDProbeFixedInvitation(char* code);
 extern "C" char* LDDirectPoll();
 extern "C" void LDDirectStop();
 extern "C" int LDDirectRttMs();
+extern "C" int LDDirectFileStart(int upload, char* path);
+extern "C" char* LDDirectFilePoll();
+extern "C" void LDDirectFileCancel();
 #endif
 
 #include "diag.h"
@@ -53,10 +62,25 @@ extern "C" void LiDiagResetUdpRxBytes(void);
 #include <string>
 #include <thread>
 #include <condition_variable>
+#include <map>
+#include <set>
 
 #define LI_VERSION_STRING "moonlight-common-c/" MC_COMMIT
 
 namespace {
+
+std::mutex g_inputMutex;
+bool g_viewOnly = false;
+std::map<short, char> g_pressedKeys;
+std::set<char> g_pressedMouseButtons;
+bool g_controllerActive = false;
+std::set<uint32_t> g_activeTouches;
+
+// Called while holding g_inputMutex, after updating the accepted input state.
+void NotifyVideoInput(videodec::InputUpdate update = videodec::InputUpdate::Other) {
+    const bool otherHeld = !g_pressedMouseButtons.empty() || !g_activeTouches.empty() || g_controllerActive;
+    videodec::NotifyInput(!g_pressedKeys.empty() || otherHeld, otherHeld ? videodec::InputUpdate::Other : update);
+}
 
 // ---------------------------------------------------------------------------
 // NAPI helpers
@@ -170,6 +194,7 @@ std::atomic<uint64_t> g_audioPackets{0};
 std::atomic<uint64_t> g_connectStartUs{0};
 std::atomic<uint64_t> g_lastFrameUs{0};
 std::atomic<uint32_t> g_lastHostLatencyTenthsMs{0};
+std::atomic<uint64_t> g_lastAssemblyUs{0};
 std::mutex g_stateMutex;
 std::string g_httpDataDir;
 std::string g_videoFormatName = "unknown";
@@ -206,6 +231,7 @@ const char* VideoFormatName(int format) {
 // Core callbacks
 // ---------------------------------------------------------------------------
 int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void*, int drFlags) {
+    g_lastAssemblyUs.store(0);
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
         g_videoFormatName = VideoFormatName(videoFormat);
@@ -215,7 +241,9 @@ int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void*,
     }
     mdiag::Log("video", "decoder setup format=%s (%d) %dx%d@%d flags=0x%x",
                VideoFormatName(videoFormat), videoFormat, width, height, redrawRate, drFlags);
-    videodec::Setup(videoFormat, width, height, redrawRate);
+    if (!videodec::Setup(videoFormat, width, height, redrawRate)) {
+        return -1;
+    }
     Emit("videoSetup", "{\"format\":\"" + std::string(VideoFormatName(videoFormat)) +
                        "\",\"width\":" + std::to_string(width) +
                        ",\"height\":" + std::to_string(height) +
@@ -247,25 +275,18 @@ int BridgeDrSubmitDecodeUnit(PDECODE_UNIT du) {
     g_videoBytes.fetch_add(static_cast<uint64_t>(du->fullLength));
     g_lastFrameUs.store(mdiag::NowUs());
     g_lastHostLatencyTenthsMs.store(du->frameHostProcessingLatency);
+    g_lastAssemblyUs.store(du->enqueueTimeUs >= du->receiveTimeUs ? du->enqueueTimeUs - du->receiveTimeUs : 0);
 
     uint64_t n = g_videoFrames.load();
     if (n % 120 == 0) {
-        uint64_t now = mdiag::NowUs();
+        uint64_t now = LiGetMicroseconds();
         uint64_t enqueueDelay = now > du->enqueueTimeUs ? now - du->enqueueTimeUs : 0;
         mdiag::Log("video", "frame=%llu type=%d len=%d hostLatency=%.1fms queueDelay=%.2fms",
                    static_cast<unsigned long long>(n), du->frameType, du->fullLength,
                    du->frameHostProcessingLatency / 10.0, enqueueDelay / 1000.0);
     }
     if (!videodec::Submit(du)) {
-        static std::atomic<uint64_t> lastIdrReqUs{0};
-        uint64_t nowUs = mdiag::NowUs();
-        uint64_t lastUs = lastIdrReqUs.load();
-        if (nowUs - lastUs > 500000) {
-            if (lastIdrReqUs.compare_exchange_strong(lastUs, nowUs)) {
-                LiRequestIdrFrame();
-                mdiag::Log("vdec", "requested IDR after frame loss");
-            }
-        }
+        // Moonlight flushes dependent frames and requests an IDR on this return value.
         return DR_NEED_IDR;
     }
     return DR_OK;
@@ -334,6 +355,14 @@ void BridgeClStageFailed(int stage, int errorCode) {
 }
 
 void BridgeClConnectionStarted(void) {
+    {
+        std::lock_guard<std::mutex> lock(g_inputMutex);
+        g_pressedKeys.clear();
+        g_pressedMouseButtons.clear();
+        g_activeTouches.clear();
+        g_controllerActive = false;
+        NotifyVideoInput();
+    }
     g_connected.store(true);
     uint64_t start = g_connectStartUs.load();
     uint64_t elapsed = start ? (mdiag::NowUs() - start) / 1000 : 0;
@@ -899,8 +928,18 @@ void StartExecute(napi_env, void* data) {
             LiStopConnection();
             g_connected.store(false);
         }
+        auto videoCallbacks = g_drCallbacks;
+        if (streamConfig.supportedVideoFormats & VIDEO_FORMAT_H265) {
+            // Match the default decoder used by CreateByMime. The host must also
+            // advertise reference invalidation before Moonlight will request it.
+            auto* capability = OH_AVCodec_GetCapability(OH_AVCODEC_MIMETYPE_VIDEO_HEVC, false);
+            if (capability && OH_AVCapability_IsHardware(capability) &&
+                OH_AVCapability_IsFeatureSupported(capability, VIDEO_LOW_LATENCY)) {
+                videoCallbacks.capabilities |= CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
+            }
+        }
         d->result = LiStartConnection(&serverInfo, &streamConfig, &g_clCallbacks,
-                                      &g_drCallbacks, &g_arCallbacks,
+                                      &videoCallbacks, &g_arCallbacks,
                                       nullptr, 0, nullptr, 0);
     }
     mdiag::Log("conn", "LiStartConnection returned %d", d->result);
@@ -1219,6 +1258,8 @@ napi_value JsSetVideoRange(napi_env env, napi_callback_info info) {
 }
 
 napi_value JsSendControllerEvent(napi_env env, napi_callback_info info) {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (g_viewOnly) return nullptr;
     size_t argc = 7;
     napi_value args[7] = {nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
@@ -1229,9 +1270,45 @@ napi_value JsSendControllerEvent(napi_env env, napi_callback_info info) {
     int ly = GetInt(env, args[4], 0);
     int rx = GetInt(env, args[5], 0);
     int ry = GetInt(env, args[6], 0);
-    LiSendControllerEvent(flags, static_cast<unsigned char>(lt), static_cast<unsigned char>(rt),
+    const int result = LiSendControllerEvent(flags, static_cast<unsigned char>(lt), static_cast<unsigned char>(rt),
                           static_cast<short>(lx), static_cast<short>(ly),
                           static_cast<short>(rx), static_cast<short>(ry));
+    if (result == 0) {
+        const bool active = (flags | lt | rt | lx | ly | rx | ry) != 0;
+        const bool report = active || g_controllerActive;
+        g_controllerActive = active;
+        if (report) NotifyVideoInput();
+    }
+    return nullptr;
+}
+
+napi_value JsSetViewOnly(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value arg = nullptr;
+    napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
+    const bool enabled = GetInt(env, arg, 0) != 0;
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (enabled && !g_viewOnly) {
+        // Release only inputs this connection held before blocking new events.
+        for (auto [key, flags] : g_pressedKeys) {
+            LiSendKeyboardEvent2(key, KEY_ACTION_UP, 0, flags);
+        }
+        for (auto button : g_pressedMouseButtons) {
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        }
+        if (!g_activeTouches.empty()) {
+            LiSendTouchEvent(LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0, 0, 0, 0);
+        }
+        if (g_controllerActive) {
+            LiSendControllerEvent(0, 0, 0, 0, 0, 0, 0);
+        }
+        g_pressedKeys.clear();
+        g_pressedMouseButtons.clear();
+        g_activeTouches.clear();
+        g_controllerActive = false;
+        NotifyVideoInput();
+    }
+    g_viewOnly = enabled;
     return nullptr;
 }
 
@@ -1239,6 +1316,18 @@ napi_value JsGetStreamRxBytes(napi_env env, napi_callback_info) {
     napi_value out;
     napi_create_double(env, static_cast<double>(LiDiagGetUdpRxBytes()), &out);
     return out;
+}
+
+napi_value JsSetDisplayTiming(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int64_t frame = 0, next = 0;
+    if (argc == 2 && napi_get_value_int64(env, args[0], &frame) == napi_ok &&
+        napi_get_value_int64(env, args[1], &next) == napi_ok) {
+        videodec::SetDisplayTiming(frame, next);
+    }
+    return nullptr;
 }
 
 napi_value JsGetStats(napi_env env, napi_callback_info) {
@@ -1250,12 +1339,13 @@ napi_value JsGetStats(napi_env env, napi_callback_info) {
     uint64_t now = mdiag::NowUs();
     uint64_t ageMs = lastFrame ? (now - lastFrame) / 1000 : 0;
     uint64_t renderAgeMs = lastRender ? (now - lastRender) / 1000 : 0;
+    uint64_t peakRenderGapMs = videodec::TakePeakRenderGapUs() / 1000;
     char buf[768];
     snprintf(buf, sizeof(buf),
              "{\"connected\":%s,\"framesSubmitted\":%llu,\"bytesSubmitted\":%llu,\"audioPackets\":%llu,"
              "\"rttUs\":%u,\"rttVarianceUs\":%u,\"pendingVideoFrames\":%d,\"pendingAudioMs\":%d,"
-             "\"lastFrameAgeMs\":%llu,\"framesRendered\":%llu,\"lastRenderAgeMs\":%llu,"
-             "\"hostLatencyMs\":%.1f,\"videoFormat\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d}",
+             "\"lastFrameAgeMs\":%llu,\"framesRendered\":%llu,\"lastRenderAgeMs\":%llu,\"peakRenderGapMs\":%llu,"
+             "\"assemblyMs\":%.1f,\"localDecodeUs\":%lld,\"hostLatencyMs\":%.1f,\"videoFormat\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d}",
              g_connected.load() ? "true" : "false",
              static_cast<unsigned long long>(g_videoFrames.load()),
              static_cast<unsigned long long>(g_videoBytes.load()),
@@ -1265,6 +1355,8 @@ napi_value JsGetStats(napi_env env, napi_callback_info) {
              static_cast<unsigned long long>(ageMs),
              static_cast<unsigned long long>(videodec::RenderedFrames()),
              static_cast<unsigned long long>(renderAgeMs),
+             static_cast<unsigned long long>(peakRenderGapMs),
+             g_lastAssemblyUs.load() / 1000.0, static_cast<long long>(videodec::LocalDecodeUs()),
              g_lastHostLatencyTenthsMs.load() / 10.0,
              g_videoFormatName.c_str(), g_videoWidth, g_videoHeight, g_videoFps);
     return MakeString(env, buf);
@@ -1281,15 +1373,19 @@ napi_value JsGetEstimatedRtt(napi_env env, napi_callback_info) {
 }
 
 napi_value JsSendMouseMove(napi_env env, napi_callback_info info) {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (g_viewOnly) return MakeInt(env, 0);
     size_t argc = 2;
     napi_value args[2] = {nullptr, nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    LiSendMouseMoveEvent(static_cast<short>(GetInt(env, args[0], 0)),
-                         static_cast<short>(GetInt(env, args[1], 0)));
+    if (LiSendMouseMoveEvent(static_cast<short>(GetInt(env, args[0], 0)),
+                             static_cast<short>(GetInt(env, args[1], 0))) == 0) NotifyVideoInput();
     return MakeInt(env, 0);
 }
 
 napi_value JsSendMousePosition(napi_env env, napi_callback_info info) {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (g_viewOnly) return MakeInt(env, 0);
     size_t argc = 4;
     napi_value args[4] = {nullptr, nullptr, nullptr, nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
@@ -1298,8 +1394,8 @@ napi_value JsSendMousePosition(napi_env env, napi_callback_info info) {
     int y = GetInt(env, args[1], 0);
     int rw = GetInt(env, args[2], 1920);
     int rh = GetInt(env, args[3], 1080);
-    LiSendMousePositionEvent(static_cast<short>(x), static_cast<short>(y),
-                             static_cast<short>(rw), static_cast<short>(rh));
+    if (LiSendMousePositionEvent(static_cast<short>(x), static_cast<short>(y),
+                                 static_cast<short>(rw), static_cast<short>(rh)) == 0) NotifyVideoInput();
     uint64_t n = moveCount.fetch_add(1) + 1;
     if (n % 40 == 0) {
         mdiag::Log("input", "mouse pos %d,%d ref %dx%d (n=%llu)", x, y, rw, rh,
@@ -1309,36 +1405,64 @@ napi_value JsSendMousePosition(napi_env env, napi_callback_info info) {
 }
 
 napi_value JsSendMouseButton(napi_env env, napi_callback_info info) {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (g_viewOnly) return MakeInt(env, 0);
     size_t argc = 2;
     napi_value args[2] = {nullptr, nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     int action = GetInt(env, args[0], 0);
     int button = GetInt(env, args[1], 0);
-    LiSendMouseButtonEvent(static_cast<char>(action), static_cast<char>(button));
+    if (LiSendMouseButtonEvent(static_cast<char>(action), static_cast<char>(button)) == 0) {
+        if (action == BUTTON_ACTION_PRESS) g_pressedMouseButtons.insert(static_cast<char>(button));
+        if (action == BUTTON_ACTION_RELEASE) g_pressedMouseButtons.erase(static_cast<char>(button));
+        NotifyVideoInput();
+    }
     mdiag::Log("input", "mouse button action=0x%x button=%d", action, button);
     return MakeInt(env, 0);
 }
 
 napi_value JsSendMouseScroll(napi_env env, napi_callback_info info) {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (g_viewOnly) return MakeInt(env, 0);
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    const auto amount = static_cast<short>(GetInt(env, args[0], 0));
+    const bool horizontal = argc > 1 && GetInt(env, args[1], 0) != 0;
+    if ((horizontal ? LiSendHighResHScrollEvent(amount) : LiSendHighResScrollEvent(amount)) == 0) NotifyVideoInput();
+    return MakeInt(env, 0);
+}
+
+napi_value JsSetAudioMuted(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1] = {nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    LiSendHighResScrollEvent(static_cast<short>(GetInt(env, args[0], 0)));
+    audiodec::SetMuted(GetInt(env, args[0], 0) != 0);
     return MakeInt(env, 0);
 }
 
 napi_value JsSendKeyboard(napi_env env, napi_callback_info info) {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (g_viewOnly) return MakeInt(env, 0);
     size_t argc = 4;
     napi_value args[4] = {nullptr, nullptr, nullptr, nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    LiSendKeyboardEvent2(static_cast<short>(GetInt(env, args[0], 0)),
-                         static_cast<char>(GetInt(env, args[1], 0)),
-                         static_cast<char>(GetInt(env, args[2], 0)),
-                         static_cast<char>(GetInt(env, args[3], 0)));
+    const auto key = static_cast<short>(GetInt(env, args[0], 0));
+    const auto action = static_cast<char>(GetInt(env, args[1], 0));
+    const auto mods = static_cast<char>(GetInt(env, args[2], 0));
+    const auto flags = static_cast<char>(GetInt(env, args[3], 0));
+    if (LiSendKeyboardEvent2(key, action, mods, flags) == 0) {
+        const bool repeat = action == KEY_ACTION_DOWN && g_pressedKeys.find(key) != g_pressedKeys.end();
+        if (action == KEY_ACTION_DOWN) g_pressedKeys[key] = flags;
+        if (action == KEY_ACTION_UP) g_pressedKeys.erase(key);
+        NotifyVideoInput(repeat ? videodec::InputUpdate::KeyRepeat : videodec::InputUpdate::KeyTransition);
+    }
     return MakeInt(env, 0);
 }
 
 napi_value JsSendTouch(napi_env env, napi_callback_info info) {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (g_viewOnly) return MakeInt(env, 0);
     size_t argc = 8;
     napi_value args[8] = {nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
@@ -1346,23 +1470,32 @@ napi_value JsSendTouch(napi_env env, napi_callback_info info) {
     for (size_t i = 0; i < 5 && i + 2 < argc; ++i) {
         napi_get_value_double(env, args[i + 2], &values[i]);
     }
-    int ret = LiSendTouchEvent(static_cast<uint8_t>(GetInt(env, args[0], 0)),
-                               static_cast<uint32_t>(GetInt(env, args[1], 0)),
+    const auto action = static_cast<uint8_t>(GetInt(env, args[0], 0));
+    const auto id = static_cast<uint32_t>(GetInt(env, args[1], 0));
+    int ret = LiSendTouchEvent(action, id,
                                static_cast<float>(values[0]),
                                static_cast<float>(values[1]),
                                static_cast<float>(values[2]),
                                static_cast<float>(values[3]),
                                static_cast<float>(values[4]),
                                static_cast<uint16_t>(GetInt(env, args[7], 0)));
+    if (ret == 0) {
+        if (action == LI_TOUCH_EVENT_DOWN) g_activeTouches.insert(id);
+        if (action == LI_TOUCH_EVENT_UP || action == LI_TOUCH_EVENT_CANCEL) g_activeTouches.erase(id);
+        if (action == LI_TOUCH_EVENT_CANCEL_ALL) g_activeTouches.clear();
+        NotifyVideoInput();
+    }
     return MakeInt(env, ret);
 }
 
 napi_value JsSendUtf8Text(napi_env env, napi_callback_info info) {
+    std::lock_guard<std::mutex> lock(g_inputMutex);
+    if (g_viewOnly) return MakeInt(env, 0);
     size_t argc = 1;
     napi_value args[1] = {nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     std::string text = GetString(env, args[0]);
-    LiSendUtf8TextEvent(text.c_str(), static_cast<unsigned int>(text.size()));
+    if (LiSendUtf8TextEvent(text.c_str(), static_cast<unsigned int>(text.size())) == 0) NotifyVideoInput();
     return MakeInt(env, 0);
 }
 
@@ -1494,6 +1627,8 @@ napi_value JsEmitTestEvent(napi_env env, napi_callback_info info) {
 // Pairing / NvHTTP async exports
 // ---------------------------------------------------------------------------
 struct NvAsyncData {
+    bool pairedProbe = false;
+    bool checkOldTunnel = false;
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
     napi_env env = nullptr;
@@ -1537,7 +1672,9 @@ void PairCompleteExecute(napi_env, void* data) {
 
 void HostInfoExecute(napi_env, void* data) {
     NvAsyncData* d = static_cast<NvAsyncData*>(data);
-    nvhttp::HostInfo info = nvhttp::GetServerInfo(d->host, 5000);
+    // On foregrounding, only the already-open local forward gets a fast liveness check.
+    const int timeout = !d->pairedProbe ? 5000 : (d->checkOldTunnel ? 450 : 1800);
+    nvhttp::HostInfo info = nvhttp::GetServerInfo(d->host, timeout, d->pairedProbe);
     char buf[1024];
     snprintf(buf, sizeof(buf),
              "{\"online\":%s,\"hostname\":\"%s\",\"appVersion\":\"%s\",\"pairStatus\":%d,\"pairedIdentity\":\"%s\","
@@ -1612,12 +1749,14 @@ napi_value JsPairComplete(napi_env env, napi_callback_info info) {
 }
 
 napi_value JsHostInfo(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value args[1] = {nullptr};
+    size_t argc = 3;
+    napi_value args[3] = {};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     NvAsyncData* d = new NvAsyncData();
     d->env = env;
     d->host = GetString(env, args[0]);
+    if (argc > 1) napi_get_value_bool(env, args[1], &d->pairedProbe);
+    if (argc > 2) napi_get_value_bool(env, args[2], &d->checkOldTunnel);
     napi_value promise;
     napi_create_promise(env, &d->deferred, &promise);
     napi_value name;
@@ -1721,6 +1860,29 @@ napi_value JsGenerateRiKey(napi_env env, napi_callback_info) {
     return MakeString(env, buf);
 }
 
+void FixedPresenceExecute(napi_env, void* data) {
+    auto* task = static_cast<AsyncData*>(data);
+#ifdef LINKDESK_DIRECT_OHOS
+    task->resultInt = LDProbeFixedInvitation(task->host.data());
+#else
+    task->resultInt = 0;
+#endif
+}
+
+napi_value JsProbeFixedInvitation(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value arg = nullptr;
+    napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
+    auto* task = new AsyncData();
+    task->host = GetString(env, arg);
+    napi_value promise;
+    napi_create_promise(env, &task->deferred, &promise);
+    napi_value name = MakeString(env, "probeFixedInvitation");
+    napi_create_async_work(env, nullptr, name, FixedPresenceExecute, GenericComplete, task, &task->work);
+    napi_queue_async_work(env, task->work);
+    return promise;
+}
+
 napi_value JsDirectStart(napi_env env, napi_callback_info info) {
     int result = -1;
 #ifdef LINKDESK_DIRECT_OHOS
@@ -1765,16 +1927,67 @@ napi_value JsDirectRttMs(napi_env env, napi_callback_info) {
     return value;
 }
 
+#ifdef LINKDESK_HAP_REVIEW
+napi_value JsHapReview(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc != 2) return MakeString(env, "{}");
+    auto value = GetString(env, args[1]);
+    char* state = LDHapReview(GetInt(env, args[0], 0), value.data());
+    auto result = MakeString(env, state);
+    std::free(state);
+    return result;
+}
+#endif
+
+napi_value JsDirectFileStart(napi_env env, napi_callback_info info) {
+    int result = -1;
+#ifdef LINKDESK_DIRECT_OHOS
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    auto path = GetString(env, args[1]);
+    result = LDDirectFileStart(GetInt(env, args[0], 0), path.data());
+#endif
+    return MakeInt(env, result);
+}
+
+napi_value JsDirectFilePoll(napi_env env, napi_callback_info) {
+#ifdef LINKDESK_DIRECT_OHOS
+    char* state = LDDirectFilePoll();
+    auto value = MakeString(env, state);
+    std::free(state);
+    return value;
+#else
+    return MakeString(env, R"({"State":"failed","Value":""})");
+#endif
+}
+
+napi_value JsDirectFileCancel(napi_env env, napi_callback_info) {
+#ifdef LINKDESK_DIRECT_OHOS
+    LDDirectFileCancel();
+#endif
+    return nullptr;
+}
+
 } // namespace
 
 static napi_value ModuleInit(napi_env env, napi_value exports) {
     InitCallbacks();
 
     napi_property_descriptor desc[] = {
+#ifdef LINKDESK_HAP_REVIEW
+            {"hapReview", nullptr, JsHapReview, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
+            {"probeFixedInvitation", nullptr, JsProbeFixedInvitation, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directStart", nullptr, JsDirectStart, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directPoll", nullptr, JsDirectPoll, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directStop", nullptr, JsDirectStop, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directRttMs", nullptr, JsDirectRttMs, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"directFileStart", nullptr, JsDirectFileStart, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"directFilePoll", nullptr, JsDirectFilePoll, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"directFileCancel", nullptr, JsDirectFileCancel, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"init", nullptr, JsInit, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"setEventCallback", nullptr, JsSetEventCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"clearEventCallback", nullptr, JsClearEventCallback, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1791,6 +2004,7 @@ static napi_value ModuleInit(napi_env env, napi_value exports) {
             {"stopConnection", nullptr, JsStopConnection, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"interruptConnection", nullptr, JsInterruptConnection, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"getStageName", nullptr, JsGetStageName, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"setDisplayTiming", nullptr, JsSetDisplayTiming, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"getStats", nullptr, JsGetStats, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"getStreamRxBytes", nullptr, JsGetStreamRxBytes, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"logUi", nullptr, JsLogUi, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1798,12 +2012,14 @@ static napi_value ModuleInit(napi_env env, napi_value exports) {
             {"clearDiagLog", nullptr, JsClearDiagLog, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"setDiagEnabled", nullptr, JsSetDiagEnabled, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"setVideoRange", nullptr, JsSetVideoRange, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"setViewOnly", nullptr, JsSetViewOnly, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"sendControllerEvent", nullptr, JsSendControllerEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"getEstimatedRtt", nullptr, JsGetEstimatedRtt, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"sendMouseMove", nullptr, JsSendMouseMove, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"sendMousePosition", nullptr, JsSendMousePosition, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"sendMouseButton", nullptr, JsSendMouseButton, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"sendMouseScroll", nullptr, JsSendMouseScroll, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"setAudioMuted", nullptr, JsSetAudioMuted, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"sendKeyboard", nullptr, JsSendKeyboard, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"sendTouch", nullptr, JsSendTouch, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"sendUtf8Text", nullptr, JsSendUtf8Text, nullptr, nullptr, nullptr, napi_default, nullptr},

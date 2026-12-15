@@ -368,6 +368,8 @@ public class MoonBridge {
                                     short leftStickX, short leftStickY,
                                     short rightStickX, short rightStickY);
 
+    public static native boolean hasNativeTouch();
+
     public static native int sendTouchEvent(byte eventType, int pointerId, float x, float y, float pressure,
                                             float contactAreaMajor, float contactAreaMinor, short rotation);
 
@@ -389,7 +391,7 @@ public class MoonBridge {
 
     public static native void sendMouseHighResHScroll(short scrollAmount);
 
-    public static native void sendUtf8Text(String text);
+    public static native int sendUtf8Text(byte[] utf8);
 
     public static native String getStageName(int stage);
 

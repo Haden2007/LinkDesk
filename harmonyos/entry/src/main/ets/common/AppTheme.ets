@@ -21,4 +21,5 @@ export class RouteParams {
   appId: number = 0;
   appTitle: string = '';
   enterDesktop: boolean = false;
+  viewOnly: boolean = false;
 }

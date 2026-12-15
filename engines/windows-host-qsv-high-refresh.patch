@@ -1,0 +1,36 @@
+diff --git a/src/config.cpp b/src/config.cpp
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -734,7 +734,7 @@ namespace config {
+     {},  // nv_legacy
+ 
+     {
+-      qsv::medium,  // preset
++      std::nullopt,  // automatic preset
+       qsv::_auto,  // cavlc
+       false,  // slow_hevc
+     },  // qsv
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -2209,7 +2209,20 @@ namespace video {
+           handle_option(option);
+         }
+       }
+ 
++#ifdef _WIN32
++      // Keep high-refresh HEVC within the frame budget when Quick Sync
++      // is using its automatic preset. Retry with the regular options if
++      // the encoder falls back after failing to open.
++      if (encoder.name == "quicksync"sv && !config::video.qsv.qsv_preset) {
++        const bool high_refresh_hevc = config.videoFormat == 1 && config.framerate >= 120 && retries == 0;
++        av_dict_set(&options, "preset", high_refresh_hevc ? "veryfast" : "medium", 0);
++        if (high_refresh_hevc) {
++          BOOST_LOG(info) << "LinkDesk Quick Sync: automatic veryfast preset for high-refresh HEVC"sv;
++        }
++      }
++#endif
++
+       auto bitrate = ((config::video.max_bitrate > 0) ? std::min(config.bitrate, config::video.max_bitrate) : config.bitrate) * 1000;
+       BOOST_LOG(info) << "Streaming bitrate is " << bitrate;
+       ctx->rc_max_rate = bitrate;

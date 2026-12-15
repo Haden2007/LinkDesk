@@ -8,6 +8,7 @@ namespace audiodec {
 bool Init(int audioConfiguration, POPUS_MULTISTREAM_CONFIGURATION opusConfig, int flags);
 void Start();
 void Stop();
+void SetMuted(bool muted);
 void Cleanup();
 void DecodeAndPlaySample(char* sampleData, int sampleLength);
 

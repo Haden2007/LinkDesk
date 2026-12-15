@@ -1,0 +1,159 @@
+--- a/src/video_packetization.h
++++ b/src/video_packetization.h
+@@ -6,6 +6,9 @@
+ 
+ #include <algorithm>
+ #include <cstddef>
++#include <atomic>
++#include <cstdint>
++#include <string_view>
+ 
+ namespace stream::video_transport {
+   /** @brief The percentage advertised on the wire and the matching recovery packet count. */
+@@ -32,4 +35,52 @@
+     percent = std::min({std::max(legacy_percent, floor_percent), (255 - data) * 100 / data, std::size_t {255}});
+     return {percent, (data * percent + 99) / 100};
+   }
++  // Control and video run on different threads. Only the video thread advances
++  // sent_frame and only the control thread can open a protection window.
++  class burst_protection_t {
++  public:
++    bool start_frame(std::uint64_t frame) {
++      sent_frame.store(frame, std::memory_order_relaxed);
++      return frame < boost_until.load(std::memory_order_relaxed);
++    }
++
++    static std::size_t minimum(std::size_t requested, std::size_t data, bool boosted) {
++      return boosted && requested == 2 && data >= 6 && data <= 9 ? 4 : requested;
++    }
++
++    bool report(std::string_view body) {
++      // SS_FRAME_FEC_STATUS is a packed network-order control payload.
++      if (body.size() != 21) {
++        return false;
++      }
++      auto byte = [&](std::size_t at) { return static_cast<std::uint8_t>(body[at]); };
++      auto word = [&](std::size_t at) { return (byte(at) << 8) | byte(at + 1); };
++      const auto frame = (static_cast<std::uint32_t>(word(0)) << 16) | word(2);
++      const int data = word(10), parity_count = word(12);
++      const int got_data = word(14), got_parity = word(16);
++      if (byte(19) != 0 || byte(20) != 1 || data < 6 || data > 9 || parity_count != 2 ||
++          (data * byte(18) + 99) / 100 != parity_count || got_data > data || got_parity > parity_count) {
++        return false;
++      }
++      const int missing = data - got_data;
++      // Four recovery shards can cover a short burst. Don't add load when
++      // the receiver is losing most of the block or only an isolated shard.
++      if (missing < 2 || missing > 4 || missing - got_parity > 2) {
++        return false;
++      }
++      const auto sent = sent_frame.load(std::memory_order_relaxed);
++      const auto until = boost_until.load(std::memory_order_relaxed);
++      if (!sent || static_cast<std::uint32_t>(sent - frame) > 60 || (until && sent < until + 480)) {
++        return false;
++      }
++      // At 120 FPS protect the next four seconds, then spend at least four
++      // seconds at the negotiated floor before responding to another report.
++      boost_until.store(sent + 481, std::memory_order_relaxed);
++      return true;
++    }
++
++  private:
++    std::atomic<std::uint64_t> sent_frame {0};
++    std::atomic<std::uint64_t> boost_until {0};
++  };
+ }  // namespace stream::video_transport
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -506,6 +506,7 @@
+     struct {
+       std::string ping_payload;  ///< Payload expected from video-channel ping packets.
+ 
++      video_transport::burst_protection_t burst_protection;
+       int lowseq;  ///< Next base sequence number for video RTP packets.
+       udp::endpoint peer;  ///< Client UDP endpoint for the video channel.
+ 
+@@ -1167,6 +1168,14 @@
+       BOOST_LOG(debug) << "type [IDX_START_B]"sv;
+     });
+ 
++    // 0x5502 is FEC feedback inbound and RGB LED output in the opposite direction.
++    server->map(SS_FRAME_FEC_PTYPE, [](session_t *session, const std::string_view &payload) {
++      if (session->config.monitor.framerate == 120 && session->config.minRequiredFecPackets == 2 &&
++          (session->config.mlFeatureFlags & ML_FF_FEC_STATUS)) {
++        session->video.burst_protection.report(payload);
++      }
++    });
++
+     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
+       int32_t *stats = (int32_t *) payload.data();
+       auto count = stats[0];
+@@ -1663,6 +1672,10 @@
+         size_t ratecontrol_frame_packets_sent = 0;
+         size_t ratecontrol_group_packets_sent = 0;
+ 
++        const auto requested_floor = std::max(0, session->config.minRequiredFecPackets);
++        const bool protect_burst = session->config.monitor.framerate == 120 && requested_floor == 2 &&
++                                   (session->config.mlFeatureFlags & ML_FF_FEC_STATUS) &&
++                                   session->video.burst_protection.start_frame(packet->frame_index());
+         auto blockIndex = 0;
+         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
+           auto packets = (current_payload.size() + (blocksize - 1)) / blocksize;
+@@ -1688,7 +1701,8 @@
+ 
+           frame_fec_latency_logger.first_point_now();
+           // If video encryption is enabled, we allocate space for the encryption header before each shard
+-          auto shards = fec::encode(current_payload, blocksize, video_transport::parity(packets, fecPercentage, std::max(0, session->config.minRequiredFecPackets)), session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
++          const auto minimum = video_transport::burst_protection_t::minimum(requested_floor, packets, protect_burst && fec_blocks_needed == 1);
++          auto shards = fec::encode(current_payload, blocksize, video_transport::parity(packets, fecPercentage, minimum), session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+           frame_fec_latency_logger.second_point_now_and_log();
+ 
+           auto peer_address = session->video.peer.address();
+--- a/tests/unit/test_stream.cpp
++++ b/tests/unit/test_stream.cpp
+@@ -115,6 +115,45 @@
+   EXPECT_EQ(parity(253, 20, 2).count, 0);
+ }
+ 
++
++TEST(VideoPacketization, BoundedBurstProtectionUsesFreshReceiverReports) {
++  using stream::video_transport::burst_protection_t;
++  burst_protection_t policy;
++  // Seven originals, two parity, four originals and both parity received.
++  std::string report(21, '\0');
++  report[3] = 50; report[11] = 7; report[13] = 2; report[15] = 4;
++  report[17] = 2; report[18] = 28; report[20] = 1;
++  EXPECT_FALSE(policy.start_frame(49));
++  EXPECT_FALSE(policy.report(report));  // future report
++  EXPECT_FALSE(policy.start_frame(53));
++  EXPECT_FALSE(policy.report(std::string_view(report).substr(1)));
++  auto invalid = report; invalid[15] = 8;
++  EXPECT_FALSE(policy.report(invalid));
++  invalid = report; invalid[18] = 99;
++  EXPECT_FALSE(policy.report(invalid));
++  invalid = report; invalid[15] = 1;
++  EXPECT_FALSE(policy.report(invalid));  // widespread loss
++  EXPECT_TRUE(policy.report(report));
++  EXPECT_FALSE(policy.report(report));
++  EXPECT_TRUE(policy.start_frame(54)); EXPECT_TRUE(policy.start_frame(533));
++  EXPECT_FALSE(policy.start_frame(534));
++  EXPECT_FALSE(policy.report(report));
++  report[2] = 2; report[3] = 22; // frame 534, during cooldown
++  EXPECT_FALSE(policy.report(report));
++  EXPECT_FALSE(policy.start_frame(1014));
++  EXPECT_FALSE(policy.report(report));  // stale
++  report[2] = 3; report[3] = static_cast<char>(246); // frame 1014
++  EXPECT_TRUE(policy.report(report));
++  EXPECT_EQ(burst_protection_t::minimum(2, 7, true), 4);
++  EXPECT_EQ(burst_protection_t::minimum(2, 7, false), 2);
++  EXPECT_EQ(burst_protection_t::minimum(2, 5, true), 2);
++  EXPECT_EQ(burst_protection_t::minimum(3, 7, true), 3);
++  burst_protection_t wrapped;
++  EXPECT_FALSE(wrapped.start_frame(0x100000005ull));
++  report.replace(0, 4, std::string(4, static_cast<char>(0xff)));
++  EXPECT_TRUE(wrapped.report(report));
++}
++
+ TEST(VideoPacketization, RecoversErasedDataFromLargeFrameByteForByte) {
+   // A 900-shard frame at 20% would need five blocks at full protection.
+   constexpr int data = 225, bytes = 960;

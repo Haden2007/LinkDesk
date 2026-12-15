@@ -115,3 +115,6 @@ if(EXISTS "${DIRECT_LIBRARY}")
 endif()
 
 target_compile_options(mooncore PRIVATE -Wno-unused-parameter -Wno-sign-compare)
+# Device-signed debug packages also stream live video. Keep the RTP and
+# Reed-Solomon hot paths optimized while retaining debug symbols.
+target_compile_options(mooncore PRIVATE "$<$<CONFIG:Debug>:-O2>")

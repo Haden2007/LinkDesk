@@ -1,5 +1,6 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="LinkDesk 远程" Manufacturer="LinkDesk" Version="0.6.10" Scope="perMachine"
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall">
+  <Package Name="LinkDesk 远程" Manufacturer="LinkDesk" Version="$(var.AppVersion)" Scope="perMachine"
            UpgradeCode="95D0D5B6-A7AF-4F1F-912E-A1A8AB600B66" Language="2052" Codepage="936">
     <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 LinkDesk。" />
     <MediaTemplate EmbedCab="yes" />
@@ -16,7 +17,16 @@
         <Directory Id="LinkDeskStreamDirectory" Name="stream" />
         <?endif?>
         <?ifdef DirectDir ?>
-        <Directory Id="LinkDeskDirectDirectory" Name="direct" />
+        <Directory Id="LinkDeskDirectDirectory" Name="direct">
+          <Component Id="LinkDeskDirectComponent" Bitness="always64">
+            <File Id="LinkDeskDirectExe" Source="$(var.DirectDir)\LinkDeskDirect.exe" KeyPath="yes">
+              <firewall:FirewallException Id="LinkDeskInvitationFirewall" Name="LinkDesk Direct Invitation (TCP)"
+                                          Grouping="LinkDesk" Protocol="tcp" Port="48108" Scope="any" Profile="all" />
+              <firewall:FirewallException Id="LinkDeskMediaFirewall" Name="LinkDesk Direct Streaming (UDP)"
+                                          Grouping="LinkDesk" Protocol="udp" Scope="any" Profile="all" />
+            </File>
+          </Component>
+        </Directory>
         <?endif?>
         <?ifdef RelayHostDir ?>
         <Directory Id="LinkDeskHostDirectory" Name="host">
@@ -39,7 +49,10 @@
     <Feature Id="Main" Title="LinkDesk 远程" Level="1">
       <ComponentRef Id="DesktopApp" />
       <?ifdef DirectDir ?>
-      <Files Directory="LinkDeskDirectDirectory" Include="$(var.DirectDir)\**" />
+      <ComponentRef Id="LinkDeskDirectComponent" />
+      <Files Directory="LinkDeskDirectDirectory" Include="$(var.DirectDir)\**">
+        <Exclude Files="$(var.DirectDir)\LinkDeskDirect.exe" />
+      </Files>
       <?endif?>
       <?ifdef RelayPreviewDir ?>
       <Files Directory="LinkDeskRelayDirectory" Include="$(var.RelayPreviewDir)\relay\**" />

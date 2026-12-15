@@ -1,7 +1,10 @@
-import { router, window } from '@kit.ArkUI';
+import { display, PiPWindow, router, window } from '@kit.ArkUI';
+import { displaySync } from '@kit.ArkGraphics2D';
 import { AppTheme, RouteParams } from '../common/AppTheme';
 import { promptAction } from '@kit.ArkUI';
 import { MoonBridgeService, MoonHostInfo, MoonLaunchResult } from '../services/MoonBridgeService';
+import { HostEntry, HostStore } from '../services/HostStore';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { KeyCode } from '@kit.InputKit';
 
 const desktopKeys: Map<number, number> = new Map([
@@ -36,19 +39,71 @@ function desktopKey(code: number): number {
   return desktopKeys.get(code) ?? 0;
 }
 
+interface ResumeTunnelState {
+  State: string;
+}
+
 class VideoSetupInfo {
   width: number = 0;
   height: number = 0;
 }
 
+class StreamKey {
+  label: string;
+  code: number;
+  modifier: number;
+
+  constructor(label: string, code: number, modifier: number = 0) {
+    this.label = label;
+    this.code = code;
+    this.modifier = modifier;
+  }
+}
+
+class TouchBinding {
+  x: number;
+  y: number;
+
+  constructor(x: number, y: number) {
+    this.x = x;
+    this.y = y;
+  }
+}
+
+const desktopKeyRows: StreamKey[][] = [
+  [new StreamKey('1', 49), new StreamKey('2', 50), new StreamKey('3', 51), new StreamKey('4', 52), new StreamKey('5', 53),
+    new StreamKey('6', 54), new StreamKey('7', 55), new StreamKey('8', 56), new StreamKey('9', 57), new StreamKey('0', 48)],
+  [new StreamKey('Q', 81), new StreamKey('W', 87), new StreamKey('E', 69), new StreamKey('R', 82), new StreamKey('T', 84),
+    new StreamKey('Y', 89), new StreamKey('U', 85), new StreamKey('I', 73), new StreamKey('O', 79), new StreamKey('P', 80)],
+  [new StreamKey('A', 65), new StreamKey('S', 83), new StreamKey('D', 68), new StreamKey('F', 70), new StreamKey('G', 71),
+    new StreamKey('H', 72), new StreamKey('J', 74), new StreamKey('K', 75), new StreamKey('L', 76), new StreamKey('⌫', 8)],
+  [new StreamKey('Z', 90), new StreamKey('X', 88), new StreamKey('C', 67), new StreamKey('V', 86), new StreamKey('B', 66),
+    new StreamKey('N', 78), new StreamKey('M', 77), new StreamKey('Space', 32), new StreamKey('Enter', 13)]
+];
+const extraKeyRows: StreamKey[][] = [
+  [new StreamKey('Esc', 27), new StreamKey('Tab', 9), new StreamKey('Home', 36), new StreamKey('End', 35),
+    new StreamKey('PgUp', 33), new StreamKey('PgDn', 34), new StreamKey('Del', 46)],
+  [new StreamKey('←', 37), new StreamKey('↑', 38), new StreamKey('→', 39), new StreamKey('↓', 40)],
+  [new StreamKey('F1', 112), new StreamKey('F2', 113), new StreamKey('F3', 114), new StreamKey('F4', 115),
+    new StreamKey('F5', 116), new StreamKey('F6', 117)],
+  [new StreamKey('F7', 118), new StreamKey('F8', 119), new StreamKey('F9', 120), new StreamKey('F10', 121),
+    new StreamKey('F11', 122), new StreamKey('F12', 123)]
+];
+const keyboardModifiers: StreamKey[] = [new StreamKey('Ctrl', 0xA2, 2), new StreamKey('Shift', 0xA0, 1),
+  new StreamKey('Alt', 0xA4, 4), new StreamKey('⊞', 0x5B, 8)];
+
 class StreamStats {
+  videoFormat: string = '';
   fps: number = 0;
   hostLatencyMs: number = 0;
+  assemblyMs: number = 0;
+  localDecodeUs: number = -1;
   rttUs: number = 0;
   pendingVideoFrames: number = 0;
   framesSubmitted: number = 0;
   framesRendered: number = 0;
   lastRenderAgeMs: number = 0;
+  peakRenderGapMs: number = 0;
   bytesSubmitted: number = 0;
   lastFrameAgeMs: number = 0;
 }
@@ -86,32 +141,58 @@ struct StreamPage {
   @StorageLink('adaptiveBitrate') adaptiveBitrate: boolean = true;
   @State statusText: string = '准备串流...';
   @State connected: boolean = false;
+  @State viewOnly: boolean = false;
   @State showControls: boolean = true;
+  @State openOperation: boolean = false;
+  @State operationSection: string = '';
+  @State muted: boolean = false;
+  @State rotatePortrait: boolean = false;
+  @State virtualMouseEnabled: boolean = true;
+  @State keyMappingEnabled: boolean = false;
+  @State mappedCount: number = 0;
+  @State mappingStep: number = 0;
+  private mappingTarget?: TouchBinding;
+  private touchBindings: Map<number, TouchBinding> = new Map();
+  private mappedDown: Set<number> = new Set();
+  private pip?: PiPWindow.PiPController;
+  private pipStarting: boolean = false;
   @State mouseExpanded: boolean = false;
   @State mouseX: number = -1;
   @State mouseY: number = -1;
-  @State pointerX: number = -1;
-  @State pointerY: number = -1;
+  @State wheelOpen: boolean = false;
+  private wheelDotX: number = 0;
+  private wheelDotY: number = 0;
+  private wheelCanvas: CanvasRenderingContext2D = new CanvasRenderingContext2D();
   @State keyboardOpen: boolean = false;
   @State keyboardText: string = '';
+  @State keyboardTab: number = 0;
+  @State keyboardPage: number = 0;
+  @State keyboardChord: boolean = false;
+  @State keyboardMods: number = 0;
   private dragX: number = 0;
   private dragY: number = 0;
-  private padX: number = 0;
-  private padY: number = 0;
   private wheelOffset: number = 0;
-  private wheelHeld: boolean = false;
+  private wheelTouchId: number = -1;
+  private wheelDelay: number = -1;
+  private wheelRepeat: number = -1;
+  private wheelOriginX: number = 0;
+  private wheelOriginY: number = 0;
   private screenTouches: Set<number> = new Set();
   @State statsText: string = '';
   @State netText: string = '';
   @State warningText: string = '';
   private lastStatsBytes: number = 0;
   private lastRenderedFrames: number = 0;
+  private lastSubmittedFrames: number = 0;
   private lastStatsMs: number = 0;
   private lastSysBytes: number = 0;
   private lastSysMs: number = 0;
   @State sysNetText: string = '';
   private lastSysMBs: number = 0;
   private sessionBitrate: number = 0;
+  private sessionFps: number = 60;
+  private frameSync?: displaySync.DisplaySync;
+  private syncTicks: number = 0;
   private restarting: boolean = false;
   private starting: boolean = false;
   private windowSamples: number = 0;
@@ -168,6 +249,14 @@ struct StreamPage {
   private stopRequested: boolean = false;
   private leftToBackground: boolean = false;
   private retryCount: number = 0;
+  private streamEpoch: number = 0;
+  private stopTask: Promise<void> | undefined = undefined;
+  private activeIdentity: string = '';
+  private resumeIdentity: string = '';
+  private resumeTimer: number = -1;
+  private resumeStarted: number = 0;
+  private renewingTunnel: boolean = false;
+  private backgroundAt: number = 0;
 
   aboutToAppear(): void {
     this.bridge.ensureInit(getContext(this).filesDir);
@@ -186,16 +275,31 @@ struct StreamPage {
       this.address = params.address;
       this.appId = params.appId ?? 0;
       this.appTitle = params.appTitle ?? '';
+      this.viewOnly = params.viewOnly === true;
     }
+    this.bridge.setViewOnly(this.viewOnly);
+    this.bridge.setAudioMuted(this.muted);
     this.enterFullscreen();
+    this.listenForStream();
+    this.scheduleHideControls();
+  }
+
+  private listenForStream(): void {
+    const epoch = this.streamEpoch;
     this.bridge.setEventCallback((type: string, payload: string) => {
+      if (this.exiting || epoch !== this.streamEpoch) { return; }
       if (type === 'connected') {
         this.connected = true;
+        if (this.resumeTimer >= 0) {
+          hilog.info(0x0000, 'LinkDeskResume', 'connected after %{public}d ms', Date.now() - this.resumeStarted);
+          this.endResume();
+        }
         this.showControls = false;
         this.retryCount = 0;
         this.statusText = '';
         this.startStatsPolling();
       } else if (type === 'terminated') {
+        this.closeWheel();
         this.connected = false;
         this.stopStatsPolling();
         if (this.starting || this.restarting) {
@@ -206,7 +310,7 @@ struct StreamPage {
           this.statusText = '连接中断，正在重连（' + this.retryCount.toString() + '/2）...';
           const delay: number = 3000 + this.retryCount * 2000;
           setTimeout(() => {
-            if (!this.exiting) {
+            if (!this.exiting && epoch === this.streamEpoch) {
               this.startStream();
             }
           }, delay);
@@ -221,48 +325,155 @@ struct StreamPage {
         }
       }
     });
-    this.scheduleHideControls();
+  }
+
+  private endResume(): void {
+    if (this.resumeTimer >= 0) { clearTimeout(this.resumeTimer); }
+    this.resumeTimer = -1;
+    this.resumeIdentity = '';
+  }
+
+  private returnToDevices(): void {
+    this.endResume();
+    this.exiting = true;
+    this.requestStop();
+    this.exitFullscreen();
+    router.back();
   }
 
   onPageHide(): void {
     this.cancelScreenTouches();
-    // Android behavior: leaving the app ends the stream. Never navigate while
-    // in background (doing so can block the UI thread and freeze the app).
+    this.closeWheel();
+    if (this.pipStarting || this.pip !== undefined || this.exiting) { return; }
+    const target = this.connected ? this.activeIdentity : this.resumeIdentity;
+    this.endResume();
+    this.resumeIdentity = target;
+    this.heldKeys.forEach((key: number) => this.bridge.sendKeyboard(0x8000 | key, 0x04, 0, 0));
+    this.heldKeys.clear();
+    this.stopStatsPolling();
     this.bridge.markStreamPaused(true);
-    if (!this.exiting) {
-      this.exiting = true;
-      this.leftToBackground = true;
-      this.requestStop();
-      this.exitFullscreen();
-    }
+    this.exiting = true;
+    this.connected = false;
+    this.leftToBackground = true;
+    this.backgroundAt = Date.now();
+    this.requestStop();
+    this.exitFullscreen();
   }
 
   onPageShow(): void {
-    if (this.exiting && this.bridge.isStreamPaused() && !this.leftToBackground) {
-      setTimeout(() => {
-        router.back();
-      }, 80);
+    if (!this.leftToBackground) { return; }
+    this.leftToBackground = false;
+    if (!this.resumeIdentity) {
+      this.returnToDevices();
       return;
     }
-    if (this.leftToBackground) {
-      this.leftToBackground = false;
-      this.exiting = true;
-      this.requestStop();
-      setTimeout(() => {
-        router.back();
-      }, 120);
+    this.exiting = false;
+    this.statusText = '正在恢复上次的远程桌面…';
+    this.showControls = false;
+    this.enterFullscreen();
+    const epoch = this.streamEpoch;
+    this.resumeStarted = Date.now();
+    this.renewingTunnel = false;
+    hilog.info(0x0000, 'LinkDeskResume', 'foreground');
+    this.armResumeTimeout(epoch, 8000, true);
+    this.resumeDesktop(epoch);
+  }
+
+  private armResumeTimeout(epoch: number, delay: number, allowHandshake: boolean = false): void {
+    if (this.resumeTimer >= 0) { clearTimeout(this.resumeTimer); }
+    this.resumeTimer = setTimeout(() => {
+      if (this.exiting || epoch !== this.streamEpoch || this.connected) { return; }
+      // A newly published round may become available just before the deadline.
+      // Only give an already exchanged offer one handshake window. An absent
+      // desktop still returns after the original eight seconds.
+      if (allowHandshake && this.address === MoonBridgeService.DIRECT_HOST &&
+        HostStore.directRoute()[0] === this.resumeIdentity) {
+        try {
+          const tunnel = JSON.parse(this.bridge.directPoll()) as ResumeTunnelState;
+          // The tunnel may already be up while the pinned host query
+          // is still pending. Do not count a stale pre-suspend tunnel.
+          if (tunnel.State === 'checking' || (this.renewingTunnel && tunnel.State === 'connected')) {
+            this.statusText = '已找到电脑，正在验证连接…';
+            this.armResumeTimeout(epoch, 3500);
+            return;
+          }
+        } catch (error) {}
+      }
+      hilog.info(0x0000, 'LinkDeskResume', 'return to devices after timeout');
+      const entries = HostStore.load();
+      for (const entry of entries) {
+        if (entry.pairedIdentity === this.resumeIdentity) { entry.online = false; }
+      }
+      HostStore.save(entries);
+      this.returnToDevices();
+    }, delay);
+  }
+
+  private async resumeDesktop(epoch: number): Promise<void> {
+    const identity = this.resumeIdentity;
+    const direct = this.address === MoonBridgeService.DIRECT_HOST;
+    let reset = false;
+    const route = HostStore.directRoute();
+    let oldTunnel = direct && route[0] === identity && route[1]?.startsWith('LD-F-') &&
+      this.resumeStarted - this.backgroundAt >= 8000;
+    try {
+      await this.stopTask;
+      hilog.info(0x0000, 'LinkDeskResume', 'previous stream stopped');
+      if (this.exiting || epoch !== this.streamEpoch) { return; }
+      this.stopRequested = false;
+      this.listenForStream();
+      while (!this.exiting && epoch === this.streamEpoch && this.resumeIdentity === identity) {
+        const saved = HostStore.load().some((entry: HostEntry): boolean => entry.address === this.address &&
+          entry.paired && entry.pairedIdentity === identity);
+        if (!saved) { this.returnToDevices(); return; }
+        const tunnel = this.bridge.resumeTunnel;
+        const ready = !direct || !tunnel || HostStore.directRoute()[0] !== identity || tunnel(identity, reset);
+        if (direct && !ready) { this.renewingTunnel = true; }
+        reset = false;
+        if (ready) {
+          hilog.info(0x0000, 'LinkDeskResume', 'probe');
+          const info = JSON.parse(await this.bridge.getHostInfo(this.address, true, oldTunnel)) as MoonHostInfo;
+          oldTunnel = false;
+          if (this.exiting || epoch !== this.streamEpoch) { return; }
+          hilog.info(0x0000, 'LinkDeskResume', 'probe returned');
+          if (info.online) {
+            if (info.pairStatus !== 1 || info.pairedIdentity !== identity ||
+              (info.runningGameId !== 0 && info.runningGameId !== this.appId)) {
+              this.returnToDevices();
+              return;
+            }
+            // Discovery has succeeded. Let an authenticated launch finish even
+            // when it arrived on the last tick of the discovery budget.
+            this.armResumeTimeout(epoch, 3500);
+            this.bridge.markStreamPaused(false);
+            this.bridge.setSurfaceId(this.xController.getXComponentSurfaceId());
+            await this.startStream(info);
+            return;
+          }
+          reset = direct && tunnel !== undefined && route[0] === identity;
+          if (reset) { continue; }
+        }
+        await new Promise<void>((resolve) => { setTimeout(resolve, ready ? 300 : 80); });
+      }
+    } catch (error) {
+      if (!this.exiting && epoch === this.streamEpoch) { this.returnToDevices(); }
     }
   }
 
   requestStop(): void {
+    this.streamEpoch++;
     if (!this.stopRequested) {
       this.stopRequested = true;
-      this.bridge.stopConnection();
+      this.stopTask = this.bridge.stopConnection().catch(() => {});
       this.bridge.clearEventCallback();
     }
   }
 
   onBackPress(): boolean {
+    if (this.resumeTimer >= 0) {
+      this.returnToDevices();
+      return true;
+    }
     if (this.exiting) {
       return false;
     }
@@ -285,8 +496,10 @@ struct StreamPage {
   }
 
   aboutToDisappear(): void {
+    this.endResume();
     this.cancelScreenTouches();
-    this.releaseWheel();
+    this.closeWheel();
+    this.stopSmallWindow();
     this.heldKeys.forEach((key: number) => this.bridge.sendKeyboard(0x8000 | key, 0x04, 0, 0));
     this.heldKeys.clear();
     this.exiting = true;
@@ -310,6 +523,7 @@ struct StreamPage {
     window.getLastWindow(getContext(this)).then((win: window.Window) => {
       win.setWindowSystemBarEnable(['status', 'navigation']);
       win.setWindowKeepScreenOn(false);
+      win.setPreferredOrientation(window.Orientation.AUTO_ROTATION);
     }).catch(() => {
     });
   }
@@ -318,13 +532,33 @@ struct StreamPage {
     if (this.statsTimer >= 0) {
       return;
     }
+    if (this.sessionFps > 60) {
+      try {
+        this.frameSync = displaySync.create();
+        this.syncTicks = 0;
+        this.frameSync.setExpectedFrameRateRange({ min: this.sessionFps, expected: this.sessionFps, max: this.sessionFps });
+        this.frameSync.on('frame', (tick: displaySync.IntervalInfo) => {
+          this.syncTicks++;
+          this.bridge.setDisplayTiming(tick.timestamp, tick.targetTimestamp);
+        });
+        this.frameSync.start();
+      } catch {
+        this.frameSync = undefined;
+      }
+    }
+    this.lastStatsMs = 0;
+    this.lastSysMs = 0;
     this.statsTimer = setInterval(() => {
       const raw: string = this.bridge.getStats();
       try {
         const stats = JSON.parse(raw) as StreamStats;
         const nowMs: number = Date.now();
+        const syncFps = this.lastStatsMs > 0 && nowMs > this.lastStatsMs ?
+          this.syncTicks * 1000 / (nowMs - this.lastStatsMs) : 0;
+        this.syncTicks = 0;
         let netMBs: number = 0;
         let renderedFps: number = 0;
+        let receivedFps: number = 0;
         if (this.lastStatsMs > 0 && nowMs > this.lastStatsMs &&
             stats.bytesSubmitted >= this.lastStatsBytes) {
           netMBs = (stats.bytesSubmitted - this.lastStatsBytes) / 1048576.0 /
@@ -333,15 +567,24 @@ struct StreamPage {
         if (this.lastStatsMs > 0 && nowMs > this.lastStatsMs && stats.framesRendered >= this.lastRenderedFrames) {
           renderedFps = (stats.framesRendered - this.lastRenderedFrames) * 1000 / (nowMs - this.lastStatsMs);
         }
+        if (this.lastStatsMs > 0 && nowMs > this.lastStatsMs && stats.framesSubmitted >= this.lastSubmittedFrames) {
+          receivedFps = (stats.framesSubmitted - this.lastSubmittedFrames) * 1000 / (nowMs - this.lastStatsMs);
+        }
+        this.lastSubmittedFrames = stats.framesSubmitted;
         this.lastRenderedFrames = stats.framesRendered;
         this.lastStatsBytes = stats.bytesSubmitted;
         this.lastStatsMs = nowMs;
-        this.netText = 'VIDEO ' + netMBs.toFixed(1) + ' MB/s (成帧)';
+        this.netText = this.streamWidth + '×' + this.streamHeight + ' @ ' + this.sessionFps +
+          '  目标 ' + (this.sessionBitrate / 1000).toFixed(1) + ' Mbps' +
+          '  成帧 ' + receivedFps.toFixed(1) + ' FPS / ' + (netMBs * 8.388608).toFixed(1) + ' Mbps  ' + stats.videoFormat;
         const totalRx: number = this.bridge.getStreamRxBytes();
         if (this.lastSysMs > 0 && nowMs > this.lastSysMs && totalRx >= this.lastSysBytes) {
           const mbps: number = (totalRx - this.lastSysBytes) / 1048576.0 /
             ((nowMs - this.lastSysMs) / 1000.0);
-          this.sysNetText = 'NET ' + mbps.toFixed(1) + ' MB/s (网络)';
+          this.sysNetText = 'NET ' + mbps.toFixed(1) + ' MB/s (网络)' +
+            (this.frameSync ? '  显示同步 ' + syncFps.toFixed(0) + ' Hz' : '') +
+            (receivedFps > 0 ? '  收齐帧 ' + stats.assemblyMs.toFixed(1) + 'ms' : '') +
+            (renderedFps > 0 && stats.localDecodeUs >= 0 ? '  本地出帧 ' + (stats.localDecodeUs / 1000).toFixed(1) + 'ms' : '');
           this.lastSysMBs = mbps;
         }
         this.lastSysBytes = totalRx;
@@ -349,11 +592,13 @@ struct StreamPage {
         const direct = this.address === MoonBridgeService.DIRECT_HOST;
         const rttMs = direct ? this.bridge.directRttMs() : stats.rttUs / 1000;
         const latency = rttMs >= 0 ? rttMs.toFixed(1) + 'ms' : '—';
-        this.statsText = 'FPS ' + renderedFps.toFixed(1) +
+        const longestGap = Math.max(stats.peakRenderGapMs, stats.lastRenderAgeMs);
+        this.statsText = 'FPS ' + renderedFps.toFixed(1) + ' (解码输出)' +
           (direct ? '  P2P RTT ' : '  RTT ') + latency +
           '  HOST ' + stats.hostLatencyMs.toFixed(1) + 'ms' +
           '  queue ' + stats.pendingVideoFrames.toString() +
-          '  末帧 ' + (stats.framesRendered > 0 ? stats.lastRenderAgeMs.toString() + 'ms' : '—');
+          '  末帧 ' + (stats.framesRendered > 0 ? stats.lastRenderAgeMs.toString() + 'ms' : '—') +
+          '  最长帧间隔 ' + (stats.framesRendered > 0 ? longestGap.toString() + 'ms' : '—');
         if (renderedFps < 10 && netMBs > 2.0) {
           this.warningText = '检测到严重丢包：带宽不足，请降低码率/分辨率';
         } else if (renderedFps > 30) {
@@ -367,6 +612,11 @@ struct StreamPage {
   }
 
   stopStatsPolling(): void {
+    if (this.frameSync) {
+      this.frameSync.stop();
+      this.frameSync.off('frame');
+      this.frameSync = undefined;
+    }
     if (this.statsTimer >= 0) {
       clearInterval(this.statsTimer);
       this.statsTimer = -1;
@@ -389,18 +639,31 @@ struct StreamPage {
     }
   }
 
-  async startStream(): Promise<void> {
+  async startStream(verified?: MoonHostInfo): Promise<void> {
     if (this.connected || this.exiting || this.starting) {
       return;
     }
     this.starting = true;
+    const epoch = this.streamEpoch;
     try {
-      const infoText: string = await this.bridge.getHostInfo(this.address);
-      const info = JSON.parse(infoText) as MoonHostInfo;
-      const direct = this.address === MoonBridgeService.DIRECT_HOST;
-      if (this.sessionBitrate === 0) {
-        this.sessionBitrate = direct ? Math.min(this.streamBitrate, 6500) : this.streamBitrate;
+      const info = verified ?? JSON.parse(await this.bridge.getHostInfo(this.address, true)) as MoonHostInfo;
+      if (epoch !== this.streamEpoch || this.exiting) { return; }
+      if (!info.online || info.pairStatus !== 1 || !info.pairedIdentity ||
+        (this.activeIdentity && info.pairedIdentity !== this.activeIdentity)) {
+        this.returnToDevices();
+        return;
       }
+      this.activeIdentity = info.pairedIdentity;
+      const direct = this.address === MoonBridgeService.DIRECT_HOST;
+      this.sessionFps = this.streamFps;
+      try {
+        const modes: number[] = display.getDefaultDisplaySync().supportedRefreshRates ?? [];
+        const maximum: number = modes.reduce((a: number, b: number): number => Math.max(a, b), 0);
+        if (maximum > 0) this.sessionFps = Math.min(this.streamFps, maximum);
+      } catch {
+        // Older display services may not report their supported modes.
+      }
+      this.sessionBitrate = this.streamBitrate;
       const effectiveBitrate: number = this.sessionBitrate;
       this.windowSamples = 0;
       this.windowLatencyHigh = 0;
@@ -413,9 +676,10 @@ struct StreamPage {
       const wantVirtualDisplay: boolean = this.useVirtualDisplay ||
         titleLower.indexOf('virtual display') >= 0 || this.appTitle.indexOf('虚拟') >= 0;
       const launchText: string = await this.bridge.launchApp(this.address, this.appId,
-        this.streamWidth, this.streamHeight, this.streamFps, effectiveBitrate, riKeyHex, riKeyId,
+        this.streamWidth, this.streamHeight, this.sessionFps, effectiveBitrate, riKeyHex, riKeyId,
         wantVirtualDisplay, this.audioConfig, this.enableSops, this.hostAudio,
         this.appId > 0 && info.runningGameId === this.appId);
+      if (epoch !== this.streamEpoch || this.exiting) { return; }
       const launch = JSON.parse(launchText) as MoonLaunchResult;
       if (!launch.ok) {
         const message: string = launch.error === 'gamesession0'
@@ -423,9 +687,7 @@ struct StreamPage {
         promptAction.showToast({ message: message });
         this.statusText = message;
         setTimeout(() => {
-          this.exiting = true;
-          this.exitFullscreen();
-          router.back();
+          if (epoch === this.streamEpoch && !this.exiting) { this.returnToDevices(); }
         }, 1200);
         return;
       }
@@ -444,34 +706,35 @@ struct StreamPage {
       } else if (this.videoCodec === 2) {
         supportedFormats = 0x0100;
       }
+      if (this.resumeTimer >= 0) { hilog.info(0x0000, 'LinkDeskResume', 'launch confirmed'); }
       const ret: number = await this.bridge.startConnection(this.address, info.appVersion, '',
         launch.sessionUrl, info.serverCodecModeSupport, this.streamWidth, this.streamHeight,
-        this.streamFps, effectiveBitrate, direct ? 944 : 1024, 0, this.audioConfig, supportedFormats, 0, riKeyHex,
+        this.sessionFps, effectiveBitrate, direct ? 944 : 1024, 0, this.audioConfig, supportedFormats, 0, riKeyHex,
         ivHex, 0, 1,
         this.fullRange ? 1 : 0);
+      if (epoch !== this.streamEpoch || this.exiting) { return; }
       if (ret !== 0 && !this.connected) {
         const message: string = '连接失败: ' + ret.toString();
         this.statusText = message;
         promptAction.showToast({ message: message });
         setTimeout(() => {
-          this.exiting = true;
-          this.exitFullscreen();
-          router.back();
+          if (epoch === this.streamEpoch && !this.exiting) { this.returnToDevices(); }
         }, 1500);
       } else if (ret === 0) {
         this.statusText = '';
       }
     } catch (error) {
-      this.statusText = '串流异常: ' + JSON.stringify(error);
+      if (epoch === this.streamEpoch && !this.exiting) { this.statusText = '串流异常: ' + JSON.stringify(error); }
     } finally {
       this.starting = false;
     }
   }
 
   private cancelScreenTouches(): void {
-    if (this.screenTouches.size > 0) {
+    if (this.screenTouches.size > 0 || this.mappedDown.size > 0) {
       this.bridge.sendScreenTouch(7, 0, 0, 0);
       this.screenTouches.clear();
+      this.mappedDown.clear();
     }
   }
 
@@ -501,6 +764,16 @@ struct StreamPage {
   }
 
   handleTouch(event: TouchEvent): void {
+    if (this.viewOnly) { return; }
+    if (this.mappingStep !== 0) {
+      if (this.mappingStep === 1 && event.type === TouchType.Up && event.changedTouches.length === 1) {
+        const touch = event.changedTouches[0];
+        this.mappingTarget = new TouchBinding(touch.x / this.videoWidthVp, touch.y / this.videoHeightVp);
+        this.mappingStep = 2;
+      }
+      return;
+    }
+    if (this.mouseExpanded) { return; }
     if (this.connected && this.nativeTouchMode && this.forwardScreenTouch(event)) {
       return;
     }
@@ -725,7 +998,7 @@ struct StreamPage {
   }
 
   handleGamepadKey(code: number, down: boolean): boolean {
-    if (!this.connected || !this.gamepadEnabled) {
+    if (!this.connected || !this.gamepadEnabled || this.viewOnly) {
       return false;
     }
     const flip: boolean = this.gamepadFlipFace;
@@ -802,10 +1075,34 @@ struct StreamPage {
 
   private handleDesktopKey(event: KeyEvent): boolean {
     const key = desktopKey(event.keyCode);
-    if (!this.connected || key === 0) {
+    if (!this.connected || this.viewOnly || key === 0) {
       return false;
     }
     const down = event.type === KeyType.Down;
+    if (this.mappingStep === 2 && this.mappingTarget !== undefined) {
+      if (down) {
+        this.touchBindings.set(key, this.mappingTarget);
+        this.mappedCount = this.touchBindings.size;
+        this.mappingStep = 3;
+      }
+      return true;
+    }
+    if (this.mappingStep === 3) {
+      if (!down) { this.mappingStep = 0; }
+      return true;
+    }
+    const mapping = this.keyMappingEnabled ? this.touchBindings.get(key) : undefined;
+    if (mapping !== undefined) {
+      if (down === this.mappedDown.has(key)) { return true; }
+      if (this.bridge.sendScreenTouch(down ? 1 : 2, 256 + key, mapping.x, mapping.y) === 0) {
+        if (down) { this.mappedDown.add(key); }
+        else { this.mappedDown.delete(key); }
+      } else if (down) {
+        this.keyMappingEnabled = false;
+        promptAction.showToast({ message: '被控电脑不支持触控映射' });
+      }
+      return true;
+    }
     if (down) {
       this.heldKeys.add(key);
     } else {
@@ -821,7 +1118,7 @@ struct StreamPage {
   }
 
   private handleDesktopMouse(event: MouseEvent): void {
-    if (!this.connected || this.videoWidthVp < 1 || this.videoHeightVp < 1) {
+    if (!this.connected || this.viewOnly || this.videoWidthVp < 1 || this.videoHeightVp < 1) {
       return;
     }
     const x = Math.min(this.videoWidthVp - 1, Math.max(0, event.x));
@@ -837,9 +1134,29 @@ struct StreamPage {
 
   private handleDesktopScroll(event: AxisEvent): void {
     const scroll = Math.round(event.getVerticalAxisValue());
-    if (this.connected && scroll !== 0) {
+    if (this.connected && !this.viewOnly && scroll !== 0) {
       this.bridge.sendMouseScroll(-scroll);
     }
+  }
+
+  private toggleViewOnly(): void {
+    const enabled = !this.viewOnly;
+    this.bridge.setViewOnly(enabled);
+    this.viewOnly = enabled;
+    if (!enabled) { return; }
+    this.keyboardOpen = false;
+    this.keyboardText = '';
+    this.mouseExpanded = false;
+    this.heldKeys.clear();
+    this.screenTouches.clear();
+    this.mappedDown.clear();
+    this.mappingStep = 0;
+    this.closeWheel();
+    this.singleFingerDown = false;
+    this.absDragging = false;
+    this.absLastTapMs = 0;
+    this.tpLastTapMs = 0;
+    this.resetPadState();
   }
 
   private surfaceWidth(): Length {
@@ -877,15 +1194,23 @@ struct StreamPage {
     return this.overlayPosition(this.mouseTop(), this.viewportHeight, 126);
   }
 
+  private wheelPadLeft(): number {
+    return this.overlayPosition(this.largeMouseLeft() + 53.5 - 60, this.viewportWidth, 138);
+  }
+
+  private wheelPadTop(): number {
+    return this.overlayPosition(this.largeMouseTop() + 28.5 - 60, this.viewportHeight, 120);
+  }
+
   private targetX(): number {
     const left = (this.viewportWidth - this.videoWidthVp) / 2;
-    const x = this.pointerX < 0 ? this.largeMouseLeft() - 18 : this.pointerX;
+    const x = this.largeMouseLeft() - 18;
     return Math.max(left, Math.min(x, left + this.videoWidthVp - 1));
   }
 
   private targetY(): number {
     const top = (this.viewportHeight - this.videoHeightVp) / 2;
-    const y = this.pointerY < 0 ? this.largeMouseTop() + 7 : this.pointerY;
+    const y = this.largeMouseTop() + 7;
     return Math.max(top, Math.min(y, top + this.videoHeightVp - 1));
   }
 
@@ -895,23 +1220,15 @@ struct StreamPage {
     this.bridge.sendMousePosition(this.targetX() - left, this.targetY() - top, this.videoWidthVp, this.videoHeightVp);
   }
 
-  private beginPointerDrag(): void {
-    this.padX = this.targetX();
-    this.padY = this.targetY();
-  }
-
-  private movePointer(event: GestureEvent, scale: number): void {
-    this.pointerX = Math.max(0, this.padX + event.offsetX * scale);
-    this.pointerY = Math.max(0, this.padY + event.offsetY * scale);
-    this.sendPointerPosition();
+  private beginMouseDrag(): void {
+    this.dragX = this.largeMouseLeft();
+    this.dragY = this.largeMouseTop();
   }
 
   private moveMousePanel(event: GestureEvent): void {
     const rail = this.showControls ? 93 : 0;
     this.mouseX = this.overlayPosition(this.dragX + event.offsetX, this.viewportWidth - rail, 138);
     this.mouseY = this.overlayPosition(this.dragY + event.offsetY, this.viewportHeight, 126);
-    this.pointerX = -1;
-    this.pointerY = -1;
     this.sendPointerPosition();
   }
 
@@ -921,11 +1238,127 @@ struct StreamPage {
     this.bridge.sendMouseButton(0x08, button);
   }
 
-  private releaseWheel(): void {
-    if (this.wheelHeld) {
-      this.bridge.sendMouseButton(0x08, 2);
-      this.wheelHeld = false;
+  private endWheelTouch(): void {
+    if (this.wheelDelay >= 0) {
+      clearTimeout(this.wheelDelay);
+      this.wheelDelay = -1;
     }
+    if (this.wheelRepeat >= 0) {
+      clearInterval(this.wheelRepeat);
+      this.wheelRepeat = -1;
+    }
+    this.wheelTouchId = -1;
+    this.wheelDotX = 0;
+    this.wheelDotY = 0;
+    if (this.wheelOpen) { this.drawWheelPad(); }
+  }
+
+  private closeWheel(): void {
+    this.endWheelTouch();
+    this.wheelOpen = false;
+  }
+
+  private dragWheel(x: number, y: number): void {
+    const dx = x - this.wheelOriginX;
+    const dy = y - this.wheelOriginY;
+    const vertical = Math.abs(dy) >= Math.abs(dx);
+    const displacement = vertical ? dy : dx;
+    const distance = Math.max(-38, Math.min(38, displacement));
+    this.wheelDotX = vertical ? 0 : distance;
+    this.wheelDotY = vertical ? distance : 0;
+    this.drawWheelPad();
+    if (this.wheelRepeat < 0 && Math.abs(distance) >= 6) {
+      this.sendPointerPosition();
+      this.scrollDirection();
+      this.wheelRepeat = setInterval(() => { this.scrollDirection(); }, 48);
+    }
+  }
+
+  private scrollDirection(): void {
+    if (!this.connected || this.viewOnly) { this.closeWheel(); return; }
+    const distance = this.wheelDotX || this.wheelDotY;
+    if (Math.abs(distance) < 6) { return; }
+    const amount = Math.round(distance * 3);
+    const vertical = this.wheelDotY !== 0;
+    this.bridge.sendMouseScroll(vertical ? (this.scrollInvert ? amount : -amount) : amount, !vertical);
+  }
+
+  private handleWheelTouch(event: TouchEvent, onPad: boolean): void {
+    if (event.type === TouchType.Cancel) { this.endWheelTouch(); return; }
+    if (event.type === TouchType.Down && this.wheelTouchId < 0) {
+      const touch = event.changedTouches[0];
+      if (touch === undefined) { return; }
+      this.wheelTouchId = touch.id;
+      this.wheelOriginX = touch.windowX;
+      this.wheelOriginY = touch.windowY;
+      if (!onPad) {
+        this.wheelDelay = setTimeout(() => { this.wheelDelay = -1; this.wheelOpen = true; }, 380);
+      }
+      return;
+    }
+    if (event.type === TouchType.Up && event.changedTouches.some((touch: TouchObject) => touch.id === this.wheelTouchId)) {
+      this.endWheelTouch();
+      return;
+    }
+    if (event.type !== TouchType.Move) { return; }
+    const touch = event.touches.find((item: TouchObject) => item.id === this.wheelTouchId);
+    if (touch === undefined) { return; }
+    if (this.wheelOpen) {
+      this.dragWheel(touch.windowX, touch.windowY);
+    } else if (Math.hypot(touch.windowX - this.wheelOriginX, touch.windowY - this.wheelOriginY) > 9) {
+      this.endWheelTouch();
+    }
+  }
+
+  private drawWheelPad(): void {
+    const canvas = this.wheelCanvas;
+    canvas.clearRect(0, 0, 120, 120);
+    canvas.beginPath();
+    canvas.moveTo(50, 2);
+    canvas.lineTo(70, 2);
+    canvas.quadraticCurveTo(79, 2, 79, 11);
+    canvas.lineTo(79, 32);
+    canvas.quadraticCurveTo(79, 41, 88, 41);
+    canvas.lineTo(109, 41);
+    canvas.quadraticCurveTo(118, 41, 118, 50);
+    canvas.lineTo(118, 70);
+    canvas.quadraticCurveTo(118, 79, 109, 79);
+    canvas.lineTo(88, 79);
+    canvas.quadraticCurveTo(79, 79, 79, 88);
+    canvas.lineTo(79, 109);
+    canvas.quadraticCurveTo(79, 118, 70, 118);
+    canvas.lineTo(50, 118);
+    canvas.quadraticCurveTo(41, 118, 41, 109);
+    canvas.lineTo(41, 88);
+    canvas.quadraticCurveTo(41, 79, 32, 79);
+    canvas.lineTo(11, 79);
+    canvas.quadraticCurveTo(2, 79, 2, 70);
+    canvas.lineTo(2, 50);
+    canvas.quadraticCurveTo(2, 41, 11, 41);
+    canvas.lineTo(32, 41);
+    canvas.quadraticCurveTo(41, 41, 41, 32);
+    canvas.lineTo(41, 11);
+    canvas.quadraticCurveTo(41, 2, 50, 2);
+    canvas.closePath();
+    canvas.fillStyle = '#EB181A1E';
+    canvas.fill();
+    canvas.strokeStyle = '#E4E5E6';
+    canvas.lineWidth = 2;
+    canvas.stroke();
+    canvas.fillStyle = '#D0D1D4';
+    canvas.textAlign = 'center';
+    canvas.textBaseline = 'middle';
+    canvas.font = '17px sans-serif';
+    canvas.fillText('▴', 60, 13);
+    canvas.fillText('▾', 60, 107);
+    canvas.fillText('◂', 13, 60);
+    canvas.fillText('▸', 107, 60);
+    canvas.beginPath();
+    canvas.arc(60 + this.wheelDotX, 60 + this.wheelDotY, 15, 0, 2 * Math.PI);
+    canvas.fillStyle = '#FF984D';
+    canvas.fill();
+    canvas.strokeStyle = '#FFFFFF';
+    canvas.stroke();
   }
 
   private scrollWheel(amount: number): void {
@@ -947,10 +1380,289 @@ struct StreamPage {
     setTimeout(() => { router.back(); }, 180);
   }
 
+  private async startSmallWindow(): Promise<void> {
+    if (this.pipStarting || this.pip !== undefined) { return; }
+    this.pipStarting = true;
+    try {
+      if (!PiPWindow.isPiPEnabled()) { throw new Error('PiP unavailable'); }
+      const controller = await PiPWindow.create({
+        context: getContext(this),
+        componentController: this.xController,
+        templateType: PiPWindow.PiPTemplateType.VIDEO_PLAY,
+        contentWidth: Math.max(1, Math.round(this.videoWidthVp)),
+        contentHeight: Math.max(1, Math.round(this.videoHeightVp))
+      });
+      controller.on('stateChange', (state: PiPWindow.PiPState) => {
+        if (state === PiPWindow.PiPState.STOPPED && this.pip === controller) { this.pip = undefined; }
+      });
+      this.pip = controller;
+      await controller.startPiP();
+      this.openOperation = false;
+      this.showControls = false;
+    } catch (_) {
+      this.pip = undefined;
+      promptAction.showToast({ message: '当前无法打开系统小窗' });
+    } finally {
+      this.pipStarting = false;
+    }
+  }
+
+  private stopSmallWindow(): void {
+    const controller = this.pip;
+    this.pip = undefined;
+    if (controller !== undefined) { controller.stopPiP().catch(() => {}); }
+  }
+
+  private rotateRemote(): void {
+    const portrait = !this.rotatePortrait;
+    window.getLastWindow(getContext(this)).then((win: window.Window) =>
+      win.setPreferredOrientation(portrait ? window.Orientation.PORTRAIT : window.Orientation.LANDSCAPE))
+      .then(() => { this.rotatePortrait = portrait; })
+      .catch(() => { promptAction.showToast({ message: '当前窗口无法旋转' }); });
+  }
+
+  private tapKeyboard(key: number, mods: number = this.keyboardMods): void {
+    if (!this.connected || this.viewOnly) { return; }
+    const temporary: StreamKey[] = [];
+    for (const modifier of keyboardModifiers) {
+      if ((mods & modifier.modifier) && !this.heldKeys.has(modifier.code) && !this.heldKeys.has(modifier.code + 1)) {
+        this.bridge.sendKeyboard(0x8000 | modifier.code, 0x03, mods, 0);
+        temporary.push(modifier);
+      }
+    }
+    this.bridge.sendKeyboard(0x8000 | key, 0x03, mods, 0);
+    this.bridge.sendKeyboard(0x8000 | key, 0x04, mods, 0);
+    for (let i = temporary.length - 1; i >= 0; i--) {
+      this.bridge.sendKeyboard(0x8000 | temporary[i].code, 0x04, 0, 0);
+    }
+    if (!this.keyboardChord) { this.keyboardMods = 0; }
+  }
+
+  private panelWidth(): number {
+    return Math.min(405, Math.max(250, this.viewportWidth * 0.32));
+  }
+
+  private closeControls(): void {
+    this.openOperation = false;
+    this.operationSection = '';
+    this.showControls = false;
+  }
+
   @Builder
-  streamTool(label: string, action: () => void) {
-    Button(label).height(40).fontSize(13).fontColor('#FFF5EC')
-      .backgroundColor('#80572F1D').borderRadius(10).onClick(action)
+  operationMark() {
+    Column({ space: 3 }) {
+      Row() {
+        Circle({ width: 4, height: 4 }).fill('#DEDCE0').margin({ left: 2 })
+      }.width(20).height(8).justifyContent(FlexAlign.Start).borderRadius(4).border({ width: 1.5, color: '#DEDCE0' })
+      Row() {
+        Circle({ width: 4, height: 4 }).fill('#DEDCE0').margin({ right: 2 })
+      }.width(20).height(8).justifyContent(FlexAlign.End).borderRadius(4).border({ width: 1.5, color: '#DEDCE0' })
+    }.width(23).height(21).justifyContent(FlexAlign.Center).hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  railAction(icon: string, label: string, enabled: boolean, run: () => void) {
+    Column({ space: 4 }) {
+      if (label === '操作') { this.operationMark() }
+      else { Text(icon).fontSize(23).fontColor('#F6F2ED') }
+      Text(label).fontSize(11).fontColor('#F6F2ED').textAlign(TextAlign.Center)
+    }
+    .width('100%').layoutWeight(1).justifyContent(FlexAlign.Center)
+    .id('stream-rail-' + label).accessibilityText(label).enabled(enabled).opacity(enabled ? 1 : 0.42).onClick(run)
+  }
+
+  @Builder
+  operationTile(icon: string, label: string, active: boolean, run: () => void) {
+    Column({ space: 4 }) {
+      Text(icon).fontSize(23).fontColor(Color.White)
+      Text(label).fontSize(11).fontColor(Color.White).textAlign(TextAlign.Center)
+    }
+    .width(68).height(68).justifyContent(FlexAlign.Center)
+    .backgroundColor(active ? '#B94812' : '#525055').borderRadius(12)
+    .accessibilityText(label).onClick(run)
+  }
+
+  @Builder
+  operationSwitch(label: string, checked: boolean, change: (enabled: boolean) => void) {
+    Row() {
+      Text(label).fontSize(15).fontColor(Color.White).layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: checked }).selectedColor('#D96325')
+        .accessibilityText(label).onChange(change)
+    }
+    .width('100%').padding({ top: 10, bottom: 10, left: 12, right: 12 })
+  }
+
+  @Builder
+  operationLink(label: string, action: () => void) {
+    Row() {
+      Text(label).fontSize(15).fontColor(Color.White).layoutWeight(1)
+      Text('›').fontSize(20).fontColor('#F8C5A7')
+    }.width('100%').padding(12).onClick(action)
+  }
+
+  @Builder
+  operationPanel() {
+    Scroll() {
+      Column({ space: 12 }) {
+        Text(this.viewOnly ? '◈  仅观看' : '◈  远程控制').fontColor('#FFA66E').fontSize(13)
+        Scroll() {
+          Row({ space: 7 }) {
+            this.operationTile('⇥', '退出远控', false, () => this.exitRemote())
+            this.operationTile('⟳', '旋转屏幕', false, () => this.rotateRemote())
+            this.operationTile(this.muted ? '♩' : '♫', '声音', !this.muted, () => {
+              this.muted = !this.muted;
+              this.bridge.setAudioMuted(this.muted);
+            })
+            this.operationTile('◉', '仅观看', this.viewOnly, () => this.toggleViewOnly())
+            this.operationTile('▣', '小窗模式', this.pip !== undefined, () => { this.startSmallWindow(); })
+            this.operationTile('⛶', '全屏窗口', false, () => {
+              this.stopSmallWindow();
+              this.enterFullscreen();
+              this.closeControls();
+            })
+          }
+        }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+        if (this.operationSection.length === 0) {
+          Column({ space: 5 }) {
+            this.operationSwitch('启用按键映射', this.keyMappingEnabled, (value: boolean) => {
+              this.cancelScreenTouches();
+              this.keyMappingEnabled = value;
+            })
+            if (this.keyMappingEnabled) {
+              this.operationLink('添加按键映射（' + this.mappedCount + '）', () => {
+                this.mappingStep = 1;
+                this.closeControls();
+              })
+              if (this.mappedCount > 0) {
+                this.operationLink('清除按键映射', () => {
+                  this.cancelScreenTouches(); this.touchBindings.clear(); this.mappedCount = 0;
+                })
+              }
+            }
+          }.width('100%').backgroundColor('#4E4C51').borderRadius(12)
+          Column() {
+            Row({ space: 4 }) {
+              Button('屏幕触控').layoutWeight(1).height(39).fontSize(13)
+                .backgroundColor(this.touchpadMode ? '#343237' : '#B94812').onClick(() => { this.touchpadMode = false; })
+              Button('鼠标指针').layoutWeight(1).height(39).fontSize(13)
+                .backgroundColor(this.touchpadMode ? '#B94812' : '#343237').onClick(() => {
+                  this.cancelScreenTouches();
+                  this.nativeTouchMode = false;
+                  this.touchpadMode = true;
+                })
+            }.width('100%').padding(5)
+            if (!this.touchpadMode) {
+              this.operationSwitch('平板触控模式', this.nativeTouchMode, (value: boolean) => {
+                this.cancelScreenTouches();
+                this.nativeTouchMode = value;
+              })
+            }
+            this.operationSwitch('虚拟鼠标', this.virtualMouseEnabled, (value: boolean) => {
+              this.closeWheel();
+              this.mouseExpanded = false;
+              this.virtualMouseEnabled = value;
+            })
+          }.width('100%').backgroundColor('#4E4C51').borderRadius(12)
+          Column() {
+            ForEach(['显示', '安全', '外设', '更多', '系统快捷操作'], (item: string) => {
+              this.operationLink(item, () => { this.operationSection = item; })
+            })
+          }.width('100%').backgroundColor('#4E4C51').borderRadius(12)
+        } else {
+          Column() {
+            this.operationLink('‹  ' + this.operationSection, () => { this.operationSection = ''; })
+            if (this.operationSection === '显示') {
+              this.operationSwitch('铺满画面', this.stretchVideo, (value: boolean) => { this.stretchVideo = value; })
+              this.operationSwitch('串流信息', this.showPerf, (value: boolean) => { this.showPerf = value; })
+            } else if (this.operationSection === '安全') {
+              this.operationSwitch('仅观看', this.viewOnly, (value: boolean) => {
+                if (value !== this.viewOnly) { this.toggleViewOnly(); }
+              })
+            } else if (this.operationSection === '外设') {
+              this.operationSwitch('虚拟手柄', this.gamepadEnabled, (value: boolean) => {
+                if (!value) { this.resetPadState(); }
+                this.gamepadEnabled = value;
+              })
+              this.operationSwitch('反向滚动', this.scrollInvert, (value: boolean) => {
+                this.scrollInvert = value; this.tpScrollInvert = value;
+              })
+            } else if (this.operationSection === '更多') {
+              this.operationSwitch('网络质量提醒', this.adaptiveBitrate, (value: boolean) => { this.adaptiveBitrate = value; })
+              this.operationSwitch('串流信息', this.showPerf, (value: boolean) => { this.showPerf = value; })
+            } else if (!this.viewOnly) {
+              this.operationLink('显示桌面', () => this.windowsShortcut(0x44))
+              this.operationLink('显示所有窗口', () => this.windowsShortcut(0x09))
+              this.operationLink('锁定电脑', () => this.windowsShortcut(0x4C))
+            }
+          }.width('100%').backgroundColor('#4E4C51').borderRadius(12)
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start).padding(14)
+    }
+    .width(this.panelWidth()).height(this.viewportHeight)
+    .position({ x: Math.max(0, this.viewportWidth - 60 - this.panelWidth()), y: 0 }).backgroundColor('#F02B292F')
+  }
+
+  @Builder
+  keyboardButton(item: StreamKey) {
+    Button(item.label).layoutWeight(1).height(32).padding(0).fontSize(13).fontColor(Color.White)
+      .borderRadius(5).backgroundColor(item.modifier > 0 && (this.keyboardMods & item.modifier) ? '#B94812' : '#333134')
+      .onClick(() => {
+        if (item.modifier > 0) { this.keyboardMods ^= item.modifier; }
+        else { this.tapKeyboard(item.code); }
+      })
+  }
+
+  @Builder
+  streamKeyboard() {
+    Column({ space: 5 }) {
+      Row({ space: 6 }) {
+        ForEach(['输入法', '快捷键', '电脑键盘'], (tab: string, index: number) => {
+          Button(tab).layoutWeight(1).height(37).fontSize(14)
+            .backgroundColor('#302F34').fontColor(this.keyboardTab === index ? '#FF9E61' : '#E3DFDB')
+            .onClick(() => { this.keyboardTab = index; this.keyboardMods = 0; })
+        })
+        Button('×').width(34).height(34).padding(0).backgroundColor('#535059')
+          .id('stream-keyboard-close').accessibilityText('关闭键盘')
+          .onClick(() => { this.keyboardOpen = false; this.keyboardMods = 0; })
+      }.width('100%')
+      if (this.keyboardTab === 0) {
+        Row({ space: 6 }) {
+          TextInput({ text: this.keyboardText, placeholder: '输入并发送到电脑' })
+            .layoutWeight(1).maxLength(1024).onChange((value: string) => { this.keyboardText = value; })
+            .onKeyEvent((event: KeyEvent) => { event.stopPropagation(); })
+          Button('发送').onClick(() => {
+            if (this.keyboardText.length > 0) {
+              this.bridge.sendUtf8Text(this.keyboardText);
+              this.keyboardText = '';
+            }
+          })
+        }.padding(10)
+      } else if (this.keyboardTab === 1) {
+        Row({ space: 5 }) {
+          Button('复制').onClick(() => this.tapKeyboard(0x43, 2))
+          Button('粘贴').onClick(() => this.tapKeyboard(0x56, 2))
+          Button('全选').onClick(() => this.tapKeyboard(0x41, 2))
+          Button('撤销').onClick(() => this.tapKeyboard(0x5A, 2))
+          Button('切换窗口').onClick(() => this.tapKeyboard(0x09, 4))
+        }.padding(8)
+      } else {
+        Row({ space: 5 }) {
+          Button('组合键模式').height(32).fontSize(12)
+            .backgroundColor(this.keyboardChord ? '#B94812' : '#333134')
+            .onClick(() => { this.keyboardChord = !this.keyboardChord; this.keyboardMods = 0; })
+          ForEach(keyboardModifiers, (item: StreamKey) => { this.keyboardButton(item) })
+        }.width('100%')
+        ForEach(this.keyboardPage === 0 ? desktopKeyRows : extraKeyRows, (row: StreamKey[]) => {
+          Row({ space: 5 }) {
+            ForEach(row, (item: StreamKey) => { this.keyboardButton(item) }, (item: StreamKey) => item.label)
+          }.width('100%')
+        })
+        Button(this.keyboardPage === 0 ? '功能键 ›' : '‹ 字母键').fontSize(10).height(23)
+          .backgroundColor('#343237').onClick(() => { this.keyboardPage = 1 - this.keyboardPage; })
+      }
+    }
+    .width('100%').height(this.keyboardTab === 2 ? 272 : 112).padding(6).backgroundColor('#FA222126')
+    .position({ x: 0, y: Math.max(0, this.viewportHeight - (this.keyboardTab === 2 ? 272 : 112)) })
   }
 
   @Builder
@@ -960,6 +1672,7 @@ struct StreamPage {
       Column().width(2).height(5).borderRadius(1).backgroundColor('#171717').margin({ top: 14 })
     }
       .width(46).height(46).backgroundColor('#DC101010').borderRadius(23)
+      .id('stream-mouse-collapsed')
       .accessibilityText('展开虚拟鼠标，可拖动')
       .position({ x: this.mouseLeft(), y: this.mouseTop() })
       .gesture(GestureGroup(GestureMode.Exclusive,
@@ -970,8 +1683,7 @@ struct StreamPage {
             this.mouseY = this.overlayPosition(this.dragY + event.offsetY, this.viewportHeight, 46);
           }),
         TapGesture().onAction(() => {
-          this.pointerX = -1;
-          this.pointerY = -1;
+          this.cancelScreenTouches();
           this.mouseExpanded = true;
           this.sendPointerPosition();
         })
@@ -985,14 +1697,11 @@ struct StreamPage {
         .fill('#FFFFFF').stroke('#35383D').strokeWidth(1.35)
         .hitTestBehavior(HitTestMode.None).position({ x: 12, y: 8 })
     }
-    .width(38).height(38).accessibilityText('远程点击位置，可拖动').accessibilityLevel('yes')
+    .width(38).height(38).id('stream-mouse-pointer').accessibilityText('瞄准位置，可拖动').accessibilityLevel('yes')
     .position({ x: this.targetX() - 15, y: this.targetY() - 10 })
-    .gesture(GestureGroup(GestureMode.Exclusive,
-      PanGesture({ fingers: 1, distance: 3 })
-        .onActionStart(() => this.beginPointerDrag())
-        .onActionUpdate((event: GestureEvent) => this.movePointer(event, 1)),
-      TapGesture().onAction(() => this.remoteClick(1))
-    ))
+    .gesture(PanGesture({ fingers: 1, distance: 3 })
+        .onActionStart(() => this.beginMouseDrag())
+        .onActionUpdate((event: GestureEvent) => this.moveMousePanel(event)))
   }
 
   @Builder
@@ -1009,10 +1718,11 @@ struct StreamPage {
           .hitTestBehavior(HitTestMode.None).position({ x: 0, y: 69 })
         Column()
           .width('100%').height(48)
+          .id('stream-mouse-drag')
           .accessibilityText('拖动虚拟鼠标')
           .position({ x: 0, y: 71 })
           .gesture(PanGesture({ fingers: 1, distance: 3 })
-            .onActionStart(() => { this.dragX = this.largeMouseLeft(); this.dragY = this.largeMouseTop(); })
+            .onActionStart(() => this.beginMouseDrag())
             .onActionUpdate((event: GestureEvent) => this.moveMousePanel(event)))
         Column({ space: 0 }) {
           this.mouseWheelButton('▴', '上滚', 120)
@@ -1020,9 +1730,12 @@ struct StreamPage {
         }
         .width(29).height(37).borderRadius(8).backgroundColor('#E9EFF6')
         .border({ width: 2, color: '#94979B' }).position({ x: 39, y: 10 })
-        .gesture(PanGesture({ fingers: 1, distance: 4, direction: PanDirection.Vertical })
+        .id('stream-mouse-wheel').accessibilityText('滚轮，长按打开四向滚动')
+        .onTouch((event: TouchEvent) => { this.handleWheelTouch(event, false); })
+        .parallelGesture(PanGesture({ fingers: 1, distance: 4, direction: PanDirection.Vertical })
           .onActionStart(() => { this.wheelOffset = 0; })
           .onActionUpdate((event: GestureEvent) => {
+            if (this.wheelOpen) { return; }
             const steps = Math.trunc((event.offsetY - this.wheelOffset) / 10);
             if (steps !== 0) {
               this.wheelOffset += steps * 10;
@@ -1032,43 +1745,50 @@ struct StreamPage {
         Button('═').fontSize(18).fontColor('#68717B').padding(0)
           .width(29).height(29).borderRadius(8).backgroundColor('#E9EFF6')
           .border({ width: 2, color: '#94979B' }).position({ x: 39, y: 55 })
-          .accessibilityText('按下滚轮，中键')
-          .onTouch((event: TouchEvent) => {
-            if (event.type === TouchType.Down && !this.wheelHeld) {
-              this.sendPointerPosition();
-              this.bridge.sendMouseButton(0x07, 2);
-              this.wheelHeld = true;
-            } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-              this.releaseWheel();
-            }
-          })
-          .onClick((event: ClickEvent) => {
-            if (event.source !== SourceType.TouchScreen) { this.remoteClick(2); }
-          })
+          .id('stream-mouse-middle')
+          .accessibilityText('鼠标中键').onClick(() => { this.remoteClick(2); })
       }
       .width(109).height(121).borderRadius({ topLeft: 40, topRight: 40, bottomLeft: 28, bottomRight: 28 })
       .backgroundColor('#DEE9FB').border({ width: 2, color: '#B2B8C2' }).clip(true)
       Button('×').width(29).height(29).fontSize(21).fontColor(Color.White).backgroundColor('#C63D3D3D')
-        .padding(0).position({ x: 109, y: 0 }).accessibilityText('收起鼠标')
-        .onClick(() => { this.releaseWheel(); this.mouseExpanded = false; })
+        .padding(0).position({ x: 109, y: 0 }).id('stream-mouse-close').accessibilityText('收起鼠标')
+        .onClick(() => { this.closeWheel(); this.mouseExpanded = false; })
     }
-    .width(138).height(126).hitTestBehavior(HitTestMode.Transparent)
+    .width(138).height(126).opacity(this.wheelOpen ? 0 : 1)
     .position({ x: this.largeMouseLeft(), y: this.largeMouseTop() })
   }
 
   @Builder
   mouseWheelButton(icon: string, label: string, amount: number) {
     Text(icon).fontSize(13).width('100%').layoutWeight(1).textAlign(TextAlign.Center)
-      .fontColor('#7F858B').accessibilityText(label).onClick(() => this.scrollWheel(amount))
+      .fontColor('#7F858B').accessibilityText(label).onClick(() => {
+        if (!this.wheelOpen) { this.scrollWheel(amount); }
+      })
+  }
+
+  @Builder
+  wheelPad() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Canvas(this.wheelCanvas).width(120).height(120).id('stream-wheel-canvas')
+        .position({ x: 0, y: 0 }).onReady(() => { this.drawWheelPad(); })
+      Button('×').width(29).height(29).fontSize(20).padding(0).fontColor(Color.White).backgroundColor('#C63D3D3D')
+        .position({ x: 109, y: 0 }).id('stream-wheel-close').accessibilityText('关闭四向滚动').onClick(() => { this.closeWheel(); })
+    }
+    .width(138).height(120).id('stream-wheel-pad').accessibilityText('四向滚动盘')
+    .position({ x: this.wheelPadLeft(), y: this.wheelPadTop() })
+    .onTouch((event: TouchEvent) => { this.handleWheelTouch(event, true); })
   }
 
   @Builder
   virtualMouseKey(label: string, button: number) {
-    Column().layoutWeight(1).height('100%').accessibilityText(label + '，滑动移动指针')
+    Column() {
+      Text(label).fontSize(10).fontColor('#414B59').hitTestBehavior(HitTestMode.None).margin({ top: 15 })
+    }.layoutWeight(1).height('100%').accessibilityText(label + '，滑动移动鼠标')
+      .id(button === 1 ? 'stream-mouse-left' : 'stream-mouse-right')
       .gesture(GestureGroup(GestureMode.Exclusive,
         PanGesture({ fingers: 1, distance: 3 })
-          .onActionStart(() => this.beginPointerDrag())
-          .onActionUpdate((event: GestureEvent) => this.movePointer(event, 2)),
+          .onActionStart(() => this.beginMouseDrag())
+          .onActionUpdate((event: GestureEvent) => this.moveMousePanel(event)),
         TapGesture().onAction(() => this.remoteClick(button))
       ))
   }
@@ -1147,54 +1867,53 @@ struct StreamPage {
       }
 
       if (this.connected && this.viewportWidth > 0) {
-        if (this.showControls) {
-          Column({ space: 7 }) {
-            this.streamTool('收起工具', () => { this.showControls = false; })
-            this.streamTool('键盘', () => { this.keyboardOpen = !this.keyboardOpen; })
-            this.streamTool(this.nativeTouchMode ? '切回鼠标' : '跟手触屏', () => {
-              this.cancelScreenTouches();
-              this.nativeTouchMode = !this.nativeTouchMode;
-              this.showControls = false;
+        if (this.showControls && this.mappingStep === 0) {
+          Column().width('100%').height('100%').backgroundColor('#19000000')
+            .position({ x: 0, y: 0 }).onClick(() => { this.closeControls(); })
+          if (this.openOperation) { this.operationPanel() }
+          Column() {
+            this.railAction('☷', '操作', true, () => { this.openOperation = !this.openOperation; })
+            this.railAction('⌨', '键盘', !this.viewOnly, () => {
+              this.keyboardOpen = !this.keyboardOpen;
+              this.openOperation = false;
             })
-            this.streamTool('显示桌面', () => this.windowsShortcut(0x44))
-            this.streamTool('所有窗口', () => this.windowsShortcut(0x09))
-            this.streamTool('退出串流', () => this.exitRemote())
+            this.railAction('▣', '显示桌面', !this.viewOnly, () => this.windowsShortcut(0x44))
+            this.railAction('▦', '显示所有窗口', !this.viewOnly, () => this.windowsShortcut(0x09))
           }
-          .padding(7).width(92).backgroundColor('#E52A201B').borderRadius(13)
-          .position({ x: Math.max(0, this.viewportWidth - 100), y: 8 })
-        } else {
-          Button('工具').height(44).width(54).fontSize(13).fontColor('#FFF5EC')
-            .backgroundColor('#DE55311D').border({ width: 1, color: '#FF8B48' })
-            .accessibilityText('展开串流工具')
-            .position({ x: Math.max(0, this.viewportWidth - 62), y: 8 })
+          .width(60).height(this.viewportHeight).backgroundColor('#BF17171B')
+          .position({ x: Math.max(0, this.viewportWidth - 60), y: 0 })
+        } else if (this.mappingStep === 0) {
+          Stack() {
+            this.operationMark()
+          }
+            .height(46).width(46)
+            .backgroundColor('#AA242124').border({ width: 1, color: '#58888787' }).borderRadius(23)
+            .id('stream-tools').accessibilityText('展开串流工具')
+            .position({ x: Math.max(0, this.viewportWidth - 54), y: 18 })
             .onClick(() => {
               if (this.controlsTimer >= 0) { clearTimeout(this.controlsTimer); this.controlsTimer = -1; }
               this.showControls = true;
             })
         }
-        if (this.mouseExpanded) {
-          this.virtualMouse()
-          this.virtualPointer()
-        } else {
-          this.floatingMouse()
-        }
-        if (this.keyboardOpen) {
-          Row({ space: 6 }) {
-            TextInput({ text: this.keyboardText, placeholder: '输入并发送到电脑' })
-              .layoutWeight(1).maxLength(1024)
-              .onChange((value: string) => { this.keyboardText = value; })
-              .onKeyEvent((event: KeyEvent) => { event.stopPropagation(); })
-            Button('发送').onClick(() => {
-              if (this.keyboardText.length > 0) {
-                this.bridge.sendUtf8Text(this.keyboardText);
-                this.keyboardText = '';
-              }
-            })
-            Button('关闭').onClick(() => { this.keyboardOpen = false; })
+        if (!this.viewOnly && this.virtualMouseEnabled && !this.openOperation && this.mappingStep === 0) {
+          if (this.mouseExpanded) {
+            this.virtualMouse()
+            if (this.wheelOpen) { this.wheelPad() }
+            this.virtualPointer()
+          } else {
+            this.floatingMouse()
           }
-          .width(Math.min(this.viewportWidth - 16, 370)).padding(8)
-          .backgroundColor('#EE2A201B').borderRadius(13)
-          .position({ x: 8, y: Math.max(56, this.viewportHeight / 2 - 70) })
+        }
+        if (!this.viewOnly && this.keyboardOpen) {
+          this.streamKeyboard()
+        }
+        if (this.mappingStep !== 0) {
+          Row({ space: 8 }) {
+            Text(this.mappingStep === 1 ? '点选要映射的屏幕位置' : '按下外接键盘上的按键')
+              .fontColor(Color.White).fontSize(14)
+            Button('取消').onClick(() => { this.mappingStep = 0; })
+          }.padding(8).borderRadius(12).backgroundColor('#E1312931')
+          .position({ x: 12, y: 12 })
         }
       } else if (this.showControls) {
         Column() {

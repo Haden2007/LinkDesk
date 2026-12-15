@@ -1,0 +1,72 @@
+:root {
+  color-scheme: dark;
+  font-family: Inter, "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  background: #101012;
+  color: #f5f3ef;
+  --surface: #19191b;
+  --line: #343235;
+  --text-secondary: #aaa5a2;
+  --orange: #ff9d6c;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { min-height: 100dvh; margin: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+body[data-connected] { height: 100dvh; }
+.toolbar {
+  min-height: 4.25rem;
+  display: flex;
+  align-items: center;
+  gap: clamp(.6rem, 3vw, 1.5rem);
+  padding: .75rem clamp(1rem, 4vw, 2.5rem);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.brand { color: inherit; text-decoration: none; display: flex; align-items: center; gap: .7rem; font-weight: 700; }
+.brand-mark { width: 1rem; height: 1rem; border: 3px solid var(--orange); border-radius: .2rem; transform: rotate(45deg); }
+.status { display: flex; align-items: center; gap: .5rem; color: var(--text-secondary); font-size: .86rem; }
+.status::before { content: ""; width: .48rem; height: .48rem; border-radius: 50%; background: #858084; }
+.status[data-state="connecting"]::before { background: var(--orange); }
+.status[data-state="connected"]::before { background: #82cf9a; }
+.status[data-state="error"]::before { background: #ff8d86; }
+.actions { margin-left: auto; display: flex; gap: .5rem; }
+main { display: grid; min-height: 0; position: relative; }
+.welcome {
+  width: min(calc(100% - 2rem), 29rem);
+  margin: auto;
+  padding: clamp(1.5rem, 5vw, 2.5rem);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  box-shadow: 0 1rem 3rem #08080975;
+}
+.screen-mark {
+  width: 2.75rem; height: 2.75rem;
+  display: grid; place-items: center;
+  border: 1px solid #6e4636; border-radius: .6rem;
+  background: #35261f; color: var(--orange);
+}
+.screen-mark span { width: 1.2rem; height: .85rem; border: 1.5px solid currentColor; border-radius: .13rem; position: relative; }
+.screen-mark span::after { content: ""; position: absolute; width: .7rem; height: 1px; bottom: -.25rem; left: .17rem; background: currentColor; }
+h1 { font-size: clamp(1.65rem, 5vw, 2.1rem); margin: 1rem 0 .5rem; }
+p { color: var(--text-secondary); line-height: 1.55; margin: 0; }
+form { margin-top: 1.6rem; display: grid; gap: .65rem; }
+label { font-size: .88rem; color: #ddd6d0; }
+input, button, select { border: 1px solid var(--line); border-radius: .5rem; font: inherit; }
+input, select { padding: .85rem .9rem; width: 100%; background: #101011; color: inherit; }
+button { color: inherit; background: #252426; padding: .6rem .85rem; cursor: pointer; }
+button:hover { background: #343236; }
+button:disabled { cursor: progress; opacity: .66; }
+#connect { margin-top: .2rem; padding: .78rem; color: #20120c; font-weight: 700; background: var(--orange); border-color: var(--orange); }
+#connect:hover { background: #ffb591; }
+:focus-visible { outline: 2px solid var(--orange); outline-offset: 3px; }
+.error { margin-top: 1rem; color: #ffa79e; font-size: .9rem; overflow-wrap: anywhere; }
+#stream { position: relative; display: grid; min-height: 0; background: #000; }
+video, canvas { width: 100%; height: 100%; min-height: 0; object-fit: contain; touch-action: none; }
+#stream:focus-visible { outline-offset: -3px; }
+.text-input { position: absolute; inset: auto .5rem .5rem; display: flex; margin: 0; padding: .6rem; border-radius: .7rem; background: var(--surface); }
+.text-input input { min-width: 0; }
+.text-input button { flex: 0 0 auto; }
+.stream-status { align-self: center; justify-self: center; position: absolute; padding: .7rem 1rem; border-radius: .5rem; background: #222224; pointer-events: none; }
+.metrics { min-height: 2.15rem; padding: .4rem clamp(1rem, 4vw, 2.5rem); border-top: 1px solid var(--line); color: var(--text-secondary); font-size: .82rem; }
+@media (max-width: 480px) { .toolbar { min-height: 3.65rem; flex-wrap: wrap; } .actions { gap: .25rem; } .actions button { padding-inline: .45rem; } }

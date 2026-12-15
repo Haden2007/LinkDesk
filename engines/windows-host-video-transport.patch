@@ -1,0 +1,183 @@
+diff --git a/src/stream.cpp b/src/stream.cpp
+index 1291c9c..fca8cb4 100644
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -36,6 +36,7 @@ extern "C" {
+ #include "system_tray.h"
+ #include "thread_safe.h"
+ #include "utility.h"
++#include "video_packetization.h"
+ 
+ constexpr int IDX_START_A = 0;  ///< Control-stream message index for the first stream-start packet.
+ constexpr int IDX_START_B = 1;  ///< Control-stream message index for the second stream-start packet.
+@@ -842,22 +843,14 @@ namespace stream {
+       }
+     };
+ 
+-    static fec_t encode(const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
++    static fec_t encode(const std::string_view &payload, size_t blocksize, video_transport::parity_t protection, size_t prefixsize) {
+       auto payload_size = payload.size();
+ 
+       auto pad = payload_size % blocksize != 0;
+ 
+       auto aligned_data_shards = payload_size / blocksize;
+       auto data_shards = aligned_data_shards + (pad ? 1 : 0);
+-      auto parity_shards = (data_shards * fecpercentage + 99) / 100;
+-
+-      // increase the FEC percentage for this frame if the parity shard minimum is not met
+-      if (parity_shards < minparityshards && fecpercentage != 0) {
+-        parity_shards = minparityshards;
+-        fecpercentage = (100 * parity_shards) / data_shards;
+-
+-        BOOST_LOG(verbose) << "Increasing FEC percentage to "sv << fecpercentage << " to meet parity shard minimum"sv << std::endl;
+-      }
++      auto [fecpercentage, parity_shards] = protection;
+ 
+       auto nr_shards = data_shards + parity_shards;
+ 
+@@ -1620,13 +1613,8 @@ namespace stream {
+       auto max_data_per_fec_block = max_data_shards_per_fec_block * blocksize;
+       auto fec_blocks_needed = (payload.size() + (max_data_per_fec_block - 1)) / max_data_per_fec_block;
+ 
+-      // If the number of FEC blocks needed exceeds the protocol limit, turn off FEC for this frame.
+-      // For normal FEC percentages, this should only happen for enormous frames (over 800 packets at 20%).
+-      if (fec_blocks_needed > MAX_FEC_BLOCKS) {
+-        BOOST_LOG(warning) << "Skipping FEC for abnormally large encoded frame (needed "sv << fec_blocks_needed << " FEC blocks)"sv;
+-        fecPercentage = 0;
+-        fec_blocks_needed = MAX_FEC_BLOCKS;
+-      }
++      // Oversized frames still use the representable parity budget of each of the four blocks.
++      fec_blocks_needed = std::min<size_t>(fec_blocks_needed, MAX_FEC_BLOCKS);
+ 
+       std::array<std::string_view, MAX_FEC_BLOCKS> fec_blocks;
+       auto fec_blocks_begin = std::begin(fec_blocks);
+@@ -1700,7 +1688,7 @@ namespace stream {
+ 
+           frame_fec_latency_logger.first_point_now();
+           // If video encryption is enabled, we allocate space for the encryption header before each shard
+-          auto shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
++          auto shards = fec::encode(current_payload, blocksize, video_transport::parity(packets, fecPercentage, std::max(0, session->config.minRequiredFecPackets)), session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+           frame_fec_latency_logger.second_point_now_and_log();
+ 
+           auto peer_address = session->video.peer.address();
+diff --git a/tests/unit/test_stream.cpp b/tests/unit/test_stream.cpp
+index da89e28..a9693ce 100644
+--- a/tests/unit/test_stream.cpp
++++ b/tests/unit/test_stream.cpp
+@@ -10,6 +10,7 @@
+ #include <array>
+ #include <cstdint>
+ #include <functional>
++#include <memory>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -18,6 +19,8 @@
+ 
+ // local includes
+ #include <src/network.h>
++#include <src/video_packetization.h>
++#include <rs.h>
+ 
+ namespace stream {
+   std::vector<uint8_t> concat_and_insert(uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2);
+@@ -85,3 +88,58 @@ TEST(ControlPacketTests, AcceptsTypeAndPayload) {
+   EXPECT_EQ(message->first, 0x0206);
+   EXPECT_EQ(message->second, "abc");
+ }
++
++using namespace stream::video_transport;
++
++TEST(VideoPacketization, ParityMatchesReceiverAndGaloisFieldLimits) {
++  for (size_t data = 1; data <= 1024; ++data) {
++    for (size_t percent : {0, 1, 20, 100, 255}) {
++      for (size_t minimum : {0, 2, 8, 255}) {
++        const auto p = parity(data, percent, minimum);
++        ASSERT_LE(p.percent, 255);
++        ASSERT_EQ(p.count, (data * p.percent + 99) / 100);
++        if (data >= 255 || !percent) {
++          ASSERT_EQ(p.count, 0);
++        } else {
++          ASSERT_LE(data + p.count, 255);
++        }
++      }
++    }
++  }
++  EXPECT_EQ(parity(1, 20, 2).percent, 200);
++  EXPECT_EQ(parity(1, 20, 2).count, 2);
++  EXPECT_EQ(parity(5, 20, 2).count, 2);
++  EXPECT_EQ(parity(212, 20, 2).count, 43);
++  EXPECT_EQ(parity(213, 20, 2).count, 41);
++  EXPECT_EQ(parity(252, 20, 2).count, 3);
++  EXPECT_EQ(parity(253, 20, 2).count, 0);
++}
++
++TEST(VideoPacketization, RecoversErasedDataFromLargeFrameByteForByte) {
++  // A 900-shard frame at 20% would need five blocks at full protection.
++  constexpr int data = 225, bytes = 960;
++  const int recovery = static_cast<int>(parity(data, 20, 2).count);
++  ASSERT_EQ(recovery, 30);
++  reed_solomon_init();
++  std::unique_ptr<reed_solomon, decltype(&reed_solomon_release)> rs(reed_solomon_new(data, recovery), reed_solomon_release);
++  ASSERT_NE(rs, nullptr);
++  std::vector<std::array<uint8_t, bytes>> storage(data + recovery);
++  std::vector<uint8_t *> shards;
++  for (auto &shard : storage) {
++    shards.push_back(shard.data());
++  }
++  for (int i = 0; i < data; ++i) {
++    for (int j = 0; j < bytes; ++j) {
++      storage[i][j] = static_cast<uint8_t>((i * 47) ^ (j * 13 + i * j));
++    }
++  }
++  const auto original = storage;
++  ASSERT_EQ(reed_solomon_encode(rs.get(), shards.data(), shards.size(), bytes), 0);
++  std::vector<uint8_t> missing(shards.size());
++  for (int i = 0; i < recovery; ++i) {
++    storage[4 + i].fill(0);
++    missing[4 + i] = 1;
++  }
++  ASSERT_EQ(reed_solomon_decode(rs.get(), shards.data(), missing.data(), shards.size(), bytes), 0);
++  EXPECT_TRUE(std::equal(storage.begin(), storage.begin() + data, original.begin()));
++}
+diff --git a/src/video_packetization.h b/src/video_packetization.h
+new file mode 100644
+index 0000000..9199e60
+--- /dev/null
++++ b/src/video_packetization.h
+@@ -0,0 +1,35 @@
++/**
++ * @file src/video_packetization.h
++ * @brief Video parity budgets for GameStream RTP packets.
++ */
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++
++namespace stream::video_transport {
++  /** @brief The percentage advertised on the wire and the matching recovery packet count. */
++  struct parity_t {
++    std::size_t percent;  ///< Integer percentage carried in the RTP FEC header.
++    std::size_t count;  ///< Recovery shards that the receiver derives from that percentage.
++  };
++
++  /**
++   * @brief Fit recovery shards into a Reed-Solomon block with an 8-bit FEC percentage.
++   * @param data Original shards in this block.
++   * @param percent Configured protection as a percentage of data shards.
++   * @param minimum Recovery packet floor requested by the client.
++   * @return A representable protection level, or zero when this block cannot carry parity.
++   */
++  constexpr parity_t parity(std::size_t data, std::size_t percent, std::size_t minimum) {
++    if (!data || data >= 255 || !percent) {
++      return {};
++    }
++    // The receiver rounds up data * percent / 100. Honor its floor if it fits.
++    minimum = std::min(minimum, 255 - data);
++    const auto legacy_percent = (data * percent + 99) / 100 < minimum ? 100 * minimum / data : percent;
++    const auto floor_percent = minimum ? (minimum - 1) * 100 / data + 1 : 0;
++    percent = std::min({std::max(legacy_percent, floor_percent), (255 - data) * 100 / data, std::size_t {255}});
++    return {percent, (data * percent + 99) / 100};
++  }
++}  // namespace stream::video_transport

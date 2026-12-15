@@ -1,7 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Bundle Name="LinkDesk 远程" Manufacturer="LinkDesk" Version="0.6.10" IconSourceFile="$(var.IconFile)"
+  <Bundle Name="LinkDesk 远程" Manufacturer="LinkDesk" Version="$(var.AppVersion)" IconSourceFile="$(var.IconFile)"
           UpgradeCode="4463856C-E6E4-475D-9AFC-DE87E09A2C69">
     <bal:Condition Condition="NativeMachine = 34404" Message="此安装包适用于使用 Intel 或 AMD x64 处理器的 Windows 电脑。" />
     <BootstrapperApplication>

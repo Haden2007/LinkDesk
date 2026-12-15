@@ -1,0 +1,36 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/linkdeskKeyboardPanel"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:layout_gravity="bottom" android:orientation="vertical"
+    android:background="#FA222126" android:clickable="true" android:visibility="gone">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:paddingHorizontal="4dp">
+        <Button android:id="@+id/linkdeskKeyboardImeTab" style="@style/LinkDeskStreamSegment"
+            android:text="@string/linkdesk_stream_ime_tab" />
+        <Button android:id="@+id/linkdeskKeyboardShortcutTab" style="@style/LinkDeskStreamSegment"
+            android:text="@string/linkdesk_stream_shortcuts_tab" />
+        <Button android:id="@+id/linkdeskKeyboardComputerTab" style="@style/LinkDeskStreamSegment"
+            android:text="@string/linkdesk_stream_computer_keyboard" />
+        <Button android:id="@+id/linkdeskKeyboardClose" style="@style/LinkDeskStreamAction"
+            android:layout_width="44dp" android:text="×" android:gravity="center" android:textSize="22sp"
+            android:contentDescription="@string/linkdesk_keyboard_close" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/linkdeskKeyboardImePage"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:paddingHorizontal="8dp">
+        <EditText android:id="@+id/linkdeskKeyboardText" android:layout_width="0dp"
+            android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp"
+            android:hint="@string/linkdesk_stream_enter_text" android:maxLength="1024"
+            android:textColor="#FFF1E8" android:textColorHint="#FFBEB7B1"
+            android:inputType="text" android:maxLines="1" android:imeOptions="actionSend|flagNoExtractUi" />
+        <Button android:id="@+id/linkdeskKeyboardSend" style="@style/LinkDeskStreamAction"
+            android:layout_width="wrap_content" android:text="@string/linkdesk_stream_send_text" />
+    </LinearLayout>
+    <HorizontalScrollView android:id="@+id/linkdeskKeyboardShortcutPage"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone">
+        <LinearLayout android:id="@+id/linkdeskKeyboardShortcuts" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:padding="8dp" />
+    </HorizontalScrollView>
+    <FrameLayout android:id="@+id/linkdeskComputerKeyboardContainer"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:visibility="gone" />
+</LinearLayout>

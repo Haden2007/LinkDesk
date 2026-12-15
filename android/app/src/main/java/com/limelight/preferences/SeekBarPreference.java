@@ -1,5 +1,7 @@
 package com.limelight.preferences;
 
+import com.limelight.R;
+
 import android.app.AlertDialog;
 import android.content.Context;
 import android.os.Bundle;
@@ -65,6 +67,16 @@ public class SeekBarPreference extends DialogPreference
         stepSize = attrs.getAttributeIntValue(SEEKBAR_SCHEMA_URL, "step", 1);
         divisor = attrs.getAttributeIntValue(SEEKBAR_SCHEMA_URL, "divisor", 1);
         keyStepSize = attrs.getAttributeIntValue(SEEKBAR_SCHEMA_URL, "keyStep", 0);
+    }
+
+    @Override
+    protected void onBindView(View view) {
+        super.onBindView(view);
+        TextView value = view.findViewById(R.id.linkdeskPreferenceValue);
+        if (value != null) {
+            value.setText(context.getString(R.string.linkdesk_settings_bitrate_value,
+                    getPersistedInt(PreferenceConfiguration.getDefaultBitrate(context))));
+        }
     }
 
     @Override
@@ -167,6 +179,7 @@ public class SeekBarPreference extends DialogPreference
         if (seekBar != null) {
             seekBar.setProgress(progress);
         }
+        notifyChanged();
     }
     public int getProgress() {
         return currentValue;
@@ -184,6 +197,7 @@ public class SeekBarPreference extends DialogPreference
                     currentValue = seekBar.getProgress();
                     persistInt(seekBar.getProgress());
                     callChangeListener(seekBar.getProgress());
+                    notifyChanged();
                 }
 
                 getDialog().dismiss();

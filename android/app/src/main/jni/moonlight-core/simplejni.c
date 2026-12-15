@@ -112,11 +112,24 @@ Java_com_limelight_nvstream_jni_MoonBridge_sendMouseHighResHScroll(JNIEnv *env, 
     LiSendHighResHScrollEvent(scrollAmount);
 }
 
-JNIEXPORT void JNICALL
-Java_com_limelight_nvstream_jni_MoonBridge_sendUtf8Text(JNIEnv *env, jclass clazz, jstring text) {
-    const char* utf8Text = (*env)->GetStringUTFChars(env, text, NULL);
-    LiSendUtf8TextEvent(utf8Text, strlen(utf8Text));
-    (*env)->ReleaseStringUTFChars(env, text, utf8Text);
+JNIEXPORT jboolean JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_hasNativeTouch(JNIEnv *env, jclass clazz) {
+    return (LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_sendUtf8Text(JNIEnv *env, jclass clazz, jbyteArray utf8) {
+    jsize length = (*env)->GetArrayLength(env, utf8);
+    if (length == 0) {
+        return 0;
+    }
+    jbyte* text = (*env)->GetByteArrayElements(env, utf8, NULL);
+    if (text == NULL) {
+        return -1;
+    }
+    int result = LiSendUtf8TextEvent((const char*)text, (unsigned int)length);
+    (*env)->ReleaseByteArrayElements(env, utf8, text, JNI_ABORT);
+    return result;
 }
 
 JNIEXPORT void JNICALL

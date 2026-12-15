@@ -2,6 +2,7 @@ param([string]$Wix = 'wix')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+$version = ([xml](Get-Content -LiteralPath (Join-Path $root 'LinkDesk.csproj') -Raw)).Project.PropertyGroup.Version
 $work = Join-Path $root 'obj\installer'
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $work, $dist | Out-Null
@@ -33,10 +34,13 @@ dotnet publish (Join-Path $root 'LinkDesk.csproj') -c Release -r win-x64 --self-
 if ($LASTEXITCODE -ne 0) { throw 'LinkDesk publish failed.' }
 
 $msi = Join-Path $work 'LinkDesk.msi'
-& $Wix build (Join-Path $PSScriptRoot 'LinkDesk.wxs') -arch x64 -d "AppExe=$(Join-Path $app 'LinkDesk.exe')" -o $msi
+& $Wix build (Join-Path $PSScriptRoot 'LinkDesk.wxs') -arch x64 -d "AppVersion=$version" `
+    -d "AppExe=$(Join-Path $app 'LinkDesk.exe')" -o $msi
 if ($LASTEXITCODE -ne 0) { throw 'LinkDesk MSI build failed.' }
+& (Join-Path $PSScriptRoot 'Assert-MsiVersion.ps1') -Installer $msi -ExpectedVersion $version
 
 & $Wix build (Join-Path $PSScriptRoot 'Bundle.wxs') -arch x64 -ext WixToolset.BootstrapperApplications.wixext -ext WixToolset.Util.wixext `
+    -d "AppVersion=$version" `
     -d "LinkDeskMsi=$msi" -d "MoonlightExe=$moonlight" -d "SunshineMsi=$sunshine" -d "IconFile=$(Join-Path $root 'Assets\LinkDesk.ico')" `
     -o (Join-Path $dist 'LinkDesk-Setup-x64.exe')
 if ($LASTEXITCODE -ne 0) { throw 'LinkDesk installer build failed.' }

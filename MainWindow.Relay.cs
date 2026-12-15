@@ -91,7 +91,8 @@ internal sealed partial class MainWindow
                 if (presetBox.SelectedItem is not StreamPreset preset) return;
                 var profile = await relay.OpenAsync(input.Text);
                 var target = new RemoteDevice(T("中继设备"), RelayConnections.VisitorAddress, "Desktop", "", "255.255.255.255");
-                RelayConnections.LaunchStreamer(profile, RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked));
+                RelayConnections.LaunchStreamer(profile,
+                    RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked));
                 notice.Text = T("中继已建立，正在打开远程桌面。");
             })));
         var configure = RelayAction(T("导入中继配置"), async () => await RunAsync(() =>

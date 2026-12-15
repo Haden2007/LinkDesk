@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/linkdeskPreferenceValue"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:gravity="end|center_vertical"
+    android:layout_marginStart="8dp"
+    android:drawableEnd="@drawable/linkdesk_chevron"
+    android:drawablePadding="5dp"
+    android:drawableTint="@color/linkdesk_muted"
+    android:textColor="@color/linkdesk_muted"
+    android:textSize="14sp" />
