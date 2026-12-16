@@ -100,6 +100,8 @@ typedef struct _STREAM_CONFIGURATION {
     // in /launch and /resume requests.
     char remoteInputAesKey[16];
     char remoteInputAesIv[16];
+    // LinkDesk extension. Zero keeps the negotiated video rate fixed.
+    int linkdeskAdaptiveRate;
 } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
 
 // Use this function to zero the stream configuration when allocated on the stack or heap

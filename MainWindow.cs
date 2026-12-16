@@ -11,25 +11,15 @@ internal sealed partial class MainWindow : Form
     private readonly ListBox devices = new() { Dock = DockStyle.Fill, IntegralHeight = false, BorderStyle = BorderStyle.None };
     private readonly Label state = new() { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, ForeColor = Muted };
     private readonly ComboBox presetBox = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 205, FlatStyle = FlatStyle.Flat };
-    private readonly CheckBox desktopMouse = new() { Text = T("桌面鼠标模式"), Checked = true, AutoSize = true, Margin = new Padding(8, 5, 0, 0) };
-    private readonly CheckBox playAudioOnHost = new() { Text = T("同时在被控电脑播放声音"), AutoSize = true };
+    private readonly CheckBox desktopMouse = new AssistanceSwitch() { Text = T("桌面鼠标模式"), Checked = true, Size = new Size(180, 30) };
+    private readonly CheckBox playAudioOnHost = new AssistanceSwitch() { Text = T("同时在被控电脑播放声音"), Size = new Size(244, 30) };
     private readonly Label selectedName = Heading("", 20);
     private readonly Label selectedAddress = Note("");
     private readonly Label deviceCount = Note("");
     private readonly Label localStatus = Note("");
-    private readonly Label localAddress = Note(T("暂无可用网络地址"));
     private readonly Button wakeButton;
     private readonly Button connectButton;
-    private readonly Button pairButton;
     private readonly Button checkButton;
-    private readonly Button editButton;
-    private readonly Button removeButton;
-    private readonly Button startHostButton;
-    private readonly Button stopHostButton;
-    private readonly Button directEntry;
-    private readonly Button directReceiveEntry;
-    private readonly Label hostState = Note("");
-    private readonly ListBox localAddresses = new() { Width = 580, Height = 112, IntegralHeight = false };
     private readonly RelayConnections relay;
     private LocalSettings settings = new();
     private bool storageAvailable = true;
@@ -40,17 +30,21 @@ internal sealed partial class MainWindow : Form
     private CancellationTokenSource? presenceRound;
     private bool initialLayoutReady;
 
-    // The directory is made of nested native child windows. Buffer the whole tree,
-    // including the child HWNDs, rather than just the Form's background.
-    protected override CreateParams CreateParams
+    private bool repaintPending;
+
+    // Repaint the native child windows after Windows has restored their bounds.
+    // Compositing the entire HWND tree can leave holes behind owned windows.
+    private void QueueWindowRepaint()
     {
-        get
+        if (repaintPending || !IsHandleCreated || Disposing || IsDisposed || !Visible ||
+            WindowState == FormWindowState.Minimized) return;
+        repaintPending = true;
+        BeginInvoke(() =>
         {
-            const int WsExComposited = 0x02000000;
-            var parameters = base.CreateParams;
-            parameters.ExStyle |= WsExComposited;
-            return parameters;
-        }
+            repaintPending = false;
+            if (!IsDisposed && !Disposing && Visible && WindowState != FormWindowState.Minimized)
+                Refresh();
+        });
     }
 
     internal bool ReopenForLanguage { get; private set; }
@@ -58,6 +52,8 @@ internal sealed partial class MainWindow : Form
     public MainWindow(RelayConnections relay, bool openSettings = false)
     {
         this.relay = relay;
+        DoubleBuffered = true;
+        ResizeRedraw = true;
         SuspendLayout();
         Text = T("LinkDesk 远程");
         if (Environment.ProcessPath is { } executable) Icon = Icon.ExtractAssociatedIcon(executable);
@@ -77,19 +73,6 @@ internal sealed partial class MainWindow : Form
             state.Text = T("无法读取设备列表，原文件已保留。");
         }
 
-        editButton = Action(T("编辑"), () => EditDevice(Selected));
-        removeButton = Action(T("移除"), RemoveDevice);
-        var addButton = Action(T("添加设备"), () => EditDevice());
-        addButton.Enabled = storageAvailable;
-
-        presetBox.Items.AddRange([
-            new StreamPreset("low-latency", T("低延迟 · 1080p60 / 6 Mbps"), "1920x1080", "60", "6000"),
-            new StreamPreset("standard", T("标清 · 720p / 30 帧"), "1280x720", "30", "5000"),
-            new StreamPreset("balanced", T("均衡 · 1080p / 60 帧"), "1920x1080", "60", "15000"),
-            new StreamPreset("high", T("高清 · 1440p / 60 帧"), "2560x1440", "60", "24000"),
-            new StreamPreset("ultra", T("超清 · 4K / 60 帧"), "3840x2160", "60", "40000")]);
-        presetBox.SelectedItem = presetBox.Items.Cast<StreamPreset>()
-            .FirstOrDefault(preset => preset.Id == settings.StreamPresetId) ?? presetBox.Items[0];
         playAudioOnHost.Checked = settings.PlayAudioOnHost;
         playAudioOnHost.CheckedChanged += (_, _) =>
         {
@@ -106,49 +89,10 @@ internal sealed partial class MainWindow : Form
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         };
-        presetBox.SelectionChangeCommitted += (_, _) =>
-        {
-            if (!storageAvailable || presetBox.SelectedItem is not StreamPreset chosen) return;
-            var next = settings with { StreamPresetId = chosen.Id };
-            try
-            {
-                next.Save();
-                settings = next;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                MessageBox.Show(this, T("本次画质已选择，但无法保存到下次启动。"), Text,
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-        };
         connectButton = Action(T("进入桌面"), OpenRemoteDesktop, primary: true);
-        pairButton = Action(T("首次配对"), Pair);
         wakeButton = Action(T("唤醒"), async () => await Wake());
         checkButton = Action(T("检测连接"), async () => await CheckConnection());
-        startHostButton = Action(T("启动被控服务"), async () => await ChangeHostState(true), primary: true);
-        stopHostButton = Action(T("停止被控服务"), async () => await ChangeHostState(false));
-        var hostPage = BuildAssistancePage();
-        directEntry = Action(T("使用连接码"), () => ShowDirect(), primary: true);
-        directReceiveEntry = Action(T("接收直连"), () => ShowDirect(incoming: true));
-
-        var mobilePage = Page(T("手机 / 平板"), SectionCard(290, Stack(
-            Heading(T("手机连电脑"), 16),
-            Note(T("Android 请安装 LinkDesk APK。手机用流量或另一处 Wi-Fi 时，点首页「输入连接码」。")),
-            Row(Action(T("新手教程"), () => Navigate(guidePage), primary: true),
-                Action(T("iPhone / iPad 下载"), () => Open(RemoteConnections.MoonlightApple))),
-            Heading(T("使用实体键鼠")),
-            Note(T("先通过蓝牙或 USB 在手机、平板的系统中连接键盘和鼠标。进入串流后，测试打字、左右键、滚轮和拖动。")),
-            Note(T("办公时使用桌面指针。玩需要锁定鼠标的游戏时，使用相对鼠标模式（以客户端提供的设置为准）。系统保留快捷键和鼠标捕获能力随设备与系统版本而异。")))));
-
-        var networkPage = Page(T("异地连接"), SectionCard(325, Stack(
-            Heading(T("UDP 直连"), 16),
-            Note(T("用同一个 LinkDesk 接收连接，也可以连接另一台电脑。")),
-            Row(directEntry, directReceiveEntry, Action(T("新手教程"), () => Navigate(guidePage))),
-            Row(Action(T("LinkDesk 自建中继"), ShowRelay)),
-            Heading(T("唤醒电脑")),
-            Note(T("在设备设置中填写被控有线网卡的 MAC 地址，按需填写本地子网的广播地址。电脑需启用 Wake-on-LAN。此处的唤醒按钮用于同一局域网。")))));
-
-        BuildWorkspace(addButton, hostPage, mobilePage, networkPage);
+        BuildWorkspace();
         InitializeTray();
         devices.SelectedIndexChanged += (_, _) =>
         {
@@ -162,9 +106,6 @@ internal sealed partial class MainWindow : Form
         };
         devices.DoubleClick += (_, _) => Guard(OpenRemoteDesktop);
         devices.KeyDown += (_, args) => { if (args.KeyCode == Keys.Enter) Guard(OpenRemoteDesktop); };
-        localAddresses.SelectedIndexChanged += (_, _) =>
-            localAddress.Text = localAddresses.SelectedItem is LocalAddress entry ? entry.Address.ToString() : T("暂无可用网络地址");
-        RefreshLocalAddresses();
         RefreshHostStatus();
         state.Visible = !storageAvailable;
         state.TextChanged += (_, _) => state.Visible = state.Text.Length > 0;
@@ -183,12 +124,24 @@ internal sealed partial class MainWindow : Form
                 _ = RefreshDeviceStatusAsync();
             });
         };
-        DpiChanged += (_, _) => { if (initialLayoutReady) BeginInvoke(UpdateDeviceDirectory); };
+        var lastState = WindowState;
+        Resize += (_, _) =>
+        {
+            if (lastState == WindowState) return;
+            lastState = WindowState;
+            QueueWindowRepaint();
+        };
+        VisibleChanged += (_, _) => QueueWindowRepaint();
+        ResizeEnd += (_, _) => QueueWindowRepaint();
+        DpiChanged += (_, _) =>
+        {
+            if (initialLayoutReady) BeginInvoke(UpdateDeviceDirectory);
+            QueueWindowRepaint();
+        };
         presenceTimer.Tick += (_, _) => _ = RefreshDeviceStatusAsync();
         networkSettled.Tick += (_, _) =>
         {
             networkSettled.Stop();
-            RefreshLocalAddresses();
             _ = RefreshDeviceStatusAsync(restart: true);
         };
         System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += NetworkChanged;
@@ -277,10 +230,10 @@ internal sealed partial class MainWindow : Form
         return button;
     }
 
-    private static Button StyledButton(string text, bool primary = false)
+    internal static Button StyledButton(string text, bool primary = false)
     {
         using var measurementFont = new Font("Microsoft YaHei UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
-        var button = new RoundedButton(9)
+        var button = new RoundedButton(16)
         {
             Text = text, Size = new Size(Math.Max(76, TextRenderer.MeasureText(text, measurementFont).Width + 27), 31),
             FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 0, 8, 0), BackColor = primary ? Accent : Color.White,
@@ -321,9 +274,6 @@ internal sealed partial class MainWindow : Form
         selectedAddress.Text = selected is null ? T("未检测") : DeviceStatus(selected);
         selectedAddress.BackColor = Tint;
         selectedAddress.ForeColor = Muted;
-        editButton.Enabled = storageAvailable && selected is { DirectId: null };
-        removeButton.Enabled = storageAvailable && selected is not null;
-        pairButton.Enabled = selected is { DirectId: null };
         connectButton.Enabled = checkButton.Enabled = selected is not null;
         wakeButton.Enabled = selected is not null && selected.Mac.Length > 0;
     }
@@ -354,7 +304,7 @@ internal sealed partial class MainWindow : Form
         settings = next;
         RefreshDevices();
         Navigate(directoryPage);
-        state.Text = T("已从 LinkDesk 列表移除。可在 Sunshine 管理页撤销实际配对。");
+        state.Text = T("已从设备列表移除。原有授权仍有效。");
     }
 
     private void OpenRemoteDesktop()
@@ -437,41 +387,20 @@ internal sealed partial class MainWindow : Form
     private void Connect(RemoteDevice entry)
     {
         if (presetBox.SelectedItem is StreamPreset preset &&
-            Launch(RemoteConnections.StreamArguments(entry, preset, desktopMouse.Checked, playAudioOnHost.Checked)))
+            Launch(RemoteConnections.StreamArguments(entry, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate)))
             state.Text = F("正在连接 {0}。", entry.Name);
-    }
-
-    private void Pair()
-    {
-        if (Selected is { } entry) Pair(entry.Address);
-    }
-
-    private void Pair(string address)
-    {
-        if (Launch("pair", "--", address))
-            state.Text = T("请在被控电脑通过 LinkDesk 的「配对验证」输入 PIN。");
     }
 
     private bool Launch(params string[] args)
     {
-        var path = RemoteConnections.FindMoonlight(settings.MoonlightPath);
+        var path = RemoteConnections.FindStreamer();
         if (path is null)
         {
             state.Text = T("缺少串流组件。请运行完整的 LinkDesk 安装包。");
             return false;
         }
-        RemoteConnections.LaunchMoonlight(path, args);
+        RemoteConnections.LaunchStreamer(path, args);
         return true;
-    }
-
-    private void ChooseMoonlight()
-    {
-        using var picker = new OpenFileDialog { Filter = "Moonlight (Moonlight.exe)|Moonlight.exe", CheckFileExists = true };
-        if (picker.ShowDialog(this) != DialogResult.OK) return;
-        var next = settings with { MoonlightPath = picker.FileName };
-        if (storageAvailable) next.Save();
-        settings = next;
-        state.Text = T("已选择 Moonlight 程序。");
     }
 
     private async Task CheckConnection()
@@ -491,7 +420,7 @@ internal sealed partial class MainWindow : Form
             selectedAddress.BackColor = reachable ? Color.FromArgb(227, 245, 232) : Tint;
             selectedAddress.ForeColor = reachable ? Color.FromArgb(27, 101, 62) : Accent;
             var portMessage = reachable ? F("TCP 47989 可达 · 握手 {0} ms", check.ElapsedMilliseconds) : T("TCP 47989 不可达");
-            var next = reachable ? T("可继续配对或尝试串流") : T("请检查地址、被控服务和防火墙");
+            var next = reachable ? T("可以尝试连接") : T("请检查地址、被控服务和防火墙");
             state.Text = F("{0}。{1}。", portMessage, next);
         }
     }
@@ -512,33 +441,22 @@ internal sealed partial class MainWindow : Form
 
     private void RefreshHostStatus()
     {
-        startHostButton.Enabled = stopHostButton.Enabled = false;
         try
         {
             var service = RemoteConnections.GetHostServiceStatus();
             UpdateAssistanceToggle(service);
-            startHostButton.Enabled = service == ServiceControllerStatus.Stopped;
-            stopHostButton.Enabled = service == ServiceControllerStatus.Running;
             localStatus.ForeColor = service == ServiceControllerStatus.Running ? Accent : Muted;
             localStatus.Text = service switch
             {
-                ServiceControllerStatus.Running => T("被控服务运行中"),
-                ServiceControllerStatus.Stopped => T("被控服务已停止"),
+                ServiceControllerStatus.Running => T("可以接收连接"),
+                ServiceControllerStatus.Stopped => T("已暂停接收连接"),
                 null => T("被控服务未安装"),
                 _ => T("被控服务正在切换")
-            };
-            hostState.Text = service switch
-            {
-                ServiceControllerStatus.Running => T("被控服务正在运行。完成首次设置并配对后即可被其他设备控制。"),
-                ServiceControllerStatus.Stopped => T("被控服务已停止。启动后可接收连接。"),
-                null => T("尚未找到被控服务。请运行 LinkDesk 双角色安装包。"),
-                _ => T("被控服务正在切换状态。")
             };
         }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or UnauthorizedAccessException)
         {
-            hostState.Text = T("无法读取被控服务状态。");
-            localStatus.Text = hostState.Text;
+            localStatus.Text = T("无法读取被控服务状态。");
             localStatus.ForeColor = Muted;
             UpdateAssistanceToggle(null);
         }
@@ -549,9 +467,8 @@ internal sealed partial class MainWindow : Form
         if (!start && MessageBox.Show(this, T("停止被控服务会断开正在进行的连接。是否继续？"), Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
 
-        startHostButton.Enabled = stopHostButton.Enabled = false;
         if (acceptAssistance is not null) acceptAssistance.Enabled = false;
-        hostState.Text = start ? T("正在启动被控服务…") : T("正在停止被控服务…");
+        localStatus.Text = start ? T("正在启动被控服务…") : T("正在停止被控服务…");
         try
         {
             await RemoteConnections.SetHostServiceRunningAsync(start);
@@ -563,22 +480,4 @@ internal sealed partial class MainWindow : Form
         }
         finally { if (!IsDisposed) RefreshHostStatus(); }
     }
-
-    private void RefreshLocalAddresses()
-    {
-        var previous = localAddresses.SelectedItem as LocalAddress;
-        var addresses = RemoteConnections.LocalAddresses();
-        localAddresses.Items.Clear();
-        localAddresses.Items.AddRange(addresses);
-        if (addresses.Length > 0) localAddresses.SelectedIndex = Math.Max(0, Array.IndexOf(addresses, previous));
-    }
-
-    private void CopyLocalAddress()
-    {
-        if (localAddresses.SelectedItem is not LocalAddress entry) return;
-        Clipboard.SetText(entry.Address.ToString());
-        state.Text = T("本机地址已复制。");
-    }
-
-    private static void Open(string destination) => RemoteConnections.Open(destination);
 }

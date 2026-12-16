@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$Go,
     [Parameter(Mandatory)][string]$NativeSdk,
-    [string]$Project = (Split-Path -Parent $PSScriptRoot)
+    [string]$Project = (Split-Path -Parent $PSScriptRoot),
+    [switch]$VideoLab
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,7 +30,12 @@ try {
         [Environment]::SetEnvironmentVariable($name, $buildEnvironment[$name])
     }
     New-Item -ItemType Directory -Path $output -Force | Out-Null
-    & $Go build -trimpath -buildmode=c-shared '-ldflags=-extldflags=-Wl,-soname,liblinkdesk_direct.so' `
+    $extra = @()
+    if ($VideoLab) {
+        if ($Project -eq (Split-Path -Parent $PSScriptRoot)) { throw 'Use an isolated VideoLab staging directory.' }
+        $extra = @('-tags','linkdesk_video_lab')
+    }
+    & $Go build @extra -trimpath -buildmode=c-shared '-ldflags=-extldflags=-Wl,-soname,liblinkdesk_direct.so' `
         -o (Join-Path $output 'liblinkdesk_direct.so') .
     if ($LASTEXITCODE -ne 0) {
         throw 'LinkDesk IPv4 direct module build failed.'

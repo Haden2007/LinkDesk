@@ -130,6 +130,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private long fixedLastSeen;
     private boolean fixedChildActive;
     private boolean fixedGameLaunched;
+    private static final int REQUEST_SCAN = 7351;
+    private String pendingScan;
     private static final int REQUEST_FIXED_CHILD = 7350;
     private static final String RECENT_COMPUTERS = "linkdesk_recent_computers";
     private static final int MAX_RECENT_COMPUTERS = 8;
@@ -320,6 +322,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         relay.setOnClickListener(v -> showRelayDialog());
         findViewById(R.id.linkdeskRecentConnections).setOnClickListener(v -> showComputerPicker(true));
         findViewById(R.id.linkdeskAssistanceFiles).setOnClickListener(v -> showComputerPicker(false));
+        findViewById(R.id.linkdeskAssistanceScan).setOnClickListener(v -> scanInvitation());
         bindConnectionInput(code, connect, () -> { });
     }
 
@@ -354,9 +357,21 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         sheet.getWindow().setLayout(Math.min(width, maxWidth), WindowManager.LayoutParams.WRAP_CONTENT);
     }
 
+    private void scanInvitation() {
+        if (pairingInProgress || openingDirect || openingRelay) {
+            Toast.makeText(this, R.string.linkdesk_scan_busy, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        startActivityForResult(new Intent(this, InvitationScanner.class), REQUEST_SCAN);
+    }
+
     private void showAddComputerSheet() {
         android.app.Dialog sheet = createConnectionSheet(R.string.linkdesk_connect_computer);
         sheet.findViewById(R.id.linkdeskSheetEntry).setVisibility(View.VISIBLE);
+        sheet.findViewById(R.id.linkdeskSheetScan).setOnClickListener(v -> {
+            sheet.dismiss();
+            scanInvitation();
+        });
         bindConnectionInput(sheet.findViewById(R.id.linkdeskAddAddress),
                 sheet.findViewById(R.id.linkdeskAddConfirm), sheet::dismiss);
         showConnectionSheet(sheet);
@@ -479,6 +494,16 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 fixedLastSeen = 0;
                 setDirectStatus(null, 0);
             }
+        }
+        // Activity results arrive before onResume. Give a deliberate scan priority
+        // over saved-device discovery once the service and network state are ready.
+        if (pendingScan != null) {
+            if (managerBinder == null || openingDirect || pairingInProgress || openingRelay) return;
+            String invitation = pendingScan;
+            pendingScan = null;
+            if (LinkDeskDirect.isAvailable()) openDirect(invitation, null);
+            else Toast.makeText(this, R.string.linkdesk_direct_code_invalid, Toast.LENGTH_LONG).show();
+            return;
         }
         restoreDirect();
     }
@@ -1239,6 +1264,11 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_SCAN) {
+            pendingScan = resultCode == RESULT_OK && data != null
+                    ? InvitationScanner.invitation(data.getStringExtra(InvitationScanner.RESULT_CODE)) : null;
+            return;
+        }
         if (requestCode == REQUEST_FIXED_CHILD) {
             fixedChildActive = false;
             releaseIdleFixedConnection();

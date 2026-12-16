@@ -15,8 +15,8 @@ internal sealed partial class MainWindow
         void Add(string label, Action action) => menu.Items.Add(T(label), null, (_, _) => Guard(action));
         Add("打开主界面", RestoreFromTray);
         menu.Items.Add(new ToolStripSeparator());
-        Add("使用连接码", () => OpenFromTray(() => ShowDirect()));
-        Add("接收直连", () => OpenFromTray(() => ShowDirect(incoming: true)));
+        Add("输入连接码", () => OpenFromTray(() => ShowDirect()));
+        Add("邀请连接", () => OpenFromTray(() => ShowDirect(incoming: true)));
         Add("设置", () => OpenFromTray(() => Navigate(settingsPage)));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(T("彻底退出"), null, async (_, _) => await ExitFromTrayAsync());

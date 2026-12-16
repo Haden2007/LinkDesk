@@ -15,6 +15,8 @@ export interface MoonBridgePortTest {
 export interface MoonBridgeModule {
   directStart(code: string): number;
   probeFixedInvitation(code: string): Promise<number>;
+  resetSignalNetwork(): void;
+  fixedOrigin(code: string): string;
   directPoll(): string;
   directStop(): void;
   directFileStart(upload: number, path: string): number;
@@ -37,7 +39,7 @@ export interface MoonBridgeModule {
     serverCodecModeSupport: number, width: number, height: number, fps: number, bitrate: number,
     packetSize: number, streamingRemotely: number, audioConfiguration: number, supportedVideoFormats: number,
     clientRefreshRateX100: number, riAesKeyHex: string, riAesIvHex: string, videoCapabilities: number,
-    colorSpace: number, colorRange: number): Promise<number>;
+    colorSpace: number, colorRange: number, adaptiveRate: number): Promise<number>;
   stopConnection(): Promise<void>;
   interruptConnection(): number;
   getStageName(stage: number): string;

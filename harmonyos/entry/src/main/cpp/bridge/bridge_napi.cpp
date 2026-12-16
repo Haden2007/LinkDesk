@@ -18,6 +18,8 @@ extern "C" char* LDHapReview(int op, char* value);
 #endif
 extern "C" int LDDirectStart(char* code);
 extern "C" int LDProbeFixedInvitation(char* code);
+extern "C" void LDResetSignalNetwork() __attribute__((weak));
+extern "C" char* LDFixedOrigin(char* code) __attribute__((weak));
 extern "C" char* LDDirectPoll();
 extern "C" void LDDirectStop();
 extern "C" int LDDirectRttMs();
@@ -189,6 +191,9 @@ std::atomic<bool> g_connected{false};
 std::mutex g_connMutex;
 std::atomic<bool> g_statsRunning{false};
 std::atomic<uint64_t> g_videoFrames{0};
+// One decoder-input producer. Publish the last source frame number and
+// session submission count together so polling cannot split a frame.
+std::atomic<uint64_t> g_frameProgress{0};
 std::atomic<uint64_t> g_videoBytes{0};
 std::atomic<uint64_t> g_audioPackets{0};
 std::atomic<uint64_t> g_connectStartUs{0};
@@ -231,6 +236,7 @@ const char* VideoFormatName(int format) {
 // Core callbacks
 // ---------------------------------------------------------------------------
 int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void*, int drFlags) {
+    g_frameProgress.store(0);
     g_lastAssemblyUs.store(0);
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
@@ -271,6 +277,8 @@ void BridgeDrCleanup(void) {
 }
 
 int BridgeDrSubmitDecodeUnit(PDECODE_UNIT du) {
+    const uint32_t submitted = static_cast<uint32_t>(g_frameProgress.load()) + 1;
+    g_frameProgress.store((static_cast<uint64_t>(static_cast<uint32_t>(du->frameNumber)) << 32) | submitted);
     g_videoFrames.fetch_add(1);
     g_videoBytes.fetch_add(static_cast<uint64_t>(du->fullLength));
     g_lastFrameUs.store(mdiag::NowUs());
@@ -881,6 +889,7 @@ struct StartData {
     int videoCapabilities = 0;
     int colorSpace = 0;
     int colorRange = 0;
+    int adaptiveRate = 0;
     unsigned char riKey[16] = {0};
     unsigned char riIv[16] = {0};
     int result = -1;
@@ -912,6 +921,7 @@ void StartExecute(napi_env, void* data) {
     streamConfig.clientRefreshRateX100 = d->clientRefreshRateX100;
     streamConfig.colorSpace = d->colorSpace;
     streamConfig.colorRange = d->colorRange;
+    streamConfig.linkdeskAdaptiveRate = d->adaptiveRate;
     streamConfig.encryptionFlags = ENCFLG_ALL;
     memcpy(streamConfig.remoteInputAesKey, d->riKey, sizeof(d->riKey));
     memcpy(streamConfig.remoteInputAesIv, d->riIv, sizeof(d->riIv));
@@ -1105,8 +1115,8 @@ bool HexToBytes(const std::string& hex, unsigned char* out, size_t outLen) {
 }
 
 napi_value JsStartConnection(napi_env env, napi_callback_info info) {
-    size_t argc = 19;
-    napi_value args[19] = {nullptr};
+    size_t argc = 20;
+    napi_value args[20] = {nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
 
     StartData* d = new StartData();
@@ -1132,6 +1142,7 @@ napi_value JsStartConnection(napi_env env, napi_callback_info info) {
     d->videoCapabilities = GetInt(env, args[16], 0);
     d->colorSpace = GetInt(env, args[17], 0);
     d->colorRange = GetInt(env, args[18], 0);
+    d->adaptiveRate = argc >= 20 && GetInt(env, args[19], 0) == 1;
 
     if (!HexToBytes(keyHex, d->riKey, sizeof(d->riKey)) || !HexToBytes(ivHex, d->riIv, sizeof(d->riIv))) {
         mdiag::Log("conn", "invalid riKey/riIv hex (key=%zu iv=%zu)", keyHex.size(), ivHex.size());
@@ -1340,9 +1351,11 @@ napi_value JsGetStats(napi_env env, napi_callback_info) {
     uint64_t ageMs = lastFrame ? (now - lastFrame) / 1000 : 0;
     uint64_t renderAgeMs = lastRender ? (now - lastRender) / 1000 : 0;
     uint64_t peakRenderGapMs = videodec::TakePeakRenderGapUs() / 1000;
+    const uint64_t progress = g_frameProgress.load();
     char buf[768];
     snprintf(buf, sizeof(buf),
              "{\"connected\":%s,\"framesSubmitted\":%llu,\"bytesSubmitted\":%llu,\"audioPackets\":%llu,"
+             "\"sourceFrame\":%u,\"sessionFrames\":%u,"
              "\"rttUs\":%u,\"rttVarianceUs\":%u,\"pendingVideoFrames\":%d,\"pendingAudioMs\":%d,"
              "\"lastFrameAgeMs\":%llu,\"framesRendered\":%llu,\"lastRenderAgeMs\":%llu,\"peakRenderGapMs\":%llu,"
              "\"assemblyMs\":%.1f,\"localDecodeUs\":%lld,\"hostLatencyMs\":%.1f,\"videoFormat\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d}",
@@ -1350,6 +1363,7 @@ napi_value JsGetStats(napi_env env, napi_callback_info) {
              static_cast<unsigned long long>(g_videoFrames.load()),
              static_cast<unsigned long long>(g_videoBytes.load()),
              static_cast<unsigned long long>(g_audioPackets.load()),
+             static_cast<unsigned>(progress >> 32), static_cast<unsigned>(progress),
              haveRtt ? rtt : 0, haveRtt ? variance : 0,
              LiGetPendingVideoFrames(), LiGetPendingAudioDuration(),
              static_cast<unsigned long long>(ageMs),
@@ -1860,6 +1874,31 @@ napi_value JsGenerateRiKey(napi_env env, napi_callback_info) {
     return MakeString(env, buf);
 }
 
+napi_value JsFixedOrigin(napi_env env, napi_callback_info info) {
+#ifdef LINKDESK_DIRECT_OHOS
+    size_t argc = 1;
+    napi_value arg = nullptr;
+    napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
+    if (argc && LDFixedOrigin) {
+        auto code = GetString(env, arg);
+        char* origin = LDFixedOrigin(code.data());
+        auto value = MakeString(env, origin);
+        std::free(origin);
+        return value;
+    }
+#endif
+    return MakeString(env, "");
+}
+
+napi_value JsResetSignalNetwork(napi_env env, napi_callback_info) {
+#ifdef LINKDESK_DIRECT_OHOS
+    if (LDResetSignalNetwork) LDResetSignalNetwork();
+#endif
+    napi_value result;
+    napi_get_undefined(env, &result);
+    return result;
+}
+
 void FixedPresenceExecute(napi_env, void* data) {
     auto* task = static_cast<AsyncData*>(data);
 #ifdef LINKDESK_DIRECT_OHOS
@@ -1927,6 +1966,20 @@ napi_value JsDirectRttMs(napi_env env, napi_callback_info) {
     return value;
 }
 
+#ifdef LINKDESK_VIDEO_LAB
+extern "C" char* LDVideoLab(int command, int network);
+napi_value JsVideoLab(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc != 2) return MakeString(env, "");
+    char* state = LDVideoLab(GetInt(env, args[0], 0), GetInt(env, args[1], 0));
+    auto result = MakeString(env, state);
+    std::free(state);
+    return result;
+}
+#endif
+
 #ifdef LINKDESK_HAP_REVIEW
 napi_value JsHapReview(napi_env env, napi_callback_info info) {
     size_t argc = 2;
@@ -1977,10 +2030,15 @@ static napi_value ModuleInit(napi_env env, napi_value exports) {
     InitCallbacks();
 
     napi_property_descriptor desc[] = {
+#ifdef LINKDESK_VIDEO_LAB
+            {"probe", nullptr, JsVideoLab, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
 #ifdef LINKDESK_HAP_REVIEW
             {"hapReview", nullptr, JsHapReview, nullptr, nullptr, nullptr, napi_default, nullptr},
 #endif
             {"probeFixedInvitation", nullptr, JsProbeFixedInvitation, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"resetSignalNetwork", nullptr, JsResetSignalNetwork, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"fixedOrigin", nullptr, JsFixedOrigin, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directStart", nullptr, JsDirectStart, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directPoll", nullptr, JsDirectPoll, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directStop", nullptr, JsDirectStop, nullptr, nullptr, nullptr, napi_default, nullptr},

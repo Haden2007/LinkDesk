@@ -16,8 +16,12 @@ import (
 )
 
 const (
-	portOffset       = 10000
-	fragmentSize     = 1000
+	portOffset   = 10000
+	fragmentSize = 1000
+	// v3 can carry a 1024-byte GameStream packet with RTP and encryption
+	// headers in one DATAGRAM. Reserve 74 bytes for QUIC overhead at MTU 1200.
+	// Fragment offsets, compact payload limits and all non-video ports stay v1/v2.
+	wholeVideoSize   = 1120
 	headerSize       = 6
 	videoPort        = 47998
 	videoStartMaxAge = 29 * time.Millisecond
@@ -31,6 +35,7 @@ var tcpPorts = [...]int{47989, 47984, 48010}
 var udpPorts = [...]int{videoPort, 47999, 48000, 48002}
 
 type clientEndpoint struct {
+	video      *videoDelivery
 	review     func(context.Context, hapManifest) bool
 	address    net.IP
 	offset     int
@@ -226,6 +231,7 @@ func acceptClients(ctx context.Context, connection *quic.Conn, listener *net.TCP
 }
 
 type media struct {
+	video   *videoDelivery
 	sockets [len(udpPorts)]*net.UDPConn
 	peers   [len(udpPorts)]mediaPeer
 }
@@ -236,7 +242,7 @@ type mediaPeer struct {
 }
 
 func openMedia(ctx context.Context, connection *quic.Conn, host bool, endpoint clientEndpoint) (*media, error) {
-	m := new(media)
+	m := &media{video: endpoint.video}
 	for index, port := range udpPorts {
 		local := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
 		var socket *net.UDPConn
@@ -291,6 +297,41 @@ type sendingFrame struct {
 	number uint32
 	sent   int
 	known  bool
+	start  time.Time
+	batch  int
+}
+
+// One batch for short pictures, at most four scheduled gaps for a larger
+// picture. Clear RTP exposes the FEC layout. Never parse encrypted payloads.
+func videoBatch(p []byte) int {
+	const minimum = 8
+	if len(p) < 32 || encryptedVideo(p) || p[0] != 0x90 {
+		return minimum
+	}
+	fec := binary.LittleEndian.Uint32(p[28:32])
+	data, percent := int(fec>>22), int((fec>>4)&255)
+	// A single small picture can fit its entire data portion in the first
+	// 16 sends. Splitting it at eight delays decoding, and one brief outage
+	// can then hit either of two bursts larger than its repair capacity.
+	// Leave any parity beyond the first batch on the normal timer.
+	if data > 0 && data <= 16 && p[27]>>6 == 0 {
+		return 16
+	}
+	shards := (data + (data*percent+99)/100) * (1 + int(p[27]>>6))
+	return max(minimum, (shards+4)/5)
+}
+
+// Anchor to encoder arrival, not the previous send. Normal upstream pacing,
+// QUIC backpressure and a late socket reader all consume the same budget.
+func (s *sendingFrame) delay(now time.Time) time.Duration {
+	if !s.known || s.sent == 0 || s.sent%s.batch != 0 {
+		return 0
+	}
+	gap := s.sent / s.batch
+	if gap > 4 {
+		return 0
+	}
+	return max(0, time.Duration(gap)*200*time.Microsecond-now.Sub(s.start))
 }
 
 func (s *sendingFrame) deadline(packet videoPacket) time.Duration {
@@ -306,7 +347,7 @@ func (s *sendingFrame) deadline(packet videoPacket) time.Duration {
 		return packet.maxAge
 	}
 	if !s.known || number != s.number {
-		*s = sendingFrame{number: number, known: true}
+		*s = sendingFrame{number: number, known: true, start: packet.arrived, batch: videoBatch(p)}
 	}
 	if packet.maxAge == videoMaxAge && s.sent < 2 {
 		return videoStartMaxAge
@@ -419,41 +460,52 @@ func enqueueVideo(queue chan videoPacket, packet videoPacket) {
 	queue <- packet
 }
 
-func (m *media) send(connection *quic.Conn, socket *net.UDPConn, index int, host bool) {
+func mediaSender(alpn string, index int, host bool, send func([]byte) error) func([]byte) bool {
 	var sequence uint32
-	compact := host && udpPorts[index] == videoPort && connection.ConnectionState().TLS.NegotiatedProtocol == paddedVideoProtocol
-	frame := make([]byte, headerSize, headerSize+fragmentSize)
+	video := host && udpPorts[index] == videoPort
+	compact := video && (alpn == paddedVideoProtocol || alpn == wholeVideoProtocol)
+	whole := video && alpn == wholeVideoProtocol
+	frame := make([]byte, headerSize, headerSize+wholeVideoSize)
 	frame[0] = byte(index)
-	sendPacket := func(packet []byte) bool {
+	return func(packet []byte) bool {
 		sequence++
 		binary.BigEndian.PutUint32(frame[1:5], sequence)
 		frame[5] = 0
 		if compact {
 			if short, ok := compactVideo(packet, frame); ok {
-				return connection.SendDatagram(short) == nil
+				return send(short) == nil
 			}
 		}
 		if len(packet) <= fragmentSize {
-			return connection.SendDatagram(append(frame, packet...)) == nil
+			return send(append(frame, packet...)) == nil
+		}
+		if whole && len(packet) <= wholeVideoSize {
+			err := send(append(frame, packet...))
+			if err == nil {
+				return true
+			}
+			var tooLarge *quic.DatagramTooLargeError
+			if !errors.As(err, &tooLarge) {
+				return false
+			}
+			// The peer can advertise a smaller limit than our transport.
+			whole = false
 		}
 		frame[5] = 1
-		if connection.SendDatagram(append(frame, packet[:fragmentSize]...)) == nil {
+		if send(append(frame, packet[:fragmentSize]...)) == nil {
 			frame[5] = 2
-			return connection.SendDatagram(append(frame, packet[fragmentSize:]...)) == nil
+			return send(append(frame, packet[fragmentSize:]...)) == nil
 		}
 		return false
 	}
+}
 
+func (m *media) send(connection *quic.Conn, socket *net.UDPConn, index int, host bool) {
+	sendPacket := mediaSender(connection.ConnectionState().TLS.NegotiatedProtocol, index, host, connection.SendDatagram)
 	if host && udpPorts[index] == videoPort {
 		queue := make(chan videoPacket, videoQueuePackets)
 		go readLiveVideo(connection.Context(), socket, queue)
-		var sending sendingFrame
-		for packet := range queue {
-			deadline := sending.deadline(packet)
-			if time.Since(packet.arrived) <= deadline && sendPacket(packet.data) {
-				sending.sent++
-			}
-		}
+		sendLiveVideo(queue, sendPacket, connection.ConnectionState().TLS.NegotiatedProtocol == wholeVideoProtocol)
 		return
 	}
 
@@ -473,6 +525,33 @@ func (m *media) send(connection *quic.Conn, socket *net.UDPConn, index int, host
 	}
 }
 
+func sendLiveVideo(queue <-chan videoPacket, sendPacket func([]byte) bool, pace bool) {
+	var sending sendingFrame
+	var resumeAfter time.Time
+	var lateWake bool
+	for packet := range queue {
+		deadline := sending.deadline(packet)
+		now := time.Now()
+		if pace && !now.Before(resumeAfter) {
+			if delay := sending.delay(now); delay > 0 {
+				time.Sleep(delay)
+				woke := time.Now()
+				// Coarse OS timers can cost more than an entire frame. Back
+				// off instead of adding the same scheduling penalty every frame.
+				overrun := woke.Sub(now) - delay
+				if overrun > 2*time.Millisecond || (lateWake && overrun > time.Millisecond) {
+					resumeAfter = woke.Add(10 * time.Second)
+				}
+				lateWake = overrun > time.Millisecond && !woke.Before(resumeAfter)
+				now = woke
+			}
+		}
+		if now.Sub(packet.arrived) <= deadline && sendPacket(packet.data) {
+			sending.sent++
+		}
+	}
+}
+
 type fragment struct {
 	sequence uint32
 	received time.Time
@@ -481,52 +560,83 @@ type fragment struct {
 	tail     int
 }
 
+type mediaDecoder struct {
+	fragments [len(udpPorts)][64]fragment
+	expanded  [2 * fragmentSize]byte
+	compact   bool
+	whole     bool
+}
+
+func newMediaDecoder(alpn string, host bool) *mediaDecoder {
+	return &mediaDecoder{
+		compact: !host && (alpn == paddedVideoProtocol || alpn == wholeVideoProtocol),
+		whole:   !host && alpn == wholeVideoProtocol,
+	}
+}
+
+// The returned payload aliases the input or scratch space until the next call.
+func (d *mediaDecoder) decode(frame []byte) (byte, []byte) {
+	if len(frame) <= headerSize || int(frame[0]) >= len(udpPorts) {
+		return 0, nil
+	}
+	index, kind, payload := frame[0], frame[5], frame[headerSize:]
+	if kind == 0 {
+		if len(payload) > fragmentSize && (!d.whole || udpPorts[index] != videoPort || len(payload) > wholeVideoSize) {
+			return 0, nil
+		}
+		return index, payload
+	}
+	if len(payload) > fragmentSize || kind > zeroTailVideo {
+		return 0, nil
+	}
+	if kind == zeroTailVideo {
+		if !d.compact || udpPorts[index] != videoPort {
+			return 0, nil
+		}
+		data, _ := expandVideo(payload, d.expanded[:])
+		return index, data
+	}
+	if kind == 1 && len(payload) != fragmentSize {
+		return 0, nil
+	}
+	sequence := binary.BigEndian.Uint32(frame[1:5])
+	slot := &d.fragments[index][sequence%64]
+	now := time.Now()
+	// A late half must not evict a more recent packet in the same slot.
+	// Signed subtraction also handles uint32 sequence wraparound.
+	if now.Sub(slot.received) > 300*time.Millisecond || int32(sequence-slot.sequence) > 0 {
+		slot.sequence, slot.received, slot.head, slot.tail = sequence, now, false, 0
+	} else if slot.sequence != sequence || (!slot.head && slot.tail == 0) {
+		return 0, nil // older sequence or an already completed pair
+	}
+	if kind == 1 {
+		copy(slot.data[:fragmentSize], payload)
+		slot.head = true
+	} else {
+		copy(slot.data[fragmentSize:], payload)
+		slot.tail = len(payload)
+	}
+	if !slot.head || slot.tail == 0 {
+		return 0, nil
+	}
+	packet := slot.data[:fragmentSize+slot.tail]
+	slot.head, slot.tail = false, 0
+	return index, packet
+}
+
 func (m *media) receive(ctx context.Context, connection *quic.Conn, host bool) {
-	// Recent fragments occupy fixed-size slots. A missing datagram is dropped,
-	// without delaying subsequent video or control packets.
-	var fragments [len(udpPorts)][64]fragment
-	var expanded [2 * fragmentSize]byte
-	compact := !host && connection.ConnectionState().TLS.NegotiatedProtocol == paddedVideoProtocol
+	decoder := newMediaDecoder(connection.ConnectionState().TLS.NegotiatedProtocol, host)
 	for {
 		frame, err := connection.ReceiveDatagram(ctx)
 		if err != nil {
 			return
 		}
-		if len(frame) <= headerSize || len(frame) > headerSize+fragmentSize || int(frame[0]) >= len(udpPorts) || frame[5] > zeroTailVideo {
+		index, payload := decoder.decode(frame)
+		if payload == nil {
 			continue
 		}
-		index, payload := frame[0], frame[headerSize:]
-		if kind := frame[5]; kind == zeroTailVideo {
-			if !compact || udpPorts[index] != videoPort {
-				continue
-			}
-			var ok bool
-			payload, ok = expandVideo(payload, expanded[:])
-			if !ok {
-				continue
-			}
-		} else if kind != 0 {
-			sequence := binary.BigEndian.Uint32(frame[1:5])
-			slot := &fragments[index][sequence%64]
-			now := time.Now()
-			if slot.sequence != sequence || now.Sub(slot.received) > 300*time.Millisecond {
-				slot.sequence, slot.received, slot.head, slot.tail = sequence, now, false, 0
-			}
-			if kind == 1 {
-				if len(payload) != fragmentSize {
-					continue
-				}
-				copy(slot.data[:fragmentSize], payload)
-				slot.head = true
-			} else {
-				copy(slot.data[fragmentSize:], payload)
-				slot.tail = len(payload)
-			}
-			if !slot.head || slot.tail == 0 {
-				continue
-			}
-			payload = slot.data[:fragmentSize+slot.tail]
-			slot.head, slot.tail = false, 0
+		if !host && m.video != nil && udpPorts[index] == videoPort {
+			m.video.record(binary.BigEndian.Uint32(frame[1:5]))
 		}
 		if host {
 			_, _ = m.sockets[index].Write(payload)

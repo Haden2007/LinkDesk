@@ -18,3 +18,13 @@ Windows 0.6.42 继续应用 `windows-host-burst-protection.patch`。120 FPS 客�
 Windows 0.6.43 使用与本机已验证的 0.6.41 相同的主机编码程序和纠错配置。构建此版本时，主机应用截至 `windows-host-video-transport.patch` 的补丁。新的普通视频帧起发期限实现在 `tools/p2p/forward.go`，由 Windows 直连转发进程执行。
 
 构建 Windows 0.6.63 的主机时，在上述主机补丁基础上应用 `windows-host-qsv-high-refresh.patch`。120 FPS 及以上的 Quick Sync HEVC 串流会在自动模式下尝试 `veryfast`，手动设置的预设优先。
+
+构建 Windows 0.6.68 主机时，按顺序应用 `windows-host-branding.patch`、`windows-host-video-transport.patch`、`windows-host-burst-protection.patch`、`windows-host-qsv-high-refresh.patch` 和 `windows-host-adaptive-rate.patch`。最后一个补丁依赖逐帧纠错反馈，客户端需主动请求动态码率。详见[适用范围与验证记录](../docs/LinkDesk-0.6.68.md)。
+
+在支持 Intel Quick Sync HEVC 的 Windows 电脑上，将 MinGW UCRT64 的 bin 目录加入 PATH，在项目根目录执行以下脚本。HostSource 指向应用补丁后的主机源码，Ffmpeg 指向含 include 和 lib 的主机构建依赖目录。脚本运行反馈逻辑测试和合成视频编码测试，不采集桌面。
+
+```powershell
+.\tools\video-lab\Test-QuickSync.ps1 -HostSource $hostSource -Ffmpeg $ffmpegRoot -Compiler g++.exe
+```
+
+Windows 0.6.76 客户端在品牌和直连补丁之后应用 `windows-client-adaptive-rate.patch`，补丁同时修改 Qt 参数解析与 moonlight-common-c 子模块。重新编译两个组件，使用 `-PatchedStreamer` 指定新生成的 LinkDeskStream.exe。Android 目录已包含动态码率改动，无需重复应用补丁。

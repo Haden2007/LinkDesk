@@ -5,7 +5,7 @@
                 <shape><solid android:color="#B94812" /><corners android:radius="9dp" /></shape>
             </item>
             <item>
-                <shape><solid android:color="#49464D" /><corners android:radius="9dp" /></shape>
+                <shape><solid android:color="#525055" /><corners android:radius="9dp" /></shape>
             </item>
         </selector>
     </item>

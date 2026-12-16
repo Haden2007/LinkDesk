@@ -49,8 +49,9 @@ internal sealed class DeviceEditor : Form
         fields.Controls.Add(message, 0, 5);
         fields.SetColumnSpan(message, 2);
 
-        var save = new Button { Text = T("保存"), AutoSize = true };
-        var cancel = new Button { Text = T("取消"), DialogResult = DialogResult.Cancel, AutoSize = true };
+        var save = MainWindow.StyledButton(T("保存"), primary: true);
+        var cancel = MainWindow.StyledButton(T("取消"));
+        cancel.DialogResult = DialogResult.Cancel;
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true };
         actions.Controls.AddRange([save, cancel]);
         fields.Controls.Add(actions, 0, 6);

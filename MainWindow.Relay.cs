@@ -64,7 +64,7 @@ internal sealed partial class MainWindow
             RelayAction(T("生成连接码"), async () => await RunAsync(async () =>
             {
                 if (RemoteConnections.GetHostServiceStatus() != ServiceControllerStatus.Running)
-                    throw new InvalidOperationException(T("请先在「远程协助」启动被控服务。"));
+                    throw new InvalidOperationException(T("请先在「远程连接」开启「允许被控」。"));
                 display.Text = await relay.ShareAsync();
                 notice.Text = T("连接码已生成。请只分享给你信任的人。");
             }), primary: true),
@@ -92,7 +92,7 @@ internal sealed partial class MainWindow
                 var profile = await relay.OpenAsync(input.Text);
                 var target = new RemoteDevice(T("中继设备"), RelayConnections.VisitorAddress, "Desktop", "", "255.255.255.255");
                 RelayConnections.LaunchStreamer(profile,
-                    RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked));
+                    RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate));
                 notice.Text = T("中继已建立，正在打开远程桌面。");
             })));
         var configure = RelayAction(T("导入中继配置"), async () => await RunAsync(() =>

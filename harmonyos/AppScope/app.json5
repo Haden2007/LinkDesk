@@ -5,7 +5,7 @@
     "versionCode": 159,
     "versionName": "0.1.59",
     "buildVersion": "0.1.59",
-    "icon": "$media:linkdesk",
+    "icon": "$media:linkdesk_launcher",
     "label": "$string:app_name"
   }
 }

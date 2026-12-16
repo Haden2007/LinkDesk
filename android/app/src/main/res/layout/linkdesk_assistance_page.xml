@@ -23,8 +23,9 @@
                     android:layout_width="wrap_content" android:layout_height="48dp"
                     android:text="@string/linkdesk_recent_connections" />
             </LinearLayout>
+            <Button android:id="@+id/linkdeskAssistanceScan" style="@style/LinkDeskScanButton" />
             <EditText android:id="@+id/linkdeskAssistanceCode" style="@style/LinkDeskConnectionInput"
-                android:layout_marginTop="0dp" />
+                android:layout_marginTop="10dp" />
             <Button android:id="@+id/linkdeskAssistanceConnect" style="@style/LinkDeskConnectButton"
                 android:text="@string/linkdesk_assistance_start" />
             <Button android:id="@+id/linkdeskAssistanceRelay" style="@style/LinkDeskTextAction"

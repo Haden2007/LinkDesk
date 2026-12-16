@@ -4,7 +4,7 @@ namespace LinkDesk;
 
 internal sealed partial class MainWindow
 {
-    private Panel BuildTutorialPage(Panel hostPage, Panel networkPage)
+    private Panel BuildTutorialPage()
     {
         var cards = new TableLayoutPanel
         {
@@ -24,22 +24,16 @@ internal sealed partial class MainWindow
             cards.Controls.Add(Spacer(12));
         }
 
-        Section("准备被控电脑",
-            "在要控制的 Windows 电脑打开 LinkDesk，进入「远程协助」，开启接收连接。首次使用时，点「本机管理」设置被控端的管理凭据。");
-        Section("电脑连电脑",
-            "两端无法直接访问本机邀请端口时，在被控电脑「设置 → 共享信令」填写已部署的服务地址。生成新的固定设备邀请，主控输入 LD-F 码一次。两端只向信令服务交换连接参数，画面仍走 UDP 直连。",
-            "未配置共享信令时，固定设备邀请使用被控电脑自己的地址。主控需要能访问该地址的 TCP 48108 端口。首次输入邀请并进入桌面，以后可从「全部设备」直接进入。",
-            "两台电脑在同一个网络时，在主控电脑的「全部设备」中添加对方的本机地址，打开设备并选择「首次配对」。",
-            "被控电脑在「异地连接 → 接收直连」生成 IPv4 邀请。主控电脑在「使用连接码」输入邀请，再点「连接对方」。");
-        Section("手机连电脑",
-            "手机和电脑连同一个 Wi-Fi 时，在 Android 版 LinkDesk 点「添加设备」，填写被控电脑的本机地址。",
-            "在鸿蒙手机或平板的「我的设备」点加号，输入电脑生成的邀请。Android 用户可在首页点「输入连接码」。");
-        Section("确认配对并进入桌面",
-            "首次配对时，把主控端显示的 PIN 输入被控电脑的「远程协助 → 配对验证」。配对完成后，在主控端点「进入桌面」或「进入远程桌面」。",
-            "LD4 邀请需要把主控端生成的确认码导入被控电脑，再点「确认连接」。配置信令服务后，LD-D 邀请会自动交换参数。");
-        cards.Controls.Add(Row(Action(T("远程协助"), () => Navigate(hostPage)),
-            Action(T("异地连接"), () => Navigate(networkPage), primary: true)));
+        Section("邀请手机或平板",
+            "打开「远程连接」，开启「允许被控」。点「邀请连接」，首次使用时生成连接码。",
+            "在鸿蒙 LinkDesk 的「我的设备」点加号扫码。也可以把连接码粘贴到另一台设备。");
+        Section("连接其他电脑",
+            "在「远程连接」粘贴对方的连接码，按回车。配对后，从「全部设备」选择电脑即可再次连接。");
+        Section("管理邀请",
+            "只向可信设备提供连接码。关闭二维码后，连接码依然有效。要停止使用当前邀请，请在邀请窗口撤销。",
+            "在邀请窗口展开「文件与剪贴板」，选择要共享的内容或允许接收。");
+        cards.Controls.Add(Row(Action(T("远程连接"), () => Navigate(assistancePage), primary: true)));
 
-        return Page(T("新手教程"), cards);
+        return Page(T("使用说明"), cards);
     }
 }

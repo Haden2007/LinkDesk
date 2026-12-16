@@ -28,9 +28,24 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"slices"
 	"time"
 	"unsafe"
 )
+
+// Keep a separate HTTP pool. The primary may have reached TCP but stalled
+// before getting a usable response. Re-resolve on the app's default network
+// in the selected order, preserving TLS verification by hostname.
+func newMobileSignalBackup(reverse bool) *http.Transport {
+	t := fixedSignalFamily("tcp4")
+	t.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+		bounded, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		return dialHarmonySignal(bounded, "tcp4", address, reverse)
+	}
+	return t
+}
 
 func fixedSignalDial(family string) func(context.Context, string, string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
@@ -45,7 +60,7 @@ func fixedSignalDial(family string) func(context.Context, string, string) (net.C
 			return conn, err
 		}
 		physical, cancel := context.WithTimeout(ctx, 4*time.Second)
-		conn, err = dialHarmonySignal(physical, family, address)
+		conn, err = dialHarmonySignal(physical, family, address, false)
 		cancel()
 		if err == nil || ctx.Err() != nil {
 			return conn, err
@@ -54,7 +69,7 @@ func fixedSignalDial(family string) func(context.Context, string, string) (net.C
 	}
 }
 
-func dialHarmonySignal(ctx context.Context, family, address string) (net.Conn, error) {
+func dialHarmonySignal(ctx context.Context, family, address string, reverse bool) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
@@ -73,6 +88,9 @@ func dialHarmonySignal(ctx context.Context, family, address string) (net.Conn, e
 	}
 	if len(candidates) == 0 {
 		return nil, errors.New("HarmonyOS default network returned no signaling address")
+	}
+	if reverse {
+		slices.Reverse(candidates)
 	}
 	dialer := net.Dialer{
 		KeepAlive: 30 * time.Second,

@@ -33,6 +33,7 @@ const (
 	stunServer          = "stun:stun.cloudflare.com:3478"
 	protocol            = "linkdesk-direct-v1"
 	paddedVideoProtocol = "linkdesk-direct-v2"
+	wholeVideoProtocol  = "linkdesk-direct-v3"
 	offer               = "LD4-O-"
 	answer              = "LD4-A-"
 	offer6              = "LD6P-O-"
@@ -226,7 +227,10 @@ func runSession(parent context.Context, host, ipv6 bool, lines <-chan string, em
 	return exchangeSession(parent, host, ipv6, lines, emit, endpoint, invitation, signaling)
 }
 
+var errAnswerReceiptUnknown = errors.New("answerReceiptUnknown")
+
 func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan string, emit reporter, endpoint clientEndpoint, invitation string, signaling *signalClient) error {
+	receiptPending := false
 	var remote ticket
 	var firstCode string
 	var err error
@@ -346,9 +350,15 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 		if signaling == nil {
 			emit("answer", response)
 		} else if err := signaling.publish(parent, "answer", response); err != nil {
-			return err
+			if !signaling.fixed || !errors.Is(err, errAnswerReceiptUnknown) || parent.Err() != nil {
+				return err
+			}
+			// Keep the original ICE credentials alive for the rest of the
+			// mobile setup budget. Only the pinned peer can confirm delivery.
+			receiptPending = true
+			emit("starting", "confirm")
 		}
-		if endpoint.onChecking != nil {
+		if !receiptPending && endpoint.onChecking != nil {
 			endpoint.onChecking()
 		}
 	}
@@ -366,6 +376,9 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 		return err
 	}
 	defer connection.CloseWithError(0, "")
+	if receiptPending && endpoint.onChecking != nil {
+		endpoint.onChecking()
+	}
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	if host {
@@ -649,7 +662,7 @@ func connect(parent context.Context, agent *ice.Agent, host bool, network ice.Ne
 
 func directTLSConfig(cert tls.Certificate, peerPin [sha256.Size]byte, host bool) *tls.Config {
 	tlsConfig := &tls.Config{
-		Certificates: []tls.Certificate{cert}, NextProtos: []string{paddedVideoProtocol, protocol}, MinVersion: tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert}, NextProtos: []string{wholeVideoProtocol, paddedVideoProtocol, protocol}, MinVersion: tls.VersionTLS13,
 		// Pin the peer's exact per-session certificate from the exchanged code.
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
 			if len(raw) == 1 {

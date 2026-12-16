@@ -61,7 +61,7 @@ public class SeekBarPreference extends DialogPreference
         }
 
         // Get default, min, and max seekbar values
-        defaultValue = attrs.getAttributeIntValue(ANDROID_SCHEMA_URL, "defaultValue", PreferenceConfiguration.getDefaultBitrate(context));
+        defaultValue = attrs.getAttributeIntValue(ANDROID_SCHEMA_URL, "defaultValue", PreferenceConfiguration.DEFAULT_BITRATE_KBPS);
         maxValue = attrs.getAttributeIntValue(ANDROID_SCHEMA_URL, "max", 100);
         minValue = attrs.getAttributeIntValue(SEEKBAR_SCHEMA_URL, "min", 1);
         stepSize = attrs.getAttributeIntValue(SEEKBAR_SCHEMA_URL, "step", 1);
@@ -75,7 +75,7 @@ public class SeekBarPreference extends DialogPreference
         TextView value = view.findViewById(R.id.linkdeskPreferenceValue);
         if (value != null) {
             value.setText(context.getString(R.string.linkdesk_settings_bitrate_value,
-                    getPersistedInt(PreferenceConfiguration.getDefaultBitrate(context))));
+                    getPersistedInt(PreferenceConfiguration.DEFAULT_BITRATE_KBPS)));
         }
     }
 

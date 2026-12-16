@@ -86,6 +86,7 @@ typedef struct _STREAM_CONFIGURATION {
     // If specified, sets the encoder color range to the provided COLOR_RANGE_*
     // option (listed above). If not set, the encoder will default to Limited.
     int colorRange;
+    int linkdeskAdaptiveRate;
 
     // Specifies the data streams where encryption may be enabled if supported
     // by the host PC. Ideally, you would pass ENCFLG_ALL to encrypt everything

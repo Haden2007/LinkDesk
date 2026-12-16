@@ -210,6 +210,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private FrameLayout computerKeyboardContainer;
     private ComputerKeyboardView computerKeyboard;
     private Switch viewOnlyToggle;
+    private boolean applyingQuality;
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (applyingQuality) {
+            state.putBoolean("qualityViewOnly", viewOnlyToggle.isChecked());
+            state.putBoolean("qualityMuted", !findViewById(R.id.linkdeskStreamSound).isSelected());
+            state.putBoolean("qualityStretch", prefConfig.stretchVideo);
+        }
+    }
     private Switch nativeTouchToggle;
     private Switch virtualMouseToggle;
     private Switch streamStatsToggle;
@@ -290,6 +301,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Read the stream preferences
         prefConfig = PreferenceConfiguration.readPreferences(this);
+        if (savedInstanceState != null) {
+            prefConfig.stretchVideo = savedInstanceState.getBoolean("qualityStretch", prefConfig.stretchVideo);
+        }
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
 
         // Enter landscape unless we're on a square screen
@@ -405,7 +419,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     : ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
         });
         View sound = findViewById(R.id.linkdeskStreamSound);
-        sound.setSelected(true);
+        sound.setSelected(savedInstanceState == null || !savedInstanceState.getBoolean("qualityMuted"));
         sound.setOnClickListener(view -> {
             view.setSelected(!view.isSelected());
             audioRenderer.setMuted(!view.isSelected());
@@ -678,6 +692,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setAudioConfiguration(prefConfig.audioConfiguration)
                 .setColorSpace(decoderRenderer.getPreferredColorSpace())
                 .setColorRange(decoderRenderer.getPreferredColorRange())
+                .setAdaptiveRate(prefConfig.adaptiveRate)
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
                 .build();
 
@@ -704,6 +719,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         createTouchContexts();
         audioRenderer = new AndroidAudioRenderer(this, prefConfig.enableAudioFx);
+        audioRenderer.setMuted(!sound.isSelected());
 
         if (prefConfig.onscreenController) {
             // create virtual onscreen controller
@@ -714,7 +730,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             virtualController.show();
         }
 
-        if (getIntent().getBooleanExtra(EXTRA_RESUME_VIEW_ONLY, false)) {
+        boolean resumeViewOnly = getIntent().getBooleanExtra(EXTRA_RESUME_VIEW_ONLY, false);
+        if (savedInstanceState != null ? savedInstanceState.getBoolean("qualityViewOnly", resumeViewOnly) : resumeViewOnly) {
             viewOnlyToggle.setChecked(true);
         }
 
@@ -1295,7 +1312,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onStop() {
         super.onStop();
-        if (resumeOnStop && !isChangingConfigurations() && !isHidingOverlays) {
+        if (resumeOnStop && !applyingQuality && !isChangingConfigurations() && !isHidingOverlays) {
             PcView.suspendDesktop(this, viewOnlyToggle.isChecked());
         }
         resumeOnStop = false;
@@ -1313,7 +1330,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             displayedFailureDialog = true;
             stopConnection();
 
-            if (prefConfig.enableLatencyToast) {
+            if (!applyingQuality && prefConfig.enableLatencyToast) {
                 int averageEndToEndLat = decoderRenderer.getAverageEndToEndLatency();
                 int averageDecoderLat = decoderRenderer.getAverageDecoderLatency();
                 String message = null;
@@ -1365,7 +1382,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
-        finish();
+        // Keep the original intent and tunnel only for our requested recreation.
+        // A normal background/exit while waiting for stop still finishes.
+        if (!applyingQuality || !isChangingConfigurations()) finish();
     }
 
     private void setViewOnly(boolean enabled) {
@@ -1452,6 +1471,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (expanded) cancelScreenTouches();
         findViewById(R.id.linkdeskToolScrim).setVisibility(expanded ? View.VISIBLE : View.GONE);
         toolRail.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        if (virtualMouse != null) virtualMouse.setRailVisible(expanded);
         toolsToggle.setVisibility(expanded ? View.GONE : View.VISIBLE);
         if (!expanded) showOperations(false);
         toolsToggle.setSelected(expanded);
@@ -1482,6 +1502,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             String label = getString(title);
             back.setText(getString(R.string.linkdesk_stream_section_title, label));
             back.setContentDescription(getString(R.string.linkdesk_back) + ", " + label);
+        }
+        if (section == R.id.linkdeskDisplayPage) {
+            new StreamQualityPanel(findViewById(R.id.linkdeskQualityControls), prefConfig,
+                    (size, fps, rate, auto) -> {
+                        if (!connected || applyingQuality || isFinishing() || isHidingOverlays) return;
+                        applyingQuality = true;
+                        PreferenceConfiguration.saveStreamQuality(this, size, fps, rate, auto);
+                        cancelScreenTouches();
+                        setToolsExpanded(false);
+                        displayedFailureDialog = true;
+                        decoderRenderer.prepareForStop();
+                        stopConnection();
+                    });
         }
         operationPanel.scrollTo(0, 0);
     }
@@ -2845,6 +2878,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             new Thread() {
                 public void run() {
                     conn.stop();
+                    if (applyingQuality) {
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) recreate();
+                        });
+                    }
                 }
             }.start();
         }

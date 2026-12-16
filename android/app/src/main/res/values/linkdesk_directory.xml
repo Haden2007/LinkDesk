@@ -105,7 +105,7 @@
         <item name="android:textSize">11sp</item>
     </style>
     <style name="LinkDeskStreamTile" parent="LinkDeskStreamAction">
-        <item name="android:layout_width">76dp</item>
+        <item name="android:layout_width">68dp</item>
         <item name="android:layout_height">68dp</item>
         <item name="android:layout_marginEnd">6dp</item>
         <item name="android:background">@drawable/linkdesk_stream_choice</item>
@@ -199,4 +199,29 @@
     <string name="linkdesk_stream_network_warning">Network quality warnings</string>
     <string name="linkdesk_stream_lock">Lock computer</string>
     <string name="linkdesk_stream_section_title">‹  %1$s</string>
+    <string name="linkdesk_quality_size">Resolution</string>
+    <string name="linkdesk_quality_fps">Frame rate</string>
+    <string name="fps_144" translatable="false">144 FPS</string>
+    <string name="linkdesk_quality_range">Above 60 Mbps the host uses the requested target.</string>
+    <string name="linkdesk_quality_rate">Fixed bitrate</string>
+    <string name="linkdesk_quality_limit">Bitrate limit</string>
+    <string name="linkdesk_quality_auto">Adaptive bitrate</string>
+    <string name="linkdesk_quality_hint">Supported hosts reduce bitrate on weak networks and raise it as the link recovers.</string>
+    <string name="linkdesk_quality_apply">Apply and reconnect</string>
+    <string name="linkdesk_scan_title">Scan QR code</string>
+    <string name="linkdesk_scan_hint">Scan the QR code shown under Invite on the computer.</string>
+    <string name="linkdesk_scan_pick">Choose image</string>
+    <string name="linkdesk_scan_permit">Enable camera</string>
+    <string name="linkdesk_scan_denied">Camera unavailable. Choose a screenshot or paste the code on the previous screen.</string>
+    <string name="linkdesk_scan_invalid">Not a LinkDesk invitation. Try the QR code shown on the computer.</string>
+    <string name="linkdesk_scan_reading">Reading image…</string>
+    <string name="linkdesk_scan_error">The image could not be opened. Choose a QR screenshot.</string>
+    <string name="linkdesk_scan_busy">A connection is already in progress. Please try again shortly.</string>
+    <style name="LinkDeskScanButton" parent="LinkDeskTextAction">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_marginTop">10dp</item>
+        <item name="android:background">@drawable/linkdesk_tinted_button</item>
+        <item name="android:text">@string/linkdesk_scan_title</item>
+    </style>
 </resources>

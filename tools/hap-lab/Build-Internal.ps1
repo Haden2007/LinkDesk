@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Studio,
     [Parameter(Mandatory)][string]$Stage,
     [ValidateRange(160,199)][int]$Code = 160,
-    [string]$ReviewNative
+    [string]$ReviewNative,
+    [switch]$VideoLab
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..\harmonyos").Path
@@ -49,6 +50,22 @@ if ($ReviewNative) {
     $types = "$main\cpp\types\libmoonbridge\Index.d.ts"
     (Get-Content -LiteralPath $types -Raw).Replace('export interface MoonBridgeModule {', "export interface MoonBridgeModule {`n  hapReview(op: number, value: string): string;") |
         Set-Content -LiteralPath $types -Encoding utf8
+}
+$hasLab = Select-String -LiteralPath "$Stage\entry\libs\arm64-v8a\liblinkdesk_direct.h" -Pattern 'LDVideoLab' -Quiet
+if ($hasLab -ne [bool]$VideoLab) { throw 'Diagnostic library and VideoLab option must match.' }
+if ($VideoLab) {
+    $pages.src += 'pages/VideoLabPage'
+    Copy-Item -LiteralPath "$PSScriptRoot\..\video-lab\Tablet.ets" -Destination "$main\ets\pages\VideoLabPage.ets"
+    Add-Content -LiteralPath "$main\cpp\CMakeLists.txt" -Value "`ntarget_compile_definitions(moonbridge PRIVATE LINKDESK_VIDEO_LAB)"
+    $types = "$main\cpp\types\libmoonbridge\Index.d.ts"
+    (Get-Content -LiteralPath $types -Raw).Replace('export interface MoonBridgeModule {', "export interface MoonBridgeModule {`n  probe(command: number, network: number): string;") |
+        Set-Content -LiteralPath $types -Encoding utf8
+    $index = "$main\ets\pages\Index.ets"
+    $body = Get-Content -LiteralPath $index -Raw -Encoding utf8
+    $button = "Button('诊断').fontSize(12)"
+    if ($body.Split($button, [StringSplitOptions]::None).Length -ne 2) { throw 'Check video test button location.' }
+    $body.Replace($button, "Button('传输测试').fontSize(12).height(30).onClick(() => { router.pushUrl({ url: 'pages/VideoLabPage' }); })`n      $button") |
+        Set-Content -LiteralPath $index -Encoding utf8
 }
 $pages | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $routes -Encoding utf8
 $settings = "$main\ets\pages\SettingsPage.ets"

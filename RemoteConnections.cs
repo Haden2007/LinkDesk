@@ -3,7 +3,6 @@ using static LinkDesk.UiText;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.ServiceProcess;
 using System.Text.Json;
@@ -26,19 +25,15 @@ internal sealed record StreamPreset(string Id, string Name, string Resolution, s
 
 internal sealed record ConnectionCheck(bool Reachable, long ElapsedMilliseconds);
 
-internal sealed record LocalAddress(IPAddress Address, string Adapter, bool HasGateway, bool IsPhysical)
-{
-    public override string ToString() => $"{Address}   {Adapter}";
-}
-
 internal sealed record LocalSettings
 {
     private static readonly string PathToSettings = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LinkDesk", "devices.json");
 
     public List<RemoteDevice> Devices { get; set; } = [];
-    public string? MoonlightPath { get; set; }
     public string? StreamPresetId { get; init; }
+    public bool AdaptiveRate { get; init; } = true;
+    public DesktopQuality? CustomQuality { get; init; }
     public bool PlayAudioOnHost { get; init; } = true;
 
     public static LocalSettings Load()
@@ -75,12 +70,6 @@ internal static class RemoteConnections
     private const string SunshineServiceName = "SunshineService";
     private const string LinkDeskHostServiceName = "LinkDeskHostService";
     private const string ServicesRegistry = @"SYSTEM\CurrentControlSet\Services\";
-    public const string SunshineDownload = "https://sunshine.lizardbyte.dev/";
-    public const string SunshineWeb = "https://localhost:47990/";
-    public const string MoonlightDownload = "https://moonlight-stream.org/#downloads";
-    public const string MoonlightAndroid = "https://github.com/moonlight-stream/moonlight-android/releases/latest";
-    public const string MoonlightApple = "https://apps.apple.com/app/moonlight-game-streaming/id1000551566";
-    public const string MoonlightGuide = "https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide";
 
     public static ServiceControllerStatus? GetHostServiceStatus()
     {
@@ -204,42 +193,23 @@ internal static class RemoteConnections
     private static bool IsGlobalIPv6(IPAddress address) => address.AddressFamily == AddressFamily.InterNetworkV6 &&
         (address.GetAddressBytes()[0] & 0xe0) == 0x20;
 
-    public static string? FindMoonlight(string? preferredPath)
+    public static string? FindStreamer()
     {
-        if (File.Exists(preferredPath)) return preferredPath;
-        var bundled = Path.Combine(AppContext.BaseDirectory, "stream", "LinkDeskStream.exe");
-        if (File.Exists(bundled)) return bundled;
-
-        foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
-        {
-            using var key = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\Moonlight.exe");
-            if (key?.GetValue(null) is string path && File.Exists(path)) return path;
-        }
-
-        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
-        {
-            var path = Path.Combine(Environment.GetFolderPath(folder), "Moonlight Game Streaming", "Moonlight.exe");
-            if (File.Exists(path)) return path;
-        }
-
-        return null;
+        var path = Path.Combine(AppContext.BaseDirectory, "stream", "LinkDeskStream.exe");
+        return File.Exists(path) ? path : null;
     }
 
-    public static void Open(string destination)
-    {
-        using var process = Process.Start(new ProcessStartInfo(destination) { UseShellExecute = true });
-    }
-
-    public static void LaunchMoonlight(string path, params string[] args)
+    public static void LaunchStreamer(string path, params string[] args)
     {
         var start = new ProcessStartInfo(path) { WorkingDirectory = Path.GetDirectoryName(path)! };
         foreach (var argument in args) start.ArgumentList.Add(argument);
         DesktopStreams.Start(start);
     }
 
-    public static string[] StreamArguments(RemoteDevice device, StreamPreset preset, bool desktopMouse, bool playAudioOnHost) =>
+    public static string[] StreamArguments(RemoteDevice device, StreamPreset preset, bool desktopMouse, bool playAudioOnHost, bool adaptiveRate) =>
     [
         "stream", "--resolution", preset.Resolution, "--fps", preset.Fps, "--bitrate", preset.Bitrate,
+        adaptiveRate ? "--adaptive-rate" : "--no-adaptive-rate",
         desktopMouse ? "--absolute-mouse" : "--no-absolute-mouse",
         playAudioOnHost ? "--audio-on-host" : "--no-audio-on-host", "--", device.Address, device.App
     ];
@@ -282,24 +252,4 @@ internal static class RemoteConnections
         using var udp = new UdpClient { EnableBroadcast = true };
         await udp.SendAsync(packet, new IPEndPoint(IPAddress.Parse(device.Broadcast), 9));
     }
-
-    public static LocalAddress[] LocalAddresses() => NetworkInterface.GetAllNetworkInterfaces()
-        .Where(adapter => adapter.OperationalStatus == OperationalStatus.Up && adapter.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel or NetworkInterfaceType.Ppp)
-            && adapter.GetPhysicalAddress().GetAddressBytes().Length > 0)
-        .SelectMany(adapter =>
-        {
-            var configuration = adapter.GetIPProperties();
-            var physical = adapter.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 ||
-                adapter.NetworkInterfaceType == NetworkInterfaceType.Ethernet && !adapter.Description.Contains("virtual", StringComparison.OrdinalIgnoreCase);
-            return configuration.UnicastAddresses
-                .Where(entry => IsGlobalIPv6(entry.Address) || entry.Address.AddressFamily == AddressFamily.InterNetwork &&
-                    !IPAddress.IsLoopback(entry.Address) && entry.Address.GetAddressBytes() is not [169, 254, _, _])
-                .Select(entry => new LocalAddress(entry.Address, adapter.Name,
-                    configuration.GatewayAddresses.Any(gateway => gateway.Address.AddressFamily == entry.Address.AddressFamily &&
-                        !gateway.Address.Equals(IPAddress.Any) && !gateway.Address.Equals(IPAddress.IPv6Any)), physical));
-        })
-        .OrderByDescending(address => address.HasGateway)
-        .ThenByDescending(address => address.IsPhysical)
-        .ThenByDescending(address => address.Address.AddressFamily == AddressFamily.InterNetwork)
-        .Distinct().ToArray();
 }

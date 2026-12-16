@@ -387,12 +387,13 @@ struct SettingsPage {
   @StorageLink('streamWidth') streamWidth: number = 1280;
   @StorageLink('streamHeight') streamHeight: number = 800;
   @StorageLink('streamFps') streamFps: number = 60;
-  @StorageLink('streamBitrate') streamBitrate: number = 10000;
+  @StorageLink('streamBitrate') streamBitrate: number = 30000;
   @StorageLink('videoCodec') videoCodec: number = 0;
   @StorageLink('showPerf') showPerf: boolean = true;
   @StorageLink('settingsDialogMode') settingsDialogMode: boolean = false;
   @StorageLink('useVirtualDisplay') useVirtualDisplay: boolean = false;
   @StorageLink('adaptiveBitrate') adaptiveBitrate: boolean = true;
+  @StorageLink('streamAutoRate') liveRateControl: boolean = true;
   @StorageLink('audioConfig') audioConfig: number = 0x302CA;
   @StorageLink('gamepadEnabled') gamepadEnabled: boolean = false;
   @StorageLink('gamepadMode') gamepadMode: number = 0;
@@ -790,7 +791,7 @@ struct SettingsPage {
               })
               Divider().color($r('app.color.app_divider'))
               Row() {
-                Text('视频码率').fontSize(15).fontColor($r('app.color.app_text')).layoutWeight(1)
+                Text(this.liveRateControl ? '码率上限' : '固定码率').fontSize(15).fontColor($r('app.color.app_text')).layoutWeight(1)
                 Text(this.streamBitrate.toString() + ' kbps').fontSize(14).fontColor($r('app.color.app_text_dim')).margin({ right: 8 })
                 Text('>').fontSize(16).fontColor($r('app.color.app_text_dim'))
               }
@@ -839,25 +840,9 @@ struct SettingsPage {
             (this.resPreset === 'native' ? ('（原生屏 ' + this.nativeW.toString() + '×' + this.nativeH.toString() + '，点击原生可调整比例）') : ''))
             .fontSize(11).fontColor($r('app.color.app_text_dim')).width('100%')
 
-          Text('帧率').fontSize(14).fontColor($r('app.color.app_text_dim')).width('100%')
-          Row({ space: 8 }) {
-            Button('30').layoutWeight(1).backgroundColor(this.streamFps === 30 ? $r('app.color.app_primary') : $r('app.color.app_button_bg')).onClick(() => {
-              this.streamFps = 30;
-            })
-            Button('60').layoutWeight(1).backgroundColor(this.streamFps === 60 ? $r('app.color.app_primary') : $r('app.color.app_button_bg')).onClick(() => {
-              this.streamFps = 60;
-            })
-            Button('90').layoutWeight(1).backgroundColor(this.streamFps === 90 ? $r('app.color.app_primary') : $r('app.color.app_button_bg')).onClick(() => {
-              this.streamFps = 90;
-            })
-            Button('120').layoutWeight(1).backgroundColor(this.streamFps === 120 ? $r('app.color.app_primary') : $r('app.color.app_button_bg')).onClick(() => {
-              this.streamFps = 120;
-            })
-            Button('144').layoutWeight(1).backgroundColor(this.streamFps === 144 ? $r('app.color.app_primary') : $r('app.color.app_button_bg')).onClick(() => {
-              this.streamFps = 144;
-            })
-          }
-          .width('100%')
+          Button('帧率    ' + this.streamFps.toString() + ' FPS   ﹀').width('100%')
+            .backgroundColor($r('app.color.app_button_bg')).fontColor($r('app.color.app_text'))
+            .onClick(() => { this.openPicker('fps'); })
           Row() {
             Text('拉伸画面铺满屏幕').fontSize(14).fontColor($r('app.color.app_text')).layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.stretchVideo })
@@ -889,7 +874,7 @@ struct SettingsPage {
           }
           .width('100%')
 
-          Text('码率：' + (this.bitrateLive >= 0 ? this.bitrateLive : this.streamBitrate).toString() + ' kbps')
+          Text((this.liveRateControl ? '码率上限：' : '固定码率：') + (this.bitrateLive >= 0 ? this.bitrateLive : this.streamBitrate).toString() + ' kbps')
             .fontSize(14).fontColor($r('app.color.app_text_dim')).width('100%')
           SnapSlider({
             value: this.streamBitrate,
@@ -908,10 +893,22 @@ struct SettingsPage {
           }
 
           this.sectionTitle('网络')
+          Row({ space: 12 }) {
+            Column({ space: 3 }) {
+              Text('动态码率').fontSize(15).fontColor($r('app.color.app_text'))
+              Text('默认开启。持续丢包时自动降码率，网络稳定后逐步恢复。需 Windows 0.6.68 或更高版本，使用 Intel Quick Sync 编码 HEVC SDR 4:2:0。')
+                .fontSize(11).fontColor($r('app.color.app_text_dim'))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            Toggle({ type: ToggleType.Switch, isOn: this.liveRateControl })
+              .onChange((value: boolean) => { this.liveRateControl = value; })
+          }
+          .width('100%')
           Row() {
             Column({ space: 2 }) {
-              Text('码率过高提醒').fontSize(15).fontColor($r('app.color.app_text'))
-              Text('检测到持续丢包时提示降低码率（不自动改动，需重新连接生效）')
+              Text('网络质量提醒').fontSize(15).fontColor($r('app.color.app_text'))
+              Text('持续丢包或电脑处理耗时偏高时给出提示，不影响动态码率开关。')
                 .fontSize(11).fontColor($r('app.color.app_text_dim'))
             }
             .layoutWeight(1)
@@ -922,7 +919,7 @@ struct SettingsPage {
               })
           }
           .width('100%')
-          Text(this.adaptiveBitrate ? '当前：丢包提醒已开启' : '当前：仅按上方码率设置')
+          Text(this.adaptiveBitrate ? '网络质量提醒已开启' : '网络质量提醒已关闭')
             .fontSize(12).fontColor(this.adaptiveBitrate ? $r('app.color.app_primary') : $r('app.color.app_text_dim'))
             .width('100%')
 

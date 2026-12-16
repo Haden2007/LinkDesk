@@ -2,20 +2,40 @@
 
 LinkDesk 是基于 Sunshine 和 Moonlight 的双角色 Windows 应用。同一台电脑可发起远控，也可作为被控端。LinkDesk 管理电脑连接、被控服务、首次配对、画质预设、连接检测和局域网唤醒。串流和输入由 Sunshine 与 Moonlight 处理。
 
+## [下载多端预览版](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.76)
+
+Windows x64 安装包和 Android 测试包可在发布页下载。鸿蒙附件需自行签名。安装前请核对发布页中的 SHA-256。
+
 ## 当前源码
 
-Windows 0.6.66 · Android 0.6.41 · 原生鸿蒙 0.1.59
+Windows 0.6.76 · Android 0.6.44 · 原生鸿蒙 0.1.59 · 鸿蒙内测 0.1.82
+
+Windows 控制其他电脑时可在「设置」填写分辨率和码率，帧率下拉可选 30、60、90、120、144 FPS。默认请求动态码率，上限 30 Mbps，省流预设为 6 Mbps。被控时由发起连接的一端选择画质。
+
+移动端远控过程中打开「操作 → 显示」，可一起调整分辨率、帧率、码率和动态码率。点「应用并重连」保存并短暂重连同一台电脑。直接返回会取消这组改动。屏幕刷新率和网络条件会限制实际帧率。
+
+移动端新配置默认请求动态码率，上限 30 Mbps，已保存的数值保留，可在「显示」关闭。Windows 0.6.68 起支持的 Intel Quick Sync HEVC SDR 4:2:0 编码路径可按丢包情况调节码率，初始目标为 3 至 60 Mbps 时生效。其他路径沿用固定目标。首次升级到鸿蒙 0.1.81 会启用新默认值，之后记住手动选择。
 
 本仓库提供源码和构建脚本。下文的 `dist` 路径指本地构建产物。可先阅读[双端连接指南](docs/LinkDesk-0.6.65.md)、[浏览器预览版说明](tools/browser/README.md)和[直连信令说明](self-host/SIGNALING.md)。
 
-鸿蒙 0.1.65 是独立的[安装确认内测版](tools/hap-lab/README.md)。安装前仍需电脑上的华为 SDK 已连接并获得目标设备授权。仅凭远控连接尚不能在异地安装 HAP。
+鸿蒙 0.1.77 是独立的[安装确认内测版](tools/hap-lab/README.md)，包含[视频传输和网络诊断](docs/LinkDesk-0.6.67.md)、[固定设备恢复和实验性动态码率](docs/LinkDesk-0.6.68.md)、[切网与小帧分包优化](docs/LinkDesk-0.6.69.md)、[直连回执丢失处理](docs/LinkDesk-0.6.70.md)和[成帧缺口与码率建议](docs/MatePad-0.1.77.md)。安装前仍需电脑上的华为 SDK 已连接并获得目标设备授权。仅凭远控连接尚不能在异地安装 HAP。
+
+## 扫码或粘贴连接码
+
+Android 0.6.43 起可从「设备 → ＋ → 扫码连接」或「远程协助 → 扫码连接」打开相机，也可以选择系统相册里的二维码截图。识别在设备本地完成，连接码和二维码截图都应妥善保管。
+
+已配置[共享信令](self-host/SIGNALING.md)的 Windows 被控端，在「远程连接 → 邀请连接」生成通用连接码。已有 LD-F 固定邀请可以继续用，保留「后台接收」即可。连接码默认隐藏，可按需显示、复制或展示二维码。
+
+鸿蒙内测版打开「我的设备 → ＋ → 扫码连接」，也可以粘贴同一串码。另一台 Windows 电脑在「远程连接」页的「连接其他电脑」一栏粘贴后按回车。首次配对成功后，直接选择已保存的电脑。每次建连时会尝试可用的 IPv4 和 IPv6 路径，切网后可能需要重连。Windows 新界面只接收单串连接码，旧的 LD4 和 LD6P 手动应答邀请需要在被控端重新生成通用连接码。
+
+二维码包含完整的访问凭据。只向可信设备展示，避免分享截图。二维码窗口两分钟后自动关闭，固定邀请仍然有效。需要停止授权时，请在「邀请连接」中点「撤销邀请」。
 
 ## 连接第一台电脑
 
-1. 在 Windows x64 电脑运行 `dist/LinkDesk-Windows-0.6.66-ipv4-preview.msi`。安装包包含主控、被控和直连组件。安装后打开「LinkDesk 远程」，在侧栏「新手教程」查看连接步骤。
-2. 在要被控的电脑上打开「远程协助」，确认服务正在运行，首次使用时点「本机管理」，创建 Sunshine 管理员账号。默认自签名证书会在本机页面显示证书提示。可从同一页复制本机 IPv4 地址、打开 PIN 审批页和启停服务。停止会中断当前连接，系统重启后的行为由 Sunshine 服务启动类型决定。
-3. 局域网连接可添加对方地址，并完成 Sunshine PIN 配对。通过 LinkDesk IPv6 或配置的共享信令连接码建立的加密直连可自动完成首次配对，无需另外输入 PIN。两台电脑可以互换角色。也可在「远程协助」里输入伙伴的地址进行临时连接。
-4. 点「进入桌面」并检查桌面画面、声音、打字和鼠标操作。「快速启动」会打开给该设备配置的 Sunshine 应用名称。窗口或全屏、编解码器和音频输出可在 Moonlight 中设置。桌面指针适合办公，相对鼠标模式适合需要捕获指针的游戏。退出串流按 `Ctrl+Alt+Shift+Q`。
+1. 在 Windows x64 电脑运行 `dist/LinkDesk-Windows-0.6.76-ipv4-preview.msi`。安装包包含主控、被控和直连组件。安装后从开始菜单打开「LinkDesk 远程」。
+2. 在被控电脑的「远程连接」页面开启「允许被控」，点「邀请连接」。初次使用时生成连接码，以后可复用已保存的邀请。关闭「允许被控」会停止被控服务并中断当前串流。
+3. 另一台电脑在「远程连接」粘贴连接码后点「连接」。电脑也可通过托盘菜单「输入连接码」选择仅传文件。邀请端展开「文件与剪贴板」选择要分享或接收的内容。
+4. 设置页可选择画质、桌面鼠标模式和本机音频选项。退出串流按 `Ctrl+Alt+Shift+Q`。
 
 macOS 和 Linux 可直接运行对应的 [Moonlight PC](https://moonlight-stream.org/#downloads)，手动添加电脑并选择 `Desktop`。
 
@@ -26,9 +46,9 @@ macOS 和 Linux 可直接运行对应的 [Moonlight PC](https://moonlight-stream
 3. 在 LinkDesk Android、鸿蒙版或 Moonlight 中添加被控电脑。首次局域网配对需要 Sunshine PIN。通过已建立的 LinkDesk 直连邀请码配对则自动完成 PIN 握手。在 LinkDesk 的设备详情点击橙色「进入桌面」横幅，或在 Moonlight 应用列表里打开 Desktop。
 4. 在远端记事本验收字母、数字、修饰键和常用组合键，再验收鼠标左键、右键、滚轮、按住拖动和触控。游戏还需单独验收相对移动、锁定鼠标和同时按下多键。Android 8 起有原生鼠标捕获机制，iPadOS 14 改善了相对鼠标和多按键输入，具体效果取决于操作系统、Moonlight 版本、外设和被控应用。iPhone 和 iPad 的 Bluetooth 键鼠由官方客户端支持。见 [Moonlight 输入指南](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide#keyboardmousegamepad-input-options)。
 
-## 异地连接
+## 网络设置
 
-Windows 被控端可在「UDP 直连」里生成 IPv6 单码邀请。它要求双方能直达被控电脑的公网 IPv6 与 TCP 48108。首次 LinkDesk 直连配对由加密邀请自动授权。部署自建 HTTPS 信令服务后，LD-D 邀请可交换 IPv4 和 IPv6 打洞参数，媒体仍通过 UDP 直连。 [直连与信令说明](self-host/SIGNALING.md) · [自建中继部署说明](self-host/relay/README.md)
+在「设置 → 高级网络设置」配置双方能访问的 HTTPS 信令服务，可用固定邀请交换 IPv4 和 IPv6 打洞参数，媒体仍通过 UDP 直连。若未配置共享信令，本机邀请需要对方能直达本机的 IPv6 地址与 TCP 48108 端口。详见[直连与信令说明](self-host/SIGNALING.md)和[自建中继部署说明](self-host/relay/README.md)。
 
 ## 与 CrossDesk 的取舍
 
@@ -60,5 +80,13 @@ wix extension add --global WixToolset.BootstrapperApplications.wixext/5.0.2 WixT
 构建直连 MSI 时，`installer/Build-Direct.ps1` 还需要与所用 WiX 版本匹配的 `WixToolset.Firewall.wixext`。例如使用 WiX 6.0.2 时，先运行 `wix extension add --global WixToolset.Firewall.wixext/6.0.2`。
 
 LinkDesk 将设备和 Moonlight 路径保存在 `%LOCALAPPDATA%\LinkDesk\devices.json`。Sunshine 的管理账号和 Moonlight 的配对信息由各自的程序管理。卸载 LinkDesk 会保留共享的 Sunshine 和 Moonlight。需要同时移除被控服务时，在 Windows「已安装的应用」中另行卸载 Sunshine。
+
+在全新 Android 源码中，初始化子模块后需应用动态码率补丁。已有 `linkdeskAdaptiveRate` 字段的工作目录可跳过这一步。
+
+```powershell
+$patch = (Resolve-Path engines/android-adaptive-rate.patch).Path
+git -C android/app/src/main/jni/moonlight-core/moonlight-common-c apply --check $patch
+if ($LASTEXITCODE -eq 0) { git -C android/app/src/main/jni/moonlight-core/moonlight-common-c apply $patch }
+```
 
 Android 客户端基于 Moonlight Android v12.2，对应源码、递归子模块和许可证位于本项目的 `android` 目录。使用 JDK 21、Android SDK 37、Build Tools 37 和 NDK 29.0.14206865，并按 [中继构建说明](self-host/relay/README.md) 指定中继组件的目录。Windows 下 GNU Make 和 NDK 对非 ASCII 路径可能有兼容性问题，可将 Android 源码复制到仅 ASCII 的构建目录。 [Moonlight Android 源码](https://github.com/moonlight-stream/moonlight-android/tree/v12.2)

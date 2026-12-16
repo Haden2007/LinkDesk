@@ -22,7 +22,9 @@ const mobileRouteFallback = true
 
 type mobileState struct {
 	event
-	Answer string
+	Answer       string
+	VideoPackets uint64 `json:",omitempty"`
+	VideoMissing uint64 `json:",omitempty"`
 }
 
 var mobileFile struct {
@@ -107,6 +109,7 @@ var mobile struct {
 	sync.Mutex
 	cancel context.CancelFunc
 	state  mobileState
+	video  *videoDelivery
 	conn   *quic.Conn
 }
 
@@ -133,7 +136,8 @@ func startMobileDirect(code string) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	mobile.cancel = cancel
 	mobile.state = mobileState{event: event{State: "starting"}}
-	input := make(chan string, 1)
+	video := new(videoDelivery)
+	mobile.video = video
 	cachedOffer, signal := mobileOffers.take(invitation, time.Now())
 	if mobileRoundUsed(signal) {
 		signal = nil
@@ -150,12 +154,11 @@ func startMobileDirect(code string) int {
 			}
 		}
 		// The existing mobile streaming engine uses its standard local ports.
-		connected := false
 		endpoint := clientEndpoint{
+			video:      video,
 			address:    net.IPv4(127, 0, 0, 2),
 			onChecking: func() { emit("checking", "") },
 			onConnect: func(conn *quic.Conn) {
-				connected = true
 				rememberMobileRound(signal)
 				mobile.Lock()
 				defer mobile.Unlock()
@@ -163,32 +166,50 @@ func startMobileDirect(code string) int {
 			},
 		}
 		var err error
-		if signal != nil {
-			input <- cachedOffer
-			err = exchangeSession(ctx, false, false, input, emit, endpoint, "", signal)
-		}
-		// The owner may replace the round after the list turns green. Read
-		// a fresh offer once if the cached attempt never reached the peer.
-		if signal == nil || (err != nil && !connected && ctx.Err() == nil) {
-			if strings.HasPrefix(invitation, fixedCode) {
-				// Re-read even when a previously cached round has expired.
-				signal, err = parseSignalCode(invitation)
-				if err == nil {
-					var fresh string
-					fresh, err = waitForMobileFixedOffer(ctx, signal)
-					if err == nil {
-						input <- fresh
-						err = exchangeSession(ctx, false, false, input, emit, endpoint, "", signal)
+		if strings.HasPrefix(invitation, fixedCode) {
+			err = runFixedSetup(ctx, 14*time.Second, func(setup context.Context, ready func()) error {
+				accepted := false
+				endpoint.onChecking = func() {
+					ready()
+					accepted = true
+					emit("checking", "")
+				}
+				exchange := func(wire string) error {
+					emit("starting", "gather")
+					prepareMobileAnswer(signal, func() { emit("starting", "publish") })
+					input := make(chan string, 1)
+					input <- wire
+					return exchangeSession(setup, false, false, input, emit, endpoint, "", signal)
+				}
+				if signal != nil {
+					attempt := exchange(cachedOffer)
+					if attempt == nil || accepted || setup.Err() != nil {
+						return attempt
 					}
 				}
-			} else {
-				input <- invitation
-				err = runSession(ctx, false, false, input, emit, endpoint)
-			}
+				// A rotating host may replace the cached round. Only retry
+				// with an authenticated read, never replay the old answer.
+				emit("starting", "fetch")
+				freshSignal, parseErr := parseSignalCode(invitation)
+				if parseErr != nil {
+					return parseErr
+				}
+				signal = freshSignal
+				fresh, readErr := waitForMobileFixedOffer(setup, signal)
+				if readErr != nil {
+					return readErr
+				}
+				return exchange(fresh)
+			})
+		} else {
+			input := make(chan string, 1)
+			input <- invitation
+			err = runSession(ctx, false, false, input, emit, endpoint)
 		}
 		mobile.Lock()
 		defer mobile.Unlock()
 		mobile.conn = nil
+		mobile.video = nil
 		mobile.state = mobileState{event: event{State: "closed"}}
 		if ctx.Err() == nil && err != nil {
 			mobile.state.event = event{State: "error", Value: err.Error()}
@@ -202,7 +223,11 @@ func startMobileDirect(code string) int {
 func pollMobileDirect() string {
 	mobile.Lock()
 	defer mobile.Unlock()
-	data, _ := json.Marshal(mobile.state)
+	state := mobile.state
+	if mobile.video != nil && mobile.conn != nil {
+		state.VideoPackets, state.VideoMissing = mobile.video.snapshot()
+	}
+	data, _ := json.Marshal(state)
 	return string(data)
 }
 

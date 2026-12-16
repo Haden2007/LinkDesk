@@ -8,6 +8,11 @@ import { MoonBridgeService, MoonHostInfo } from '../services/MoonBridgeService';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { connection, mdns } from '@kit.NetworkKit';
+import { FixedPresence } from '../common/FixedPresence';
+import { timeSignalOrigin } from '../services/SignalDiagnostics';
+import { scanBarcode, scanCore } from '@kit.ScanKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { singleInvitation } from '../common/Invitation';
 
 interface DirectStatus {
   State: string;
@@ -132,11 +137,17 @@ struct Index {
   @State showNearby: boolean = false;
   private nearbyTimer: number = -1;
   private firstOnlineStart: number = 0;
+  private pairedOnlineMs: number = -1;
+  private fixedReport: string = '';
+  private fixedAttempts: number = 0;
+  private testingOrigin: boolean = false;
+  private lanRetryTimer: number = -1;
   @State hosts: HostEntry[] = [];
   @State browsing: boolean = false;
   @State searchingLan: boolean = false;
   @State overlayMode: string = 'none';
   @State manualAddress: string = '';
+  @State scanningInvitation: boolean = false;
   @State pairPin: string = '';
   @State pairStatus: string = '';
   @State directActive: boolean = false;
@@ -149,14 +160,15 @@ struct Index {
   @State fileMessage: string = '';
   private fileTimer: number = -1;
   private directTimer: number = -1;
-  private directConnected: boolean = false;
+  @State directConnected: boolean = false;
+  private directStartedAt: number = 0;
   private directCode: string = '';
   private fixedPresenceCode: string = '';
-  private fixedSeenAt: number = 0;
+  private presence: FixedPresence = new FixedPresence();
   private nextFixedProbe: number = 0;
   private fixedProbeGeneration: number = -1;
   private fixedRetryTimer: number = -1;
-  private fixedMisses: number = 0;
+  private directEpoch: number = 0;
   private lastDirectPhase: string = '';
   private returningFromFixedDesktop: boolean = false;
   private directExpectedIdentity: string = '';
@@ -249,13 +261,15 @@ struct Index {
     this.pageVisible = true;
     this.hosts = HostStore.visible();
     this.firstOnlineStart = Date.now();
+    this.pairedOnlineMs = -1;
+    this.fixedReport = '';
+    this.fixedAttempts = 0;
+    this.presence.reset();
     this.nextFixedProbe = 0;
-    this.fixedMisses = 0;
     this.showNearby = false;
     this.nearby = [];
     if (this.returningFromFixedDesktop) {
       this.returningFromFixedDesktop = false;
-      this.fixedSeenAt = 0;
       const direct = HostStore.load().find((entry: HostEntry) => entry.address === MoonBridgeService.DIRECT_HOST);
       if (direct !== undefined) {
         direct.online = false;
@@ -270,6 +284,7 @@ struct Index {
     this.trySavedDirect();
     this.refreshHosts();
     this.searchLan();
+    this.scheduleLanRetry();
     if (this.hostRefreshTimer < 0) {
       this.hostRefreshTimer = setInterval(() => {
         this.checkNetwork();
@@ -282,10 +297,10 @@ struct Index {
 
   onPageHide(): void {
     this.pageVisible = false;
+    this.cancelLanRetry();
     this.clearNearby();
     this.refreshGeneration++;
     this.cancelFixedRetry();
-    this.fixedMisses = 0;
     this.browsing = false;
     if (this.networkTimer >= 0) { clearTimeout(this.networkTimer); this.networkTimer = -1; }
     const watch = this.networkWatch;
@@ -312,6 +327,7 @@ struct Index {
       };
       watch.on('netAvailable', changed);
       watch.on('netLost', changed);
+      watch.on('netCapabilitiesChange', changed);
       watch.on('netConnectionPropertiesChange', changed);
       watch.register((error) => {
         if (error && this.networkWatch === watch) { this.networkWatch = undefined; }
@@ -319,11 +335,118 @@ struct Index {
     } catch (error) { this.networkWatch = undefined; }
   }
 
+  private probeMessage(result: number): string {
+    if (result > 0) { return '邀请有效'; }
+    if (result === 0) { return '暂未找到有效邀请'; }
+    if (result === -2) { return '解析或建立信令连接超时'; }
+    if (result === -5) { return '信令 TLS 握手超时'; }
+    if (result === -6) { return '等待信令服务响应超时'; }
+    if (result === -7) { return '读取信令响应超时'; }
+    if (result === -3) { return '信令服务拒绝请求'; }
+    if (result === -4) { return '邀请校验失败'; }
+    return '信令连接失败';
+  }
+
+  private async testSignalOrigin(origin: string): Promise<void> {
+    if (this.testingOrigin) { return; }
+    this.testingOrigin = true;
+    const generation = this.refreshGeneration;
+    try {
+      promptAction.showToast({ message: '正在测试信令入口…' });
+      const results = await Promise.all([timeSignalOrigin(origin, false), timeSignalOrigin(origin, true)]);
+      if (generation !== this.refreshGeneration || !this.pageVisible || this.overlayMode !== 'none') { return; }
+      AlertDialog.show({
+        title: '信令入口测速',
+        message: results.join('\n\n') +
+          '\n\n仅测 HTTPS 首页响应。首页返回 404 也代表已收到响应。设备在线状态和串流延迟请单独查看。',
+        confirm: { value: '知道了', action: () => {} }
+      });
+    } finally {
+      this.testingOrigin = false;
+    }
+  }
+
+  private showNetworkStatus(): void {
+    let summary = '暂时无法读取网络状态';
+    try {
+      const net = connection.getDefaultNetSync();
+      if (net.netId <= 0) {
+        summary = '没有默认网络，请检查 Wi-Fi 或移动数据。';
+      } else {
+        const props = connection.getConnectionPropertiesSync(net);
+        const types = connection.getNetCapabilitiesSync(net).bearerTypes;
+        const vpn = types.includes(connection.NetBearType.BEARER_VPN) || props.interfaceName.startsWith('vpn-tun');
+        const name = vpn ? 'VPN' : types.includes(connection.NetBearType.BEARER_WIFI) ? 'Wi-Fi' :
+          types.includes(connection.NetBearType.BEARER_CELLULAR) ? '移动数据' :
+          types.includes(connection.NetBearType.BEARER_ETHERNET) ? '以太网' : '其他网络';
+        const addresses = props.linkAddresses.map((item: connection.LinkAddress) => item.address.address.toLowerCase());
+        const v4 = addresses.some((ip: string) => ip.includes('.') && !ip.includes(':') && !ip.startsWith('127.'));
+        const v6 = addresses.some((ip: string) => ip.includes(':') && /^[23]/.test(ip));
+        summary = '默认网络　' + name + '（' + props.interfaceName + '）' +
+          '\nIPv4 地址　' + (v4 ? '已分配' : '未检测到') +
+          '\n公网 IPv6 地址　' + (v6 ? '已分配' : '未检测到');
+        if (vpn) {
+          summary += '\n若连接异常，请在代理应用的分应用设置中排除 com.linkdesk.remote，再重连 VPN。';
+        }
+      }
+    } catch (error) {}
+    const devices = this.hosts.filter((host: HostEntry) => host.paired && host.online).length;
+    const timing = this.pairedOnlineMs >= 0 ? this.pairedOnlineMs.toString() + ' ms' : '尚未确认';
+    const saved = HostStore.saved();
+    const local = saved.filter((entry: HostEntry) => entry.paired && entry.address !== MoonBridgeService.DIRECT_HOST);
+    const lan = local.length === 0 ? '无已配对地址' :
+      (local.some((entry: HostEntry) => entry.online) ? '已响应' : (this.browsing ? '探测中' : '未响应'));
+    const fixed = this.fixedReport || (saved.some((entry: HostEntry) =>
+      this.usesFixedInvitation(entry)) ? '等待查询' : '未设置');
+    const tunnel = this.directConnected ? this.directFamily + ' 已连接' :
+      this.directActive ? '连接中' : '未连接';
+    const origin = saved.some((item: HostEntry) => this.usesFixedInvitation(item)) ?
+      this.bridge.fixedOrigin(HostStore.directRoute()[1]) : '';
+    const details = summary + '\n\n已配对在线设备　' + devices.toString() +
+      '\n首次发现耗时　' + timing + '\n局域网　' + lan +
+      '\n固定邀请　' + fixed + '\n直连会话　' + tunnel +
+      '\n\n默认网络和地址仅反映本机状态，实际连通性以连接测试为准。';
+    if (origin && !this.testingOrigin) {
+      AlertDialog.show({
+        title: '网络诊断',
+        message: details,
+        primaryButton: { value: '入口测速', action: () => { this.testSignalOrigin(origin); } },
+        secondaryButton: { value: '知道了', action: () => {} }
+      });
+      return;
+    }
+    AlertDialog.show({
+      title: '网络诊断',
+      message: details,
+      confirm: { value: '知道了', action: () => {} }
+    });
+  }
+
+  private cancelLanRetry(): void {
+    if (this.lanRetryTimer >= 0) { clearTimeout(this.lanRetryTimer); this.lanRetryTimer = -1; }
+  }
+
+  // A new Wi-Fi link can report available before the PC is reachable. Retry
+  // only saved peers and leave the fixed invitation's own backoff intact.
+  private scheduleLanRetry(): void {
+    this.cancelLanRetry();
+    const generation = this.refreshGeneration;
+    this.lanRetryTimer = setTimeout(() => {
+      this.lanRetryTimer = -1;
+      if (!this.pageVisible || generation !== this.refreshGeneration || this.browsing ||
+        this.overlayMode === 'pair' || this.networkKey === '0') { return; }
+      if (HostStore.saved().some((host: HostEntry) => host.paired && !host.online &&
+        host.address !== MoonBridgeService.DIRECT_HOST)) {
+        this.refreshHosts(true);
+      }
+    }, 1200);
+  }
+
   private checkNetwork(): void {
     let key: string;
     try {
       const net = connection.getDefaultNetSync();
-      key = net.netId.toString();
+      key = net.netId > 0 ? net.netId.toString() : '0';
       if (net.netId > 0) {
         const properties = connection.getConnectionPropertiesSync(net);
         key += '/' + properties.interfaceName + '/' +
@@ -334,12 +457,17 @@ struct Index {
     const switched = this.networkKey.length > 0;
     this.networkKey = key;
     if (!switched) { return; }
+    this.bridge.resetSignalNetwork();
+    this.cancelLanRetry();
+    this.firstOnlineStart = Date.now();
+    this.pairedOnlineMs = -1;
     this.fixedPresenceCode = '';
-    this.fixedSeenAt = 0;
+    this.fixedReport = '';
+    this.fixedAttempts = 0;
+    this.presence.reset();
     this.nextFixedProbe = 0;
     this.refreshGeneration++;
     this.cancelFixedRetry();
-    this.fixedMisses = 0;
     this.browsing = false;
     this.stopLanSearch();
     this.clearNearby();
@@ -350,12 +478,19 @@ struct Index {
     if (this.directActive && reusableInvitation(this.directCode) && !this.fileBusy) {
       this.restartingDirect = true;
       this.directConnected = false;
+      this.directEpoch++;
+      this.directConfirming = false;
       this.bridge.directStop();
     }
     if (key !== '0') {
       this.searchLan();
-      this.trySavedDirect();
+      if (this.openAfterReconnect && this.directExpectedIdentity) {
+        this.trySavedDirect(this.directExpectedIdentity, true, this.watchAfterReconnect);
+      } else {
+        this.trySavedDirect();
+      }
       this.refreshHosts();
+      this.scheduleLanRetry();
     }
   }
 
@@ -427,7 +562,7 @@ struct Index {
         return;
       }
       HostStore.upsert(host);
-      this.publishHosts();
+      this.publishHosts(host);
     } catch (error) {
       // An announcement can expire before its address is resolved or contacted.
     }
@@ -438,7 +573,7 @@ struct Index {
   }
 
   private async refreshFixed(generation: number): Promise<void> {
-    if (!this.pageVisible || this.overlayMode === 'pair' || generation !== this.refreshGeneration ||
+    if (!this.pageVisible || this.networkKey === '0' || this.overlayMode === 'pair' || generation !== this.refreshGeneration ||
       this.fixedProbeGeneration === generation) { return; }
     const fixed = HostStore.saved().find((entry: HostEntry) => entry.address === MoonBridgeService.DIRECT_HOST);
     if (fixed === undefined) { return; }
@@ -457,32 +592,35 @@ struct Index {
     const code = route[1];
     if (this.fixedPresenceCode !== code) {
       this.fixedPresenceCode = code;
-      this.fixedSeenAt = 0;
+      this.presence.reset();
       this.nextFixedProbe = 0;
     }
     if (Date.now() >= this.nextFixedProbe) {
       let available: number = -1;
+      const epoch = this.directEpoch;
+      const began = Date.now();
+      this.fixedAttempts++;
+      if (!this.fixedReport) { this.fixedReport = '查询中'; }
       try { available = await this.bridge.probeFixedInvitation(code); } catch (error) {}
-      if (generation !== this.refreshGeneration || HostStore.directRoute()[1] !== code) { return false; }
+      if (generation !== this.refreshGeneration || epoch !== this.directEpoch || this.directActive ||
+        HostStore.directRoute()[1] !== code) { return false; }
       const now = Date.now();
-      if (available > 0) { this.fixedSeenAt = now; }
-      if (available === 0) { this.fixedSeenAt = 0; }
+      hilog.info(0x0000, 'LinkDeskSearch', 'probe status %{public}d elapsed %{public}d ms', available, now - began);
+      this.fixedReport = this.probeMessage(available) + '，' + Math.max(0, now - began).toString() +
+        ' ms（第 ' + this.fixedAttempts.toString() + ' 次）';
       this.cancelFixedRetry();
-      this.fixedMisses = available > 0 ? 0 : this.fixedMisses + 1;
-      const delay = available > 0 ? 10000 : Math.min(5000, this.fixedMisses * 400);
+      const delay = this.presence.observe(available, now);
       this.nextFixedProbe = now + delay;
-      // A fixed PC rotates its invitation after a disconnect. Retry promptly
-      // while the page is visible, then fall back to the usual idle cadence.
-      if (this.fixedMisses > 0 && this.fixedMisses <= 5 && !this.directActive) {
+      if (delay > 0) {
         this.fixedRetryTimer = setTimeout(() => {
           this.fixedRetryTimer = -1;
-          if (generation !== this.refreshGeneration || this.directActive) { return; }
+          if (generation !== this.refreshGeneration || this.directActive || HostStore.directRoute()[1] !== code) { return; }
           this.nextFixedProbe = 0;
           this.refreshFixed(generation);
         }, delay);
       }
     }
-    return this.fixedSeenAt > 0 && Date.now() - this.fixedSeenAt < 20000;
+    return this.presence.online(Date.now());
   }
 
   private releaseIdleFixedConnection(): void {
@@ -495,10 +633,12 @@ struct Index {
     this.bridge.directStop();
   }
 
-  private publishHosts(): void {
+  private publishHosts(confirmed?: HostEntry): void {
     const visible = HostStore.visible();
-    if (this.firstOnlineStart > 0 && visible.some((host: HostEntry) => host.paired && host.online)) {
-      hilog.info(0x0000, 'LinkDeskSearch', 'paired online after %{public}d ms', Date.now() - this.firstOnlineStart);
+    if (this.firstOnlineStart > 0 && confirmed !== undefined && confirmed.paired && confirmed.online &&
+      visible.some((host: HostEntry) => host.paired && host.online && host.address === confirmed.address)) {
+      this.pairedOnlineMs = Math.max(0, Date.now() - this.firstOnlineStart);
+      hilog.info(0x0000, 'LinkDeskSearch', 'paired online after %{public}d ms', this.pairedOnlineMs);
       this.firstOnlineStart = 0;
     }
     if (JSON.stringify(visible) !== JSON.stringify(this.hosts)) { this.hosts = visible; }
@@ -508,10 +648,10 @@ struct Index {
     }
   }
 
-  async refreshHosts(): Promise<void> {
+  async refreshHosts(retryOfflineLan: boolean = false): Promise<void> {
     if (!this.pageVisible || this.overlayMode === 'pair') { return; }
     const generation = this.refreshGeneration;
-    this.refreshFixed(generation);
+    if (!retryOfflineLan) { this.refreshFixed(generation); }
     if (this.browsing) { return; }
     const list: HostEntry[] = HostStore.saved();
     const recent = HostStore.lastAddress();
@@ -520,7 +660,8 @@ struct Index {
     this.browsing = true;
     try {
       // A slow LAN address must not block the invitation or the other LAN worker.
-      const pending = list.filter((host: HostEntry) => host.address !== MoonBridgeService.DIRECT_HOST);
+      const pending = list.filter((host: HostEntry) => host.address !== MoonBridgeService.DIRECT_HOST &&
+        (!retryOfflineLan || (host.paired && !host.online)));
       const worker = async (): Promise<void> => {
         while (pending.length > 0 && generation === this.refreshGeneration && this.pageVisible) {
           const host = pending.shift();
@@ -541,6 +682,7 @@ struct Index {
     const before = JSON.stringify(host);
     const tunnel = host.address === MoonBridgeService.DIRECT_HOST;
     const connected = this.directConnected;
+    const epoch = this.directEpoch;
     if (tunnel && !connected) {
       if (this.directActive) {
         if (host.paired && this.directExpectedIdentity.length > 0 &&
@@ -557,12 +699,12 @@ struct Index {
       } catch (error) { host.online = false; }
     }
     if (generation !== this.refreshGeneration || !this.pageVisible) { return; }
-    if (tunnel && connected !== this.directConnected) { return; }
+    if (tunnel && (epoch !== this.directEpoch || connected !== this.directConnected)) { return; }
     const current = HostStore.load().find((entry: HostEntry) => entry.address === host.address);
     if (current !== undefined && before === JSON.stringify(current) && before !== JSON.stringify(host)) {
       HostStore.upsert(host);
     }
-    this.publishHosts();
+    this.publishHosts(host);
   }
 
   private applyHostInfo(host: HostEntry, info: MoonHostInfo): void {
@@ -705,7 +847,9 @@ struct Index {
   }
 
   private trySavedDirect(onlyIdentity: string = '', open: boolean = false, watch: boolean = false, resuming: boolean = false): boolean {
+    if (this.scanningInvitation) { return false; }
     if (!open && this.autoDirectPaused) { return false; }
+    if (!open && !resuming && this.pageVisible && this.networkKey === '0') { return false; }
     const route = HostStore.directRoute();
     if (route.length !== 2 || (onlyIdentity && route[0] !== onlyIdentity)) { return false; }
     // The device list reads the host's advertised offer. Only a desktop or file session consumes it.
@@ -740,6 +884,12 @@ struct Index {
       this.autoDirectPaused = false;
     }
     this.lastDirectPhase = '';
+    this.directEpoch++;
+    this.directConfirming = false;
+    this.cancelFixedRetry();
+    this.presence.reset();
+    this.nextFixedProbe = 0;
+    this.directStartedAt = Date.now();
     this.directCode = code;
     this.directExpectedIdentity = expectedIdentity;
     this.directActive = true;
@@ -752,10 +902,24 @@ struct Index {
     return true;
   }
 
+  private disconnectByUser(): void {
+    this.autoDirectPaused = true;
+    this.directEpoch++;
+    this.directConnected = false;
+    this.directConfirming = false;
+    this.openAfterReconnect = false;
+    this.watchAfterReconnect = false;
+    this.restartingDirect = this.directActive;
+    this.directMessage = '已断开直连';
+    this.bridge.directStop();
+  }
+
   private async verifySavedDirect(expected: string): Promise<void> {
+    const epoch = this.directEpoch;
     this.directConfirming = true;
     try {
       const info = JSON.parse(await this.bridge.getHostInfo(MoonBridgeService.DIRECT_HOST)) as MoonHostInfo;
+      if (epoch !== this.directEpoch || this.restartingDirect) { return; }
       const latest = JSON.parse(this.bridge.directPoll()) as DirectStatus;
       if (!this.directActive || latest.State !== 'connected' || this.directExpectedIdentity !== expected) { return; }
       const host = HostStore.load().find((entry: HostEntry) => entry.address === MoonBridgeService.DIRECT_HOST &&
@@ -778,15 +942,18 @@ struct Index {
       }
       this.applyHostInfo(host, info);
       HostStore.upsert(host);
-      this.publishHosts();
-      this.directMessage = '已恢复 ' + this.directFamily + ' 直连';
+      this.publishHosts(host);
+      this.directMessage = '已恢复 ' + this.directFamily + ' 直连，耗时 ' +
+        ((Date.now() - this.directStartedAt) / 1000).toFixed(1) + ' 秒';
       if (this.openAfterReconnect) { this.openPairedHost(host, this.watchAfterReconnect); }
     } catch (error) {
-      this.bridge.directStop();
+      if (epoch === this.directEpoch) { this.bridge.directStop(); }
     } finally {
-      this.openAfterReconnect = false;
-      this.watchAfterReconnect = false;
-      this.directConfirming = false;
+      if (epoch === this.directEpoch) {
+        this.openAfterReconnect = false;
+        this.watchAfterReconnect = false;
+        this.directConfirming = false;
+      }
     }
   }
 
@@ -797,7 +964,19 @@ struct Index {
       hilog.info(0x0000, 'LinkDeskResume', 'direct phase %{public}s', status.State);
     }
     if (this.restartingDirect && status.State !== 'closed' && status.State !== 'error') { return; }
-    if (status.State === 'waiting') {
+    if (status.State === 'starting' && !this.directConnected) {
+      if (status.Value === 'fetch') {
+        this.directMessage = '正在读取电脑的固定邀请…';
+      } else if (status.Value === 'gather') {
+        this.directMessage = '正在检查本机直连地址…';
+      } else if (status.Value === 'publish') {
+        this.directMessage = '正在发送直连应答…';
+      } else if (status.Value === 'confirm') {
+        this.directMessage = '未收到回执，正在直接验证电脑身份…';
+      }
+    } else if (status.State === 'checking' && !this.directConnected) {
+      this.directMessage = '已交换参数，正在验证直连路径…';
+    } else if (status.State === 'waiting') {
       this.directAnswer = status.Answer;
       this.directMessage = '复制确认码，粘贴到电脑的直连窗口';
     } else if (status.State === 'connected' && !this.directConnected) {
@@ -805,6 +984,7 @@ struct Index {
         this.directFamily = status.Value.slice(0, 4);
       }
       if (this.directExpectedIdentity) {
+        this.directMessage = this.directFamily + ' 已连通，正在确认配对身份…';
         if (!this.directConfirming) { this.verifySavedDirect(this.directExpectedIdentity); }
         return;
       }
@@ -817,6 +997,8 @@ struct Index {
     } else if (status.State === 'error' || status.State === 'closed') {
       clearInterval(this.directTimer);
       this.directTimer = -1;
+      this.directEpoch++;
+      this.directConfirming = false;
       this.directActive = false;
       this.directConnected = false;
       this.directAnswer = '';
@@ -828,7 +1010,9 @@ struct Index {
         }
         return;
       }
-      if (status.Value.includes('no udp6 candidates')) {
+      if (status.Value === 'fixedSetupTimeout') {
+        this.directMessage = '连接准备超时，请检查网络后重试，已保留配对';
+      } else if (status.Value.includes('no udp6 candidates')) {
         this.directMessage = '当前网络未取得可用于直连的公网 IPv6 地址';
       } else {
         this.directMessage = status.State === 'error' ?
@@ -958,10 +1142,66 @@ struct Index {
     }
   }
 
+  private async scanInvitation(): Promise<void> {
+    if (this.scanningInvitation || this.checkingAddress || this.openingHost) { return; }
+    if (this.directActive) {
+      promptAction.showToast({ message: '请先在远程协助中断开当前直连' });
+      return;
+    }
+    this.scanningInvitation = true;
+    let code: string = '';
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const result = await scanBarcode.startScanForResult(context, {
+        scanTypes: [scanCore.ScanType.QR_CODE], enableMultiMode: false, enableAlbum: true
+      });
+      code = singleInvitation(result.originalValue);
+      if (!code) {
+        promptAction.showToast({ message: '请扫描电脑「接收直连」中的 LinkDesk 二维码' });
+        return;
+      }
+    } catch (error) {
+      if ((error as BusinessError).code !== 1000500002) {
+        promptAction.showToast({ message: '扫码未完成，可粘贴电脑上的连接码' });
+      }
+      return;
+    } finally {
+      this.scanningInvitation = false;
+    }
+    // The saved-device path calls trySavedDirect synchronously. Release the
+    // background reconnect guard before dispatching the user's explicit scan.
+    this.connectInvitation(code);
+  }
+
+  private connectInvitation(code: string): void {
+    const saved = HostStore.directRoute();
+    if (saved[1] === code && saved[0]) {
+      const host = HostStore.load().find((entry: HostEntry) => entry.address === MoonBridgeService.DIRECT_HOST &&
+        entry.paired && entry.pairedIdentity === saved[0]);
+      if (host !== undefined) {
+        this.overlayMode = 'none';
+        this.manualAddress = '';
+        this.autoDirectPaused = false;
+        this.onHostClick(host);
+        return;
+      }
+    }
+    if (this.startDirect(code)) { this.manualAddress = ''; }
+  }
+
   async addManualHost(connect: boolean = false): Promise<void> {
     if (this.checkingAddress) { return; }
     const input: string = this.manualAddress.trim();
-    if (input.startsWith('LD4-O-') || input.startsWith('LD6P-O-') || signaledInvitation(input)) {
+    const code = singleInvitation(input);
+    if (code) {
+      this.connectInvitation(code);
+      return;
+    }
+    if (signaledInvitation(input)) {
+      promptAction.showToast({ message: '连接码不完整，请重新复制或扫码' });
+      return;
+    }
+    if (input.startsWith('LD4-O-') || input.startsWith('LD6P-O-')) {
       this.startDirect(input);
       return;
     }
@@ -1039,7 +1279,31 @@ struct Index {
     this.hostMenuDialog.open();
   }
 
+  private usesFixedInvitation(host: HostEntry): boolean {
+    if (!host.paired || host.address !== MoonBridgeService.DIRECT_HOST) { return false; }
+    const route = HostStore.directRoute();
+    return route.length === 2 && route[0] === host.pairedIdentity && route[1].startsWith('LD-F-');
+  }
+
   private async testHost(host: HostEntry): Promise<void> {
+    if (!this.directConnected && this.usesFixedInvitation(host)) {
+      if (this.directActive) {
+        promptAction.showToast({ message: '正在建立直连' });
+        return;
+      }
+      const generation = this.refreshGeneration;
+      this.nextFixedProbe = 0;
+      this.cancelFixedRetry();
+      if (this.fixedProbeGeneration === generation) {
+        promptAction.showToast({ message: '正在查询固定邀请，请稍后查看网络诊断' });
+        return;
+      }
+      await this.refreshFixed(generation);
+      if (generation === this.refreshGeneration && this.pageVisible && this.fixedReport) {
+        promptAction.showToast({ message: '固定邀请　' + this.fixedReport });
+      }
+      return;
+    }
     promptAction.showToast({ message: '正在测试连接...' });
     const start: number = Date.now();
     try {
@@ -1056,6 +1320,15 @@ struct Index {
   }
 
   private async showHostDetails(host: HostEntry): Promise<void> {
+    if (!this.directConnected && this.usesFixedInvitation(host)) {
+      AlertDialog.show({
+        title: '主机详情',
+        message: '名称　' + host.name + '\n已配对，使用固定邀请\n' +
+          (this.fixedReport || '尚未查询') + '\n直连会话　' + (this.directActive ? '连接中' : '未连接'),
+        confirm: { value: '关闭', action: () => {} }
+      });
+      return;
+    }
     if (!host.paired && !host.manual) {
       AlertDialog.show({
         title: '附近的未配对电脑',
@@ -1096,8 +1369,7 @@ struct Index {
         action: () => {
           if (host.address === MoonBridgeService.DIRECT_HOST ||
             (host.pairedIdentity && HostStore.directRoute()[0] === host.pairedIdentity)) {
-            this.autoDirectPaused = true;
-            this.bridge.directStop();
+            this.disconnectByUser();
           }
           if (!HostStore.load().some((item: HostEntry) => item.address === host.address)) { HostStore.upsert(host); }
           HostStore.remove(host.address);
@@ -1196,13 +1468,16 @@ struct Index {
     Row({ space: 9 }) {
       Text('可控设备').fontSize(25).fontWeight(FontWeight.Bold)
         .fontColor($r('app.color.app_text')).layoutWeight(1)
+      Button('诊断').fontSize(12).height(30).padding({ left: 10, right: 10 })
+        .fontColor($r('app.color.app_primary')).backgroundColor($r('app.color.app_button_bg'))
+        .accessibilityText('网络诊断').onClick(() => this.showNetworkStatus())
       Button(this.showNearby && this.searchingLan ? '搜索中…' : '搜索附近').fontSize(12).height(30).padding({ left: 11, right: 11 })
         .fontColor($r('app.color.app_text')).backgroundColor($r('app.color.app_button_bg'))
         .onClick(() => {
           this.onlineExpanded = true;
           this.offlineExpanded = true;
           this.nextFixedProbe = 0;
-          this.fixedMisses = 0;
+          this.cancelFixedRetry();
           this.stopLanSearch();
           this.clearNearby();
           this.showNearby = true;
@@ -1222,8 +1497,12 @@ struct Index {
         } else {
           Image($r('app.media.ic_computer')).width(43).height(43).fillColor($r('app.color.app_primary'))
           Text('还没有可控设备').fontSize(17).fontColor($r('app.color.app_text'))
-          Button('添加电脑').height(41).backgroundColor($r('app.color.app_primary'))
-            .onClick(() => { this.overlayMode = 'add'; })
+          Row({ space: 10 }) {
+            Button('扫码连接').height(41).backgroundColor($r('app.color.app_primary'))
+              .enabled(!this.scanningInvitation).onClick(() => { this.scanInvitation(); })
+            Button('输入连接码').height(41).fontColor($r('app.color.app_primary'))
+              .backgroundColor($r('app.color.app_button_bg')).onClick(() => { this.overlayMode = 'add'; })
+          }
         }
       }
       .width('100%').height(235).justifyContent(FlexAlign.Center)
@@ -1260,6 +1539,9 @@ struct Index {
         .fontSize(13).fontColor($r('app.color.app_text_dim')).lineHeight(21)
       Row() {
         Text('伙伴的直连码').fontSize(15).fontColor($r('app.color.app_text')).layoutWeight(1)
+        Button('扫码连接').fontSize(13).height(32).fontColor($r('app.color.app_primary'))
+          .backgroundColor($r('app.color.app_button_bg')).margin({ right: 10 })
+          .enabled(!this.scanningInvitation).onClick(() => { this.scanInvitation(); })
         Text('最近连接').fontSize(13).fontColor($r('app.color.app_primary'))
           .onClick(() => { this.overlayMode = 'recent'; })
       }
@@ -1280,8 +1562,7 @@ struct Index {
       }
       if (this.directActive) {
         Button('断开直连').onClick(() => {
-          this.autoDirectPaused = true;
-          this.bridge.directStop();
+          this.disconnectByUser();
         })
       }
       Divider().color($r('app.color.app_divider'))
@@ -1358,8 +1639,11 @@ struct Index {
         }
         .width('100%')
         if (this.overlayMode === 'add') {
+          Button('扫码连接').height(42).width('100%').borderRadius(12)
+            .fontColor($r('app.color.app_primary')).backgroundColor($r('app.color.app_button_bg'))
+            .enabled(!this.scanningInvitation).onClick(() => { this.scanInvitation(); })
           this.addressField('输入直连邀请码或电脑地址')
-          Button('添加电脑').height(45).width('100%').borderRadius(12)
+          Button(this.manualAddress.trim().startsWith('LD-') ? '连接并进入桌面' : '添加电脑').height(45).width('100%').borderRadius(12)
             .backgroundColor($r('app.color.app_primary')).enabled(this.manualAddress.trim().length > 0)
             .onClick(() => { this.addManualHost(); })
         } else if (this.overlayMode === 'pair') {

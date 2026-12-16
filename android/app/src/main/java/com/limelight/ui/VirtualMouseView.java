@@ -6,38 +6,31 @@ import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.util.AttributeSet;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 
 import com.limelight.R;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.MouseButtonPacket;
 
 public final class VirtualMouseView extends FrameLayout {
-    private static final int PANEL = 0xF525201D;
-    private static final int KEY = 0xFF463932;
-    private static final int INK = 0xFFFFF3E9;
-    private static final int ACCENT = 0xFFFFA957;
-    private static final int WHEEL_LIMIT = 33;
+    private static final int WHEEL_LIMIT = 38;
     private static final int WHEEL_DEAD_ZONE = 6;
 
     private final Button compact;
     private final FrameLayout panel;
-    private final LinearLayout keys;
+    private final FrameLayout keys;
     private final Button close;
     private final Button wheel;
     private final View pointer;
     private final WheelPad wheelPad;
-    private final int touchSlop;
+    private boolean railVisible;
     private StreamView stream;
     private NvConnection connection;
     private Runnable cancelScreenTouches;
@@ -53,17 +46,16 @@ public final class VirtualMouseView extends FrameLayout {
 
     public VirtualMouseView(Context context, AttributeSet attrs) {
         super(context, attrs);
-        touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         setMotionEventSplittingEnabled(false);
 
         compact = button(R.id.linkdeskMouseCompact, R.string.linkdesk_mouse_open);
         compact.setText("");
-        compact.setContentDescription(context.getText(R.string.linkdesk_mouse_open));
-        Drawable icon = context.getDrawable(R.drawable.linkdesk_virtual_mouse);
-        compact.setCompoundDrawablesWithIntrinsicBounds(null, icon, null, null);
-        addView(compact, new LayoutParams(dp(56), dp(48)));
+        compact.setBackgroundResource(R.drawable.linkdesk_virtual_mouse);
+        addView(compact, box(0, 0, 46, 46));
         compact.setOnClickListener(view -> {
             cancelScreenTouches.run();
+            anchorX = clamp(anchorX, dp(8), rightLimit()) - dp(18);
+            anchorY = clamp(anchorY, dp(8), getHeight() - dp(134)) + dp(7);
             expanded = true;
             updateMode();
             sendPosition();
@@ -72,62 +64,76 @@ public final class VirtualMouseView extends FrameLayout {
 
         panel = new FrameLayout(context);
         panel.setId(R.id.linkdeskMousePanel);
-        panel.setBackground(surface(PANEL, 14));
         panel.setClickable(true);
-        addView(panel, new LayoutParams(dp(180), dp(108)));
-        keys = new LinearLayout(context);
-        keys.setOrientation(LinearLayout.VERTICAL);
-        keys.setPadding(dp(4), dp(4), dp(4), dp(4));
-        panel.addView(keys, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        LinearLayout top = addRow();
-        addMouseButton(top, R.id.linkdeskMouseLeft, R.string.linkdesk_mouse_left, MouseButtonPacket.BUTTON_LEFT);
+        addView(panel, box(0, 0, 138, 126));
+        keys = new FrameLayout(context);
+        GradientDrawable body = surface(0xFFDEE9FB, 0);
+        float top = dp(40), bottom = dp(28);
+        body.setCornerRadii(new float[]{top,top,top,top,bottom,bottom,bottom,bottom});
+        body.setStroke(dp(2), 0xFFB2B8C2);
+        keys.setBackground(body);
+        keys.setPadding(0, 0, 0, 0);
+        panel.addView(keys, box(0, 0, 109, 121));
+        addMouseButton(R.id.linkdeskMouseLeft, R.string.linkdesk_mouse_left, MouseButtonPacket.BUTTON_LEFT);
+        addMouseButton(R.id.linkdeskMouseRight, R.string.linkdesk_mouse_right, MouseButtonPacket.BUTTON_RIGHT);
+        divider(53, 1, 2, 68);
+        divider(1, 69, 107, 2);
+        Button grip = button(R.id.linkdeskMouseGrip, R.string.linkdesk_mouse_drag);
+        grip.setText("");
+        grip.setOnTouchListener(this::move);
+        keys.addView(grip, box(1, 71, 107, 48));
         wheel = button(R.id.linkdeskMouseWheel, R.string.linkdesk_mouse_wheel);
-        wheel.setText("▲\n▼");
+        wheel.setText("▴\n▾");
+        wheel.setTextSize(13);
+        wheel.setLineSpacing(0, .86f);
         wheel.setContentDescription(context.getText(R.string.linkdesk_mouse_wheel_hint));
         wheel.setOnClickListener(view -> scroll(120, 0));
         wheel.setOnTouchListener(this::scrollTouch);
-        addKey(top, wheel);
-        addMouseButton(top, R.id.linkdeskMouseRight, R.string.linkdesk_mouse_right, MouseButtonPacket.BUTTON_RIGHT);
-
-        LinearLayout bottom = addRow();
-        Button grip = button(R.id.linkdeskMouseGrip, R.string.linkdesk_mouse_drag);
-        grip.setOnTouchListener(this::move);
-        addKey(bottom, grip);
-        addMouseButton(bottom, R.id.linkdeskMouseMiddle, R.string.linkdesk_mouse_middle, MouseButtonPacket.BUTTON_MIDDLE);
-        View spacer = new View(context);
-        addKey(bottom, spacer);
+        centerKey(wheel, 10, 37);
+        addMouseButton(R.id.linkdeskMouseMiddle, R.string.linkdesk_mouse_middle, MouseButtonPacket.BUTTON_MIDDLE);
 
         wheelPad = new WheelPad(context);
         wheelPad.setId(R.id.linkdeskMouseWheelPad);
         wheelPad.setContentDescription(context.getText(R.string.linkdesk_mouse_wheel_pad));
         wheelPad.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         wheelPad.setOnTouchListener(this::scrollTouch);
-        LayoutParams padLayout = new LayoutParams(dp(106), dp(100), Gravity.CENTER);
-        panel.addView(wheelPad, padLayout);
+        panel.addView(wheelPad, box(0, 0, 120, 120));
         close = button(R.id.linkdeskMouseClose, R.string.linkdesk_mouse_close);
         close.setText("×");
-        close.setTextSize(19);
-        LayoutParams closeLayout = new LayoutParams(dp(52), dp(48), Gravity.BOTTOM | Gravity.RIGHT);
-        closeLayout.rightMargin = dp(4);
-        closeLayout.bottomMargin = dp(4);
-        panel.addView(close, closeLayout);
+        close.setTextColor(0xFFFFFFFF);
+        close.setTextSize(20);
+        close.setBackground(surface(0xC63D3D3D, 15));
+        panel.addView(close, box(109, 0, 29, 29));
         close.setOnClickListener(view -> {
             if (wheelOpen) {
                 stopScrolling();
                 wheelOpen = false;
             } else {
+                anchorX = panel.getX();
+                anchorY = panel.getY();
                 expanded = false;
             }
             updateMode();
         });
-
         pointer = new PointerHandle(context);
         pointer.setId(R.id.linkdeskMousePointer);
         pointer.setContentDescription(context.getText(R.string.linkdesk_mouse_pointer));
         pointer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-        pointer.setOnTouchListener(this::move);
-        addView(pointer, new LayoutParams(dp(48), dp(48)));
+        addView(pointer, box(0, 0, 38, 38));
         updateMode();
+    }
+
+    private LayoutParams box(int x, int y, int width, int height) {
+        LayoutParams lp = new LayoutParams(dp(width), dp(height), Gravity.TOP | Gravity.LEFT);
+        lp.leftMargin = dp(x);
+        lp.topMargin = dp(y);
+        return lp;
+    }
+
+    private void divider(int x, int y, int w, int h) {
+        View line = new View(getContext());
+        line.setBackgroundColor(0xFF94979B);
+        keys.addView(line, box(x, y, w, h));
     }
 
     private GradientDrawable surface(int color, int radius) {
@@ -138,40 +144,49 @@ public final class VirtualMouseView extends FrameLayout {
     }
 
     private Button button(int id, int text) {
-        Button button = new Button(getContext());
-        button.setId(id);
-        button.setText(text);
-        button.setTextSize(12);
-        button.setTextColor(INK);
-        button.setAllCaps(false);
-        button.setPadding(0, 0, 0, 0);
-        button.setFocusable(false);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x55FFA957), surface(KEY, 8), null));
-        return button;
+        Button b = new Button(getContext());
+        b.setId(id);
+        b.setText(text);
+        b.setContentDescription(getContext().getText(text));
+        b.setTextSize(10);
+        b.setTextColor(0xFF414B59);
+        b.setGravity(Gravity.CENTER);
+        b.setIncludeFontPadding(false);
+        b.setAllCaps(false);
+        b.setStateListAnimator(null);
+        b.setFocusable(false);
+        b.setBackground(null);
+        b.setPadding(0, 0, 0, 0);
+        return b;
     }
 
-    private LinearLayout addRow() {
-        LinearLayout row = new LinearLayout(getContext());
-        keys.addView(row, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(50)));
-        return row;
+    private void centerKey(Button b, int y, int height) {
+        GradientDrawable bg = surface(0xFFE9EFF6, 8);
+        bg.setStroke(dp(2), 0xFF94979B);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3368717B), bg, null));
+        b.setTextColor(0xFF68717B);
+        b.setPadding(0, 0, 0, 0);
+        keys.addView(b, box(39, y, 29, height));
     }
 
-    private void addKey(LinearLayout row, View view) {
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, dp(48), 1);
-        size.setMargins(dp(2), dp(1), dp(2), dp(1));
-        row.addView(view, size);
-    }
-
-    private void addMouseButton(LinearLayout row, int id, int title, byte code) {
-        Button button = button(id, title);
-        button.setOnClickListener(view -> {
+    private void addMouseButton(int id, int title, byte code) {
+        Button b = button(id, title);
+        b.setOnClickListener(view -> {
             if (sendPosition()) {
                 connection.sendMouseButtonDown(code);
                 connection.sendMouseButtonUp(code);
             }
         });
-        if (code != MouseButtonPacket.BUTTON_MIDDLE) button.setOnTouchListener(this::move);
-        addKey(row, button);
+        if (code == MouseButtonPacket.BUTTON_MIDDLE) {
+            b.setText("═");
+            b.setTextSize(18);
+            centerKey(b, 55, 29);
+        } else {
+            boolean left = code == MouseButtonPacket.BUTTON_LEFT;
+            b.setPadding(left ? 0 : dp(14), dp(12), left ? dp(14) : 0, 0);
+            b.setOnTouchListener(this::move);
+            keys.addView(b, box(left ? 1 : 55, 1, 53, 68));
+        }
     }
 
     public void bind(StreamView stream, NvConnection connection, Runnable cancelScreenTouches) {
@@ -220,7 +235,7 @@ public final class VirtualMouseView extends FrameLayout {
     private void updateMode() {
         compact.setVisibility(expanded ? GONE : VISIBLE);
         panel.setVisibility(expanded ? VISIBLE : GONE);
-        pointer.setVisibility(expanded ? VISIBLE : GONE);
+        pointer.setVisibility(expanded && !wheelOpen ? VISIBLE : GONE);
         keys.setVisibility(wheelOpen && scrollingView != wheel ? INVISIBLE : VISIBLE);
         keys.setAlpha(wheelOpen ? 0f : 1f);
         wheelPad.setVisibility(wheelOpen ? VISIBLE : GONE);
@@ -228,24 +243,40 @@ public final class VirtualMouseView extends FrameLayout {
         positionControls();
     }
 
+    public void setRailVisible(boolean visible) {
+        railVisible = visible;
+        positionControls();
+    }
+
+    private int rightLimit() {
+        return getWidth() - dp(railVisible ? 206 : 146);
+    }
+
     private void positionControls() {
         if (getWidth() == 0 || getHeight() == 0) return;
-        if (anchorX < 0) {
-            anchorX = getWidth() - dp(38);
-            anchorY = getHeight() * .5f;
+        if (!expanded) {
+            if (anchorX < 0) {
+                anchorX = getWidth() - dp(108);
+                anchorY = getHeight() * .5f - dp(23);
+            }
+            anchorX = clamp(anchorX, dp(8), getWidth() - dp(railVisible ? 114 : 54));
+            anchorY = clamp(anchorY, dp(8), getHeight() - dp(54));
+            compact.setTranslationX(anchorX);
+            compact.setTranslationY(anchorY);
+            return;
         }
-        anchorX = clamp(anchorX, dp(24), getWidth() - dp(24));
-        anchorY = clamp(anchorY, dp(24), getHeight() - dp(24));
-        compact.setTranslationX(clamp(anchorX - dp(28), 0, getWidth() - dp(56)));
-        compact.setTranslationY(anchorY - dp(24));
-        float targetX = targetX();
-        float targetY = targetY();
-        pointer.setTranslationX(targetX - dp(24));
-        pointer.setTranslationY(targetY - dp(24));
-        float x = targetX + dp(24);
-        if (x + dp(180) > getWidth() - dp(8)) x = targetX - dp(204);
-        panel.setTranslationX(clamp(x, dp(8), getWidth() - dp(188)));
-        panel.setTranslationY(clamp(targetY + dp(24), dp(8), getHeight() - dp(116)));
+        anchorX = clamp(anchorX, 0, getWidth() - 1);
+        anchorY = clamp(anchorY, 0, getHeight() - 1);
+        float x = clamp(targetX() + dp(18), dp(8), rightLimit());
+        float y = clamp(targetY() - dp(7), dp(8), getHeight() - dp(134));
+        if (wheelOpen) {
+            x = clamp(x - dp(6.5f), dp(8), rightLimit());
+            y = clamp(y - dp(31.5f), dp(8), getHeight() - dp(128));
+        }
+        panel.setTranslationX(x);
+        panel.setTranslationY(y);
+        pointer.setTranslationX(targetX() - dp(15));
+        pointer.setTranslationY(targetY() - dp(10));
     }
 
     private float targetX() {
@@ -275,7 +306,7 @@ public final class VirtualMouseView extends FrameLayout {
                 if (movingView != view) break;
                 float dx = event.getRawX() - startX;
                 float dy = event.getRawY() - startY;
-                dragging |= Math.hypot(dx, dy) >= touchSlop;
+                dragging |= Math.hypot(dx, dy) >= dp(expanded ? 3 : 5);
                 if (dragging) {
                     anchorX = startAnchorX + dx;
                     anchorY = startAnchorY + dy;
@@ -305,7 +336,7 @@ public final class VirtualMouseView extends FrameLayout {
                 wheelStartX = event.getRawX();
                 wheelStartY = event.getRawY();
                 wheelSwiped = false;
-                if (!wheelOpen) postDelayed(openWheel, ViewConfiguration.getLongPressTimeout());
+                if (!wheelOpen) postDelayed(openWheel, 380);
                 break;
             case MotionEvent.ACTION_MOVE:
                 if (scrollingView != view) break;
@@ -321,12 +352,12 @@ public final class VirtualMouseView extends FrameLayout {
                     wheelPad.invalidate();
                     if (wasCentered && !wheelCentered()) repeatScroll.run();
                     if (wheelCentered()) removeCallbacks(repeatScroll);
-                } else if (Math.hypot(dx, dy) >= touchSlop || wheelSwiped) {
+                } else if (Math.hypot(dx, dy) >= dp(9) || wheelSwiped) {
                     removeCallbacks(openWheel);
                     wheelSwiped = true;
-                    int steps = (int)(dy / dp(12));
+                    int steps = (int)(dy / dp(10));
                     if (steps != 0) {
-                        wheelStartY += steps * dp(12);
+                        wheelStartY += steps * dp(10);
                         scroll(-steps * 120, 0);
                     }
                 }
@@ -360,7 +391,7 @@ public final class VirtualMouseView extends FrameLayout {
         public void run() {
             if (scrollingView == null || wheelCentered() || !usesVirtualButtons()) return;
             scroll(Math.round(-3 * wheelY), Math.round(3 * wheelX));
-            postDelayed(this, 50);
+            postDelayed(this, 48);
         }
     };
 
@@ -404,24 +435,36 @@ public final class VirtualMouseView extends FrameLayout {
         PointerHandle(Context context) {
             super(context);
             arrow.moveTo(0, 0);
-            arrow.lineTo(3, 18);
-            arrow.lineTo(7, 12);
-            arrow.lineTo(15, 12);
+            arrow.lineTo(1, 16);
+            arrow.lineTo(5, 12);
+            arrow.lineTo(9, 19);
+            arrow.lineTo(13, 17);
+            arrow.lineTo(9, 10);
+            arrow.lineTo(16, 10);
             arrow.close();
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            // When the pointer reaches a screen edge, do not steal taps from the keys.
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN &&
+                    getX() + event.getX() >= panel.getX() && getX() + event.getX() < panel.getX() + panel.getWidth() &&
+                    getY() + event.getY() >= panel.getY() && getY() + event.getY() < panel.getY() + panel.getHeight()) return false;
+            return move(this, event);
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             canvas.save();
-            canvas.translate(getWidth() / 2f, getHeight() / 2f);
+            canvas.translate(dp(15), dp(10));
             float density = getResources().getDisplayMetrics().density;
             canvas.scale(density, density);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(2);
-            paint.setColor(PANEL);
+            paint.setStrokeWidth(2.7f);
+            paint.setColor(0xFF35383D);
             canvas.drawPath(arrow, paint);
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(ACCENT);
+            paint.setColor(0xFFFFFFFF);
             canvas.drawPath(arrow, paint);
             canvas.restore();
         }
@@ -430,28 +473,67 @@ public final class VirtualMouseView extends FrameLayout {
     private final class WheelPad extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+        private final Path cross = new Path();
+        private final Path tick = new Path();
+
         WheelPad(Context context) {
             super(context);
+            cross.moveTo(50, 2);
+            cross.lineTo(70, 2);
+            cross.quadTo(79, 2, 79, 11);
+            cross.lineTo(79, 32);
+            cross.quadTo(79, 41, 88, 41);
+            cross.lineTo(109, 41);
+            cross.quadTo(118, 41, 118, 50);
+            cross.lineTo(118, 70);
+            cross.quadTo(118, 79, 109, 79);
+            cross.lineTo(88, 79);
+            cross.quadTo(79, 79, 79, 88);
+            cross.lineTo(79, 109);
+            cross.quadTo(79, 118, 70, 118);
+            cross.lineTo(50, 118);
+            cross.quadTo(41, 118, 41, 109);
+            cross.lineTo(41, 88);
+            cross.quadTo(41, 79, 32, 79);
+            cross.lineTo(11, 79);
+            cross.quadTo(2, 79, 2, 70);
+            cross.lineTo(2, 50);
+            cross.quadTo(2, 41, 11, 41);
+            cross.lineTo(32, 41);
+            cross.quadTo(41, 41, 41, 32);
+            cross.lineTo(41, 11);
+            cross.quadTo(41, 2, 50, 2);
+            cross.close();
+            tick.moveTo(-3, -45);
+            tick.lineTo(0, -50);
+            tick.lineTo(3, -45);
+            tick.close();
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             canvas.save();
-            canvas.translate(getWidth() / 2f, getHeight() / 2f);
-            float density = getResources().getDisplayMetrics().density;
-            canvas.scale(density, density);
-            paint.setColor(KEY);
-            canvas.drawRoundRect(-47, -15, 47, 15, 9, 9, paint);
-            canvas.drawRoundRect(-15, -47, 15, 47, 9, 9, paint);
-            paint.setColor(INK);
-            paint.setStrokeWidth(1.6f);
+            canvas.scale(getWidth() / 120f, getHeight() / 120f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xEB181A1E);
+            canvas.drawPath(cross, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2);
+            paint.setColor(0xFFE4E5E6);
+            canvas.drawPath(cross, paint);
+            canvas.translate(60, 60);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xFFD0D1D4);
             for (int i = 0; i < 4; i++) {
-                canvas.drawLine(-4, -35, 0, -40, paint);
-                canvas.drawLine(0, -40, 4, -35, paint);
+                canvas.drawPath(tick, paint);
                 canvas.rotate(90);
             }
-            paint.setColor(ACCENT);
-            canvas.drawCircle(wheelX, wheelY, 8, paint);
+            paint.setColor(0xFFFF984D);
+            canvas.drawCircle(wheelX, wheelY, 15, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2.5f);
+            paint.setColor(0xFFFFFFFF);
+            canvas.drawCircle(wheelX, wheelY, 15, paint);
             canvas.restore();
         }
     }

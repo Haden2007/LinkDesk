@@ -1,6 +1,7 @@
 import { display, PiPWindow, router, window } from '@kit.ArkUI';
 import { displaySync } from '@kit.ArkGraphics2D';
 import { AppTheme, RouteParams } from '../common/AppTheme';
+import { VideoHealth } from '../common/VideoHealth';
 import { promptAction } from '@kit.ArkUI';
 import { MoonBridgeService, MoonHostInfo, MoonLaunchResult } from '../services/MoonBridgeService';
 import { HostEntry, HostStore } from '../services/HostStore';
@@ -41,6 +42,9 @@ function desktopKey(code: number): number {
 
 interface ResumeTunnelState {
   State: string;
+  Value?: string;
+  VideoPackets?: number;
+  VideoMissing?: number;
 }
 
 class VideoSetupInfo {
@@ -101,6 +105,8 @@ class StreamStats {
   rttUs: number = 0;
   pendingVideoFrames: number = 0;
   framesSubmitted: number = 0;
+  sourceFrame?: number;
+  sessionFrames?: number;
   framesRendered: number = 0;
   lastRenderAgeMs: number = 0;
   peakRenderGapMs: number = 0;
@@ -115,7 +121,7 @@ struct StreamPage {
   @StorageLink('streamWidth') streamWidth: number = 1280;
   @StorageLink('streamHeight') streamHeight: number = 800;
   @StorageLink('streamFps') streamFps: number = 60;
-  @StorageLink('streamBitrate') streamBitrate: number = 10000;
+  @StorageLink('streamBitrate') streamBitrate: number = 30000;
   @StorageLink('videoCodec') videoCodec: number = 0;
   @StorageLink('audioConfig') audioConfig: number = 0x302CA;
   @StorageLink('enableSops') enableSops: boolean = true;
@@ -139,11 +145,16 @@ struct StreamPage {
   @StorageLink('showPerf') showPerf: boolean = true;
   @StorageLink('useVirtualDisplay') useVirtualDisplay: boolean = false;
   @StorageLink('adaptiveBitrate') adaptiveBitrate: boolean = true;
+  @StorageLink('streamAutoRate') liveRateControl: boolean = true;
   @State statusText: string = '准备串流...';
   @State connected: boolean = false;
   @State viewOnly: boolean = false;
   @State showControls: boolean = true;
   @State openOperation: boolean = false;
+  @State editSize: string = '';
+  @State editFps: number = 60;
+  @State editKbps: number = 30000;
+  @State editAuto: boolean = true;
   @State operationSection: string = '';
   @State muted: boolean = false;
   @State rotatePortrait: boolean = false;
@@ -181,6 +192,7 @@ struct StreamPage {
   @State statsText: string = '';
   @State netText: string = '';
   @State warningText: string = '';
+  @State suggestedRate: number = 0;
   private lastStatsBytes: number = 0;
   private lastRenderedFrames: number = 0;
   private lastSubmittedFrames: number = 0;
@@ -188,18 +200,14 @@ struct StreamPage {
   private lastSysBytes: number = 0;
   private lastSysMs: number = 0;
   @State sysNetText: string = '';
-  private lastSysMBs: number = 0;
+  private videoHealth: VideoHealth = new VideoHealth();
   private sessionBitrate: number = 0;
+  private sessionLiveRate: boolean = false;
   private sessionFps: number = 60;
   private frameSync?: displaySync.DisplaySync;
   private syncTicks: number = 0;
   private restarting: boolean = false;
   private starting: boolean = false;
-  private windowSamples: number = 0;
-  private windowLatencyHigh: number = 0;
-  private windowLossBad: number = 0;
-  private warnCooldownMs: number = 0;
-  private warnCount: number = 0;
   private padFlags: number = 0;
   private padLt: number = 0;
   private padRt: number = 0;
@@ -548,6 +556,10 @@ struct StreamPage {
     }
     this.lastStatsMs = 0;
     this.lastSysMs = 0;
+    this.videoHealth = new VideoHealth();
+    this.suggestedRate = 0;
+    this.warningText = '';
+    this.sysNetText = '';
     this.statsTimer = setInterval(() => {
       const raw: string = this.bridge.getStats();
       try {
@@ -575,7 +587,7 @@ struct StreamPage {
         this.lastStatsBytes = stats.bytesSubmitted;
         this.lastStatsMs = nowMs;
         this.netText = this.streamWidth + '×' + this.streamHeight + ' @ ' + this.sessionFps +
-          '  目标 ' + (this.sessionBitrate / 1000).toFixed(1) + ' Mbps' +
+          (this.sessionLiveRate ? '  上限 ' : '  目标 ') + (this.sessionBitrate / 1000).toFixed(1) + ' Mbps' +
           '  成帧 ' + receivedFps.toFixed(1) + ' FPS / ' + (netMBs * 8.388608).toFixed(1) + ' Mbps  ' + stats.videoFormat;
         const totalRx: number = this.bridge.getStreamRxBytes();
         if (this.lastSysMs > 0 && nowMs > this.lastSysMs && totalRx >= this.lastSysBytes) {
@@ -585,26 +597,46 @@ struct StreamPage {
             (this.frameSync ? '  显示同步 ' + syncFps.toFixed(0) + ' Hz' : '') +
             (receivedFps > 0 ? '  收齐帧 ' + stats.assemblyMs.toFixed(1) + 'ms' : '') +
             (renderedFps > 0 && stats.localDecodeUs >= 0 ? '  本地出帧 ' + (stats.localDecodeUs / 1000).toFixed(1) + 'ms' : '');
-          this.lastSysMBs = mbps;
         }
         this.lastSysBytes = totalRx;
         this.lastSysMs = nowMs;
         const direct = this.address === MoonBridgeService.DIRECT_HOST;
+        const gap = this.videoHealth.frameGap(nowMs, stats.sourceFrame ?? -1, stats.sessionFrames ?? 0);
+        if (gap >= 0) {
+          this.netText += '  成帧缺口 ' + (gap * 100).toFixed(1) + '%';
+        }
+        let loss = -1;
+        let path = '';
+        if (direct) {
+          try {
+            const tunnel = JSON.parse(this.bridge.directPoll()) as ResumeTunnelState;
+            if (tunnel.State === 'connected') {
+              const route = tunnel.Value ?? '';
+              path = route.startsWith('IPv6 ') ? 'IPv6 ' : (route.startsWith('IPv4 ') ? 'IPv4 ' : '');
+              loss = this.videoHealth.loss(tunnel.VideoPackets ?? -1, tunnel.VideoMissing ?? 0);
+              this.netText += '  纠错前缺包 ' + (loss < 0 ? '—' : (loss * 100).toFixed(1) + '%');
+            }
+          } catch {
+            // Tunnel diagnostics are optional on older native builds.
+          }
+        }
         const rttMs = direct ? this.bridge.directRttMs() : stats.rttUs / 1000;
         const latency = rttMs >= 0 ? rttMs.toFixed(1) + 'ms' : '—';
         const longestGap = Math.max(stats.peakRenderGapMs, stats.lastRenderAgeMs);
         this.statsText = 'FPS ' + renderedFps.toFixed(1) + ' (解码输出)' +
-          (direct ? '  P2P RTT ' : '  RTT ') + latency +
+          (direct ? '  P2P ' + path + 'RTT ' : '  RTT ') + latency +
           '  HOST ' + stats.hostLatencyMs.toFixed(1) + 'ms' +
           '  queue ' + stats.pendingVideoFrames.toString() +
           '  末帧 ' + (stats.framesRendered > 0 ? stats.lastRenderAgeMs.toString() + 'ms' : '—') +
           '  最长帧间隔 ' + (stats.framesRendered > 0 ? longestGap.toString() + 'ms' : '—');
-        if (renderedFps < 10 && netMBs > 2.0) {
-          this.warningText = '检测到严重丢包：带宽不足，请降低码率/分辨率';
-        } else if (renderedFps > 30) {
-          this.warningText = '';
+        this.warningText = this.adaptiveBitrate && loss >= 0.1 ? '视频纠错前缺包 ' + (loss * 100).toFixed(1) + '%' : '';
+        if (this.adaptiveBitrate) {
+          const message = this.videoHealth.warning(nowMs, loss, stats.hostLatencyMs, this.sessionBitrate, gap);
+          this.suggestedRate = this.videoHealth.suggestedRate(nowMs);
+          if (message.length > 0) {
+            promptAction.showToast({ message: message, duration: 4500 });
+          }
         }
-        this.evaluateAdaptiveBitrate(stats, netMBs, renderedFps);
       } catch (e) {
         this.statsText = '';
       }
@@ -664,10 +696,8 @@ struct StreamPage {
         // Older display services may not report their supported modes.
       }
       this.sessionBitrate = this.streamBitrate;
+      this.sessionLiveRate = this.liveRateControl;
       const effectiveBitrate: number = this.sessionBitrate;
-      this.windowSamples = 0;
-      this.windowLatencyHigh = 0;
-      this.windowLossBad = 0;
       this.bridge.setVideoRange(this.fullRange, this.stretchVideo);
       const riParts: string[] = this.bridge.generateRiKey().split(':');
       const riKeyHex: string = riParts[0];
@@ -711,7 +741,7 @@ struct StreamPage {
         launch.sessionUrl, info.serverCodecModeSupport, this.streamWidth, this.streamHeight,
         this.sessionFps, effectiveBitrate, direct ? 944 : 1024, 0, this.audioConfig, supportedFormats, 0, riKeyHex,
         ivHex, 0, 1,
-        this.fullRange ? 1 : 0);
+        this.fullRange ? 1 : 0, this.sessionLiveRate ? 1 : 0);
       if (epoch !== this.streamEpoch || this.exiting) { return; }
       if (ret !== 0 && !this.connected) {
         const message: string = '连接失败: ' + ret.toString();
@@ -1031,46 +1061,6 @@ struct StreamPage {
     this.padLy = 0;
     this.padRx = 0;
     this.padRy = 0;
-  }
-
-  evaluateAdaptiveBitrate(stats: StreamStats, videoMBs: number, renderedFps: number): void {
-    if (!this.adaptiveBitrate || this.lastSysMs === 0) {
-      return;
-    }
-    const now: number = Date.now();
-    const sysMBs: number = this.lastSysMBs;
-    const lossRatio: number = sysMBs > 0.3 ? (1.0 - videoMBs / sysMBs) : 0;
-    const lossy: boolean = (sysMBs > 1.0 && lossRatio > 0.75) ||
-      (sysMBs > 1.5 && renderedFps < 5);
-    if (lossy) {
-      this.windowLossBad++;
-    }
-    if (stats.hostLatencyMs > 100) {
-      this.windowLatencyHigh++;
-    }
-    this.windowSamples++;
-    if (this.windowSamples < 5) {
-      return;
-    }
-    const latencyBad: boolean = this.windowLatencyHigh * 5 >= this.windowSamples * 4;
-    const lossBad: boolean = this.windowLossBad * 5 >= this.windowSamples * 4;
-    this.windowSamples = 0;
-    this.windowLatencyHigh = 0;
-    this.windowLossBad = 0;
-    if ((!lossBad && !latencyBad) || now < this.warnCooldownMs || this.warnCount >= 2) {
-      return;
-    }
-    if (this.warnCount === 0) {
-      this.warnCount = 1;
-      this.warnCooldownMs = now + 20000;
-      promptAction.showToast({ message: '码率过高，推荐降低码率，否则会非常卡顿', duration: 4500 });
-    } else if (this.warnCount === 1 && now - (this.warnCooldownMs - 20000) >= 20000) {
-      this.warnCount = 2;
-      promptAction.showToast({
-        message: '码率过高，推荐降低码率，否则会非常卡顿\n　　　（可在设置中关闭此提醒）',
-        duration: 10000
-      });
-    }
   }
 
   private handleDesktopKey(event: KeyEvent): boolean {
@@ -1500,6 +1490,82 @@ struct StreamPage {
     }.width('100%').padding(12).onClick(action)
   }
 
+  private editQuality(): void {
+    this.editSize = this.streamWidth + '×' + this.streamHeight;
+    this.editFps = this.streamFps;
+    this.editKbps = this.streamBitrate;
+    this.editAuto = this.liveRateControl;
+  }
+
+  private applyQuality(): void {
+    if (!this.connected || this.exiting || this.starting || !this.activeIdentity || this.resumeTimer >= 0) { return; }
+    const size = this.editSize.split('×');
+    if (this.editSize !== this.streamWidth + '×' + this.streamHeight) {
+      this.streamWidth = Number(size[0]);
+      this.streamHeight = Number(size[1]);
+      AppStorage.set('resPreset', '');
+    }
+    this.streamFps = this.editFps;
+    this.streamBitrate = this.editKbps;
+    this.liveRateControl = this.editAuto;
+    this.closeControls();
+    this.cancelScreenTouches();
+    this.closeWheel();
+    this.heldKeys.forEach((key: number) => this.bridge.sendKeyboard(0x8000 | key, 0x04, 0, 0));
+    this.heldKeys.clear();
+    this.stopStatsPolling();
+    this.resumeIdentity = this.activeIdentity;
+    this.connected = false;
+    this.statusText = '正在应用画质设置并重连…';
+    this.requestStop();
+    this.resumeStarted = Date.now();
+    this.backgroundAt = this.resumeStarted;
+    this.renewingTunnel = false;
+    this.armResumeTimeout(this.streamEpoch, 8000, true);
+    this.resumeDesktop(this.streamEpoch);
+  }
+
+  @Builder
+  qualitySizes(options: string[]) {
+    Row({ space: 4 }) {
+      ForEach(options, (size: string) => {
+        Button(size).layoutWeight(1).height(34).fontSize(12).fontColor(Color.White).padding(0)
+          .backgroundColor(this.editSize === size ? '#B94812' : '#37353B')
+          .onClick(() => { this.editSize = size; })
+      })
+    }.width('100%')
+  }
+
+  @Builder
+  qualityControls() {
+    Column({ space: 9 }) {
+      Text('分辨率  ' + this.editSize).fontSize(14).fontColor(Color.White)
+      this.qualitySizes(['1280×720', '1920×1080', '2560×1440'])
+      this.qualitySizes(['1280×800', '1920×1200', '2560×1600'])
+      Row() {
+        Text('帧率').fontSize(14).fontColor(Color.White).layoutWeight(1)
+        Select([{ value: '30 FPS' }, { value: '60 FPS' }, { value: '90 FPS' },
+          { value: '120 FPS' }, { value: '144 FPS' }])
+          .value(this.editFps.toString() + ' FPS')
+          .selected([30, 60, 90, 120, 144].indexOf(this.editFps))
+          .height(36).borderRadius(18).backgroundColor('#37353B').fontColor(Color.White)
+          .selectedOptionBgColor('#B94812').selectedOptionFontColor(Color.White)
+          .onSelect((index: number) => { this.editFps = [30, 60, 90, 120, 144][index]; })
+      }.width('100%')
+      Text((this.editAuto ? '码率上限  ' : '固定码率  ') + (this.editKbps / 1000).toString() + ' Mbps')
+        .fontSize(14).fontColor(Color.White)
+      Slider({ value: this.editKbps, min: 5000, max: 150000, step: 1000 }).width('100%')
+        .selectedColor('#F88948').onChange((value: number) => { this.editKbps = value; })
+      this.operationSwitch('动态码率', this.editAuto, (value: boolean) => { this.editAuto = value; })
+      Text(this.editAuto ? '支持的主机会在弱网时降低码率，网络恢复后逐步调高。' : '按设定的目标码率串流。')
+        .fontSize(12).fontColor('#E4DFDE')
+      Button('应用并重连').width('100%').height(40).backgroundColor('#B94812').fontColor(Color.White)
+        .enabled(this.connected && (this.editSize !== this.streamWidth + '×' + this.streamHeight ||
+          this.editFps !== this.streamFps || this.editKbps !== this.streamBitrate || this.editAuto !== this.liveRateControl))
+        .onClick(() => this.applyQuality())
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
+  }
+
   @Builder
   operationPanel() {
     Scroll() {
@@ -1565,13 +1631,17 @@ struct StreamPage {
           }.width('100%').backgroundColor('#4E4C51').borderRadius(12)
           Column() {
             ForEach(['显示', '安全', '外设', '更多', '系统快捷操作'], (item: string) => {
-              this.operationLink(item, () => { this.operationSection = item; })
+              this.operationLink(item, () => {
+                if (item === '显示') { this.editQuality(); }
+                this.operationSection = item;
+              })
             })
           }.width('100%').backgroundColor('#4E4C51').borderRadius(12)
         } else {
           Column() {
             this.operationLink('‹  ' + this.operationSection, () => { this.operationSection = ''; })
             if (this.operationSection === '显示') {
+              this.qualityControls()
               this.operationSwitch('铺满画面', this.stretchVideo, (value: boolean) => { this.stretchVideo = value; })
               this.operationSwitch('串流信息', this.showPerf, (value: boolean) => { this.showPerf = value; })
             } else if (this.operationSection === '安全') {
@@ -1588,6 +1658,14 @@ struct StreamPage {
               })
             } else if (this.operationSection === '更多') {
               this.operationSwitch('网络质量提醒', this.adaptiveBitrate, (value: boolean) => { this.adaptiveBitrate = value; })
+              if (this.adaptiveBitrate && this.suggestedRate > 0 && this.streamBitrate === this.sessionBitrate) {
+                this.operationLink('下次使用 ' + (this.suggestedRate / 1000).toFixed(1) + ' Mbps', () => {
+                  if (this.suggestedRate > 0 && this.streamBitrate === this.sessionBitrate) {
+                    this.streamBitrate = this.suggestedRate;
+                    promptAction.showToast({ message: '码率已保存，下次连接生效。分辨率和帧率不变' });
+                  }
+                })
+              }
               this.operationSwitch('串流信息', this.showPerf, (value: boolean) => { this.showPerf = value; })
             } else if (!this.viewOnly) {
               this.operationLink('显示桌面', () => this.windowsShortcut(0x44))
@@ -1872,7 +1950,7 @@ struct StreamPage {
             .position({ x: 0, y: 0 }).onClick(() => { this.closeControls(); })
           if (this.openOperation) { this.operationPanel() }
           Column() {
-            this.railAction('☷', '操作', true, () => { this.openOperation = !this.openOperation; })
+            this.railAction('☷', '操作', true, () => { this.operationSection = ''; this.openOperation = !this.openOperation; })
             this.railAction('⌨', '键盘', !this.viewOnly, () => {
               this.keyboardOpen = !this.keyboardOpen;
               this.openOperation = false;

@@ -45,7 +45,8 @@ Windows 返回错误代码 {0}。请在 Windows 服务管理器中检查被控�
 移除	Remove
 添加设备	Add device
 标清 · 720p / 30 帧	Standard · 720p / 30 FPS
-低延迟 · 1080p60 / 6 Mbps	Low latency · 1080p60 / 6 Mbps
+默认 · 1080p60 / 30 Mbps	Default · 1080p60 / 30 Mbps
+省流 · 1080p60 / 6 Mbps	Data saver · 1080p60 / 6 Mbps
 本次画质已选择，但无法保存到下次启动。	The selected quality is active for this session. It could not be saved.
 均衡 · 1080p / 60 帧	Balanced · 1080p / 60 FPS
 高清 · 1440p / 60 帧	High · 1440p / 60 FPS
@@ -58,26 +59,20 @@ Windows 返回错误代码 {0}。请在 Windows 服务管理器中检查被控�
 停止被控服务	Stop hosting
 手机 / 平板	Phone / tablet
 下载客户端	Download a client
-Android 安装包	Moonlight for Android
 iPhone / iPad 下载	iPhone / iPad
 输入设备指南	Input guide
 配对并打开桌面	Pair and open the desktop
-打开 Moonlight，添加被控电脑的地址，在电脑的 Sunshine 管理页确认 PIN，再选择 Desktop。	Open Moonlight and add the host address. Enter its PIN in Sunshine on the host, then choose Desktop.
 使用实体键鼠	Use a physical keyboard and mouse
 先通过蓝牙或 USB 在手机、平板的系统中连接键盘和鼠标。进入串流后，测试打字、左右键、滚轮和拖动。	Connect a Bluetooth or USB keyboard and mouse before streaming. Then test typing, clicking, scrolling and dragging.
 办公时使用桌面指针。玩需要锁定鼠标的游戏时，使用相对鼠标模式（以客户端提供的设置为准）。系统保留快捷键和鼠标捕获能力随设备与系统版本而异。	Use Desktop Mouse mode for office work and relative mouse mode for games that capture the pointer. Supported shortcuts and pointer capture vary by device and OS.
-异地连接	Remote networks
 唤醒电脑	Wake a computer
 在设备设置中填写被控有线网卡的 MAC 地址，按需填写本地子网的广播地址。电脑需启用 Wake-on-LAN。此处的唤醒按钮用于同一局域网。	Enter the host's wired adapter MAC and, if needed, its subnet broadcast address. Enable Wake-on-LAN on the host. This action works on the local network.
 尚未选择电脑	No computer selected
 未检测	Not checked
 设备已保存。	Device saved.
 从设备列表移除「{0}」？	Remove “{0}” from the device list?
-已从 LinkDesk 列表移除。可在 Sunshine 管理页撤销实际配对。	Removed from the LinkDesk list. Manage the actual pairing in Sunshine.
 正在连接 {0}。	Connecting to {0}.
-请在被控电脑通过 LinkDesk 的「配对验证」输入 PIN。	Enter the PIN in Pairing verification in LinkDesk on the receiving computer.
 缺少串流组件。请运行完整的 LinkDesk 安装包。	The streaming component is missing. Run the full LinkDesk installer.
-已选择 Moonlight 程序。	Moonlight executable selected.
 正在检测 {0} 的 TCP 47989 端口…	Checking TCP port 47989 on {0}…
 端口可达	Port reachable
 连接不可达	Unreachable
@@ -100,12 +95,10 @@ TCP 47989 不可达	TCP 47989 unreachable
 停止被控服务会断开正在进行的连接。是否继续？	Stopping hosting will disconnect active sessions. Continue?
 正在启动被控服务…	Starting hosting…
 正在停止被控服务…	Stopping hosting…
-本机地址已复制。	Local address copied.
 连接设置	Connection settings
 ▱  我的设备	▱  My devices
 已保存的设备	Saved devices
 全部设备	All devices
-远程协助	Remote assistance
 设置	Settings
 返回	Back
 刷新	Refresh
@@ -116,7 +109,6 @@ TCP 47989 不可达	TCP 47989 unreachable
 添加另一台已安装 LinkDesk 的电脑，即可进行远程办公、游戏和桌面操作。	Add another computer with LinkDesk to work, play and control its desktop remotely.
 关闭添加设备提示	Dismiss the add-device message
 ⌄  手机 / 平板	⌄  Phone / tablet
-连接手机或平板	Connect a phone or tablet
 查看连接方式	Connection guide
 ⌄  电脑 {0}	⌄  Computers {0}
 打开设备	Open device
@@ -129,32 +121,18 @@ TCP 47989 不可达	TCP 47989 unreachable
 快速启动	Quick launch
 应用管理	Manage apps
 编辑应用	Edit app
-允许远程协助	Allow incoming connections
 本设备	This device
-本设备地址	Device address
-配对验证	Pairing
-打开 PIN 页面	Open PIN page
 接收直连	Receive direct connections
 连接另一台电脑	Connect to another computer
 生成邀请并发送给控制端。	Create an invitation and send it to the controlling device.
 输入被控电脑发来的邀请码。	Enter the invitation from the computer you want to control.
-用同一个 LinkDesk 接收连接，也可以连接另一台电脑。	Use LinkDesk to receive connections or control another computer.
-UDP 已直连（{0}）。单码邀请会自动完成首次配对。	UDP connected ({0}). Single-code invitations pair automatically.
-复制并分享	Copy address
-本机管理	Host settings
 输入 IP、主机名或 LD6 直连码	Enter IP address, host name, or LD6 code
 开始配对	Start pairing
 连接	Connect
-伙伴的设备地址	Partner address
 首次连接	First connection
 已配对	Already paired
 远控伙伴设备	Control a partner's device
-通过伙伴设备的地址发起连接，首次配对需在对方电脑确认 PIN。	Enter the partner's address. Confirm the PIN on their computer when pairing for the first time.
-本机网络地址	Local addresses
 刷新状态	Refresh status
-选择 Moonlight 路径	Select Moonlight path
-打开 Moonlight	Open Moonlight
-下载 Moonlight	Download Moonlight
 刷新地址	Refresh addresses
 界面语言	Interface language
 无法保存语言设置。	Could not save the language setting.
@@ -176,7 +154,6 @@ LinkDesk 自建中继	LinkDesk self-hosted relay
 无法访问被控端。请确认连接码有效且对方正在共享。	Could not reach the host. Check the connection code and confirm the host is sharing.
 中继启动超时。请检查服务器和本机端口。	Relay startup timed out. Check the relay server and local ports.
 生成连接码	Generate connection code
-请先在「远程协助」启动被控服务。	Start the host service from Remote Assistance first.
 连接码已生成。请只分享给你信任的人。	Connection code generated. Share it only with people you trust.
 复制连接码	Copy connection code
 停止共享	Stop sharing
@@ -191,33 +168,20 @@ LinkDesk 自建中继	LinkDesk self-hosted relay
 导入中继配置	Import relay settings
 请先停止共享，再更换中继设置。	Stop sharing before changing relay settings.
 已导入中继配置。	Relay settings imported.
-新手教程	Getting started
 准备被控电脑	Set up the Windows host
 电脑连电脑	Computer to computer
-手机连电脑	Phone to computer
 确认配对并进入桌面	Finish pairing and open the desktop
 Android 请安装 LinkDesk APK。手机用流量或另一处 Wi-Fi 时，点首页「输入连接码」。	Install the LinkDesk APK on Android. On mobile data or another Wi-Fi, choose Enter connection code on the home screen.
-在要控制的 Windows 电脑打开 LinkDesk，进入「远程协助」，开启接收连接。首次使用时，点「本机管理」设置被控端的管理凭据。	Open LinkDesk on the Windows computer you want to control. Go to Remote assistance and enable incoming connections. On first use, open Local management to create the host credentials.
-两台电脑在同一个网络时，在主控电脑的「全部设备」中添加对方的本机地址，打开设备并选择「首次配对」。	On the same network, add the host address under All devices on the controlling PC. Open the device and select Pair.
-被控电脑在「异地连接 → 接收直连」生成 IPv4 邀请。主控电脑在「使用连接码」输入邀请，再点「连接对方」。	On the host, generate an IPv4 invitation under Remote networks → Receive direct connection. On the controller, enter it under Use connection code and select Connect.
-手机和电脑连同一个 Wi-Fi 时，在 Android 版 LinkDesk 点「添加设备」，填写被控电脑的本机地址。	On the same Wi-Fi, choose Add device in LinkDesk on Android and enter the host’s local address.
 在鸿蒙手机或平板的「我的设备」点加号，输入电脑生成的邀请。Android 用户可在首页点「输入连接码」。	On HarmonyOS, select + under My devices and enter the PC's invitation. On Android, choose Enter connection code on the home screen.
-首次配对时，把主控端显示的 PIN 输入被控电脑的「远程协助 → 配对验证」。配对完成后，在主控端点「进入桌面」或「进入远程桌面」。	Enter the PIN shown on the controlling device under Remote assistance → Pairing verification on the host. After pairing, choose Enter desktop or Open remote desktop on the controlling device.
-LD4 邀请需要把主控端生成的确认码导入被控电脑，再点「确认连接」。配置信令服务后，LD-D 邀请会自动交换参数。	For an LD4 invitation, import the controller's response code on the host and select Confirm connection. With signaling configured, LD-D invitations exchange connection details automatically.
 Windows IPv4 直连	Windows IPv4 Direct
 两台 Windows 电脑交换一次性连接码，通过 IPv4 UDP 直连。	Exchange one-time codes between two Windows PCs to connect directly over IPv4 UDP.
-被控端发送邀请码。控制端生成确认码并发回，被控端导入后开始直连。	Send an invitation from the host. The controller returns a reply code. The host imports it to connect.
 生成邀请码	Generate invitation
 使用输入的连接码	Use code
 直连设备	Direct device
 断开直连	Disconnect
-保存为文件	Save to file
 导入文件	Import file
-本机生成的连接码	Code from this PC
 对方发来的连接码	Code from the other PC
 正在获取 IPv4 直连地址…	Finding IPv4 addresses…
-发送邀请码，收到对方的确认码后在下方导入。邀请有效期 5 分钟。	Send the invitation and import the reply below. The invitation expires after 5 minutes.
-将确认码发回被控端。被控端导入后将自动开始 IPv4 UDP 打洞。	Send the reply code back to the host. IPv4 UDP connection starts when the host imports it.
 正在建立 IPv4 UDP 直连…	Connecting directly over IPv4 UDP…
 IPv4 UDP 已直连（{0}）。首次使用请先配对。	IPv4 UDP connected ({0}). Pair before your first session.
 当前安装缺少 IPv4 直连组件。	The IPv4 direct component is missing.
@@ -236,11 +200,7 @@ IPv4 UDP 打洞失败。请检查两端网络是否允许直连。	Could not est
 连接对方	Connect to the other PC
 被控电脑与 Windows 或鸿蒙控制端交换一次性连接码，通过 IPv4 UDP 直连。	Exchange one-time codes with Windows or HarmonyOS to connect directly over IPv4 UDP.
 UDP 直连	Direct UDP
-生成 IPv6 邀请	Create IPv6 invitation
-生成 IPv6 单码邀请	Create single-code IPv6 invitation
-单码邀请已开启。可在后台接收已配对设备的重连。	The invitation is active. Paired devices can reconnect while LinkDesk runs in the background.
 后台接收	Receive in background
-下次打开 LinkDesk 时恢复 IPv6 单码邀请	Resume the IPv6 invitation when LinkDesk opens
 撤销已保存的邀请	Revoke saved invitation
 已保存直连邀请	Direct invitation saved
 恢复已保存的邀请	Resume saved invitation
@@ -342,13 +302,9 @@ UDP 已直连（{0}）。可以下载共享文件。	UDP connected ({0}). The sh
 无法启动本机 IPv6 邀请，请检查 TCP 48108 是否被占用。	Could not start the local IPv6 invitation. Check whether TCP port 48108 is in use.
 连接协调服务不可用，请检查网络后重试。	Could not reach the connection coordinator. Check your network and try again.
 连接参数校验失败，请重新生成邀请码。	Could not authenticate the connection details. Create a new invitation.
-生成 IPv4 邀请	Create IPv4 invitation
-被控电脑生成 IPv6 或 IPv4 邀请，控制端输入邀请码。	Create an IPv6 or IPv4 invitation on the host and enter it on the controller.
 被控电脑与 Windows 或鸿蒙控制端交换一次性连接码，通过 IPv6 或 IPv4 UDP 直连。	Exchange one-time codes with Windows or HarmonyOS to connect directly over IPv6 or IPv4 UDP.
 正在获取 UDP 直连地址…	Discovering direct UDP addresses…
 正在建立 UDP 直连…	Establishing a direct UDP connection…
-将确认码发回被控端。被控端导入后将建立 UDP 直连。	Send the reply code to the host to establish a direct UDP connection.
-UDP 已直连（{0}）。如果对方首次连接，请在本机输入对方显示的 PIN。	UDP connected ({0}). For first-time pairing, enter the PIN shown on the controller.
 UDP 已直连（{0}）。点「进入桌面」开始。	UDP connected ({0}). Select Open desktop to start.
 UDP 直连已断开。	The direct UDP connection has ended.
 当前安装缺少 UDP 直连组件。	The direct UDP component is missing from this installation.
@@ -357,12 +313,10 @@ UDP 直连已断开。	The direct UDP connection has ended.
 无法获取可用的 UDP 直连地址。请检查网络。	No address is available for a direct UDP connection. Check the network.
 UDP 直连失败。请检查两端网络是否允许直连。	The direct UDP connection failed. Check whether both networks allow direct connections.
 确认连接	Confirm connection
-IPv4 UDP 已直连（{0}）。如果对方首次连接，请在本机输入对方显示的 PIN。	IPv4 UDP connected ({0}). For a first connection, enter the PIN shown on the other PC.
 IPv4 UDP 已直连（{0}）。点「进入桌面」开始。	IPv4 UDP connected ({0}). Open the desktop to begin.
 正在等待已保存的地址和邀请端口恢复。	Waiting for the saved address and invitation port to become available.
 无法开启固定设备邀请，请检查网络地址和 TCP 48108。	Unable to listen for invitations. Check the network address and TCP port 48108.
 无法读取已保存的邀请，请重新导入固定设备邀请。	The saved invitation could not be read. Import the fixed-device invitation again.
-IPv4 固定设备邀请	IPv4 fixed-device invitation
 下次打开 LinkDesk 时恢复固定设备邀请	Resume the fixed-device invitation when LinkDesk opens
 未能确认已保存电脑的身份，请检查被控服务和邀请。	Could not confirm the saved PC’s identity. Check the host service and invitation.
 直连会话正在使用中。切换电脑前请先断开。	A direct session is in use. Disconnect before switching PCs.
@@ -370,15 +324,12 @@ IPv4 固定设备邀请	IPv4 fixed-device invitation
 正在查找	Checking availability
 {0} 邀请可达	{0} invitation available
 邀请暂不可用	Invitation unavailable
-固定设备首次连接时，在被控电脑的「接收直连」生成 IPv4 固定设备邀请或 IPv6 单码邀请。主控电脑输入一次邀请并进入桌面，以后可从「全部设备」直接进入。主控需要能访问邀请地址的 TCP 48108 端口。	On the host PC, open Receive direct connections and create an IPv4 fixed-device or IPv6 single-code invitation. On the controller, enter it and open the desktop. Next time, open the desktop from All devices. The host invitation must be reachable on TCP port 48108.
 正在重试共享信令和直连网络。	Reconnecting to the coordinator and checking direct connectivity.
 请输入不含路径的 HTTPS 信令地址。	Enter an HTTPS coordinator address without a path.
 信令设置已保存。新生成的固定设备邀请使用此设置。	Coordinator settings saved. Newly created fixed-device invitations will use this setting.
 共享信令	Shared signaling
 填写两端可访问的自建 HTTPS 地址以交换打洞参数。留空时使用本机邀请。	Enter the HTTPS address of your coordinator to exchange connection details. Leave it empty to use a host-local invitation.
 无法读取共享信令的 CA 证书。	Could not read the coordinator CA certificate.
-两端无法直接访问本机邀请端口时，在被控电脑「设置 → 共享信令」填写已部署的服务地址。生成新的固定设备邀请，主控输入 LD-F 码一次。两端只向信令服务交换连接参数，画面仍走 UDP 直连。	If the controller cannot reach the host invitation port, enter your deployed coordinator in Settings → Shared signaling on the host. Create a new fixed-device invitation and enter its LD-F code once on the controller. Only connection details use the coordinator; media travels directly over UDP.
-未配置共享信令时，固定设备邀请使用被控电脑自己的地址。主控需要能访问该地址的 TCP 48108 端口。首次输入邀请并进入桌面，以后可从「全部设备」直接进入。	Without shared signaling, fixed-device invitations use the host address. The controller must reach its TCP port 48108. Enter the invitation and open the desktop once, then use All devices to reconnect.
 打开主界面	Open LinkDesk
 彻底退出	Quit LinkDesk completely
 未能彻底退出。{0}	Could not quit LinkDesk. {0}
@@ -387,3 +338,81 @@ IPv4 固定设备邀请	IPv4 fixed-device invitation
 邀请对方连接	Invite a PC
 地址或连接码	Address or code
 粘贴对方的连接码即可连接。使用 IP 地址时，首次连接需配对。	Paste a code to connect. An IP address requires pairing on the first connection.
+生成通用连接码	Create universal code
+扫码连接	Scan to connect
+显示连接码	Show code
+隐藏连接码	Hide code
+通用连接码 · IPv4 / IPv6 自动选择	Universal code · Automatic IPv4 / IPv6
+打开鸿蒙 LinkDesk，选择「扫码连接」	Open LinkDesk on HarmonyOS and tap Scan to connect
+仅向可信设备展示。关闭二维码不会撤销连接码。	Only show this to trusted devices. Closing this window does not revoke the code.
+连接并进入桌面	Connect to desktop
+仅建立直连	Tunnel only
+在电脑的「接收直连」点「扫码连接」，用鸿蒙 LinkDesk 扫码或粘贴同一串码。仅向可信设备展示固定邀请，关闭二维码不会撤销授权。	In Receive direct connections, click Scan to connect. Scan with HarmonyOS LinkDesk or paste the same code. Only show it to trusted devices. Hiding the QR code does not revoke access.
+下次启动时恢复邀请	Restore invitation at startup
+仅传文件	Files only
+使用说明	Quick guide
+允许被控	Allow remote control
+共 {0} 台电脑	Computers ({0})
+发送给对方	Share with a partner
+只向可信设备提供连接码。关闭二维码后，连接码依然有效。要停止使用当前邀请，请在邀请窗口撤销。	Share codes only with trusted devices. Closing the QR code leaves the invitation active. Revoke it in the invitation window to stop access with that code.
+可以尝试连接	Try connecting
+可以接收连接	Ready for connections
+向可信设备展示二维码，或分享连接码。	Show a QR code or share a code with a trusted device.
+在「远程连接」粘贴对方的连接码，按回车。配对后，从「全部设备」选择电脑即可再次连接。	Paste the code in Remote access and press Enter. Once paired, select the PC in All devices to reconnect.
+在邀请窗口展开「文件与剪贴板」，选择要共享的内容或允许接收。	Open Files & clipboard in the invitation window to choose what to share or receive.
+在鸿蒙 LinkDesk 的「我的设备」点加号扫码。也可以把连接码粘贴到另一台设备。	In LinkDesk for HarmonyOS, tap + under My devices to scan. You can also paste the code on another device.
+已从设备列表移除。原有授权仍有效。	Removed from the device list. Existing permissions remain active.
+已就绪，请选择邀请方式。	Ready. Choose how to share the invitation.
+已断开连接。	Disconnected.
+已暂停接收连接	Incoming connections paused
+已连接，可以传输文件。	Connected. You can transfer files.
+已连接，可以进入桌面。	Connected. You can open the desktop.
+恢复邀请	Restore invitation
+手机或平板	Phone or tablet
+打开「远程连接」，开启「允许被控」。点「邀请连接」，首次使用时生成连接码。	Enable Allow remote control under Remote access. Click Invite and generate a code the first time.
+撤销邀请	Revoke invitation
+收起工具	Hide tools
+文件与剪贴板	Files & clipboard
+文件校验失败，未保存目标文件。	File verification failed. The file was not saved.
+显示地址	Show address
+正在从断点继续接收文件…	Resuming file transfer…
+正在准备邀请…	Preparing invitation…
+正在等待网络恢复…	Waiting for network…
+正在连接…	Connecting…
+正在重新连接邀请服务…	Reconnecting to the invitation service…
+生成邀请后，只分享给可信设备。	Create an invitation and share it only with trusted devices.
+管理邀请	Manage invitations
+粘贴对方的连接码	Paste connection code
+粘贴对方的连接码即可连接。	Paste the code to connect.
+自建中继	Custom relay
+自建信令地址仅用于交换连接信息。	The signaling server only exchanges connection details.
+设备已连接。请只向可信设备分享邀请。	Connected. Share only with trusted devices.
+请先在「远程连接」开启「允许被控」。	Enable Allow remote control under Remote access first.
+请粘贴完整的 LinkDesk 连接码。	Paste a complete LinkDesk code.
+输入连接码	Enter code
+远程连接	Remote access
+连接其他电脑	Connect to another PC
+连接到这台电脑	Connect to this PC
+连接码已复制，请只发给可信设备。	Copied. Share only with trusted devices.
+邀请已撤销。	Invitation revoked.
+邀请手机或平板	Invite a phone or tablet
+邀请连接	Invite
+高级网络设置	Advanced network settings
+连接码	Code
+控制其他电脑时的画质	Streaming to this PC
+画质预设	Quality preset
+自定义	Custom
+动态码率	Adaptive bitrate
+宽度	Width
+高度	Height
+帧率	FPS
+码率	Bitrate
+帧率 (FPS)	Frame rate (FPS)
+码率 (Mbps)	Bitrate (Mbps)
+修改后自动保存，下次连接生效。不会限制手机或平板连接本机。	Auto-saved for your next outgoing connection. Mobile clients use their own settings.
+网络变差时自动降低码率，恢复后逐步调高。需主机支持。	Compatible hosts reduce bitrate on weak networks and raise it as the link recovers.
+使用固定目标码率。下次连接生效。	Fixed bitrate target for your next connection.
+动态调节支持 3–60 Mbps，超出范围将使用设定值。	Adaptive range is 3–60 Mbps. Other values use the requested target.
+上限 (Mbps)	Cap (Mbps)
+固定值 (Mbps)	Fixed (Mbps)
+已选择	Selected

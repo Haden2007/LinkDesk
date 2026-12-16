@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:linkdesk_white",
+    "foreground": "$media:linkdesk"
+  }
+}

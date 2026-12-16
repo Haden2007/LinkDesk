@@ -22,7 +22,9 @@ PersistentStorage.persistProp('directReconnect', '');
 PersistentStorage.persistProp('streamWidth', 1280);
 PersistentStorage.persistProp('streamHeight', 720);
 PersistentStorage.persistProp('streamFps', 60);
-PersistentStorage.persistProp('streamBitrate', 10000);
+PersistentStorage.persistProp('streamBitrate', 30000);
+// New default for the in-session control. The previous experiment was opt-in.
+PersistentStorage.persistProp('streamAutoRate', true);
 PersistentStorage.persistProp('videoCodec', 0);
 PersistentStorage.persistProp('showPerf', true);
 PersistentStorage.persistProp('settingsDialogMode', false);

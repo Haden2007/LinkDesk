@@ -1,0 +1,169 @@
+diff --git a/src/linkdesk_rate.h b/src/linkdesk_rate.h
+new file mode 100644
+--- /dev/null
++++ b/src/linkdesk_rate.h
+@@ -0,0 +1,70 @@
++#pragma once
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <string_view>
++
++namespace linkdesk {
++  // One control-thread producer, one encoder-thread consumer per stream.
++  // Only reports for actual recovery or failed blocks are sent by Moonlight.
++  class rate_control {
++    std::atomic<std::uint32_t> current {0};
++    std::atomic<unsigned> recovered {0}, failed {0};
++    std::uint32_t last_report = 0;
++    bool seen = false;
++    std::int64_t window = -1, next_raise = 0, next_cut = 0;
++    int ceiling = 0, target = 0;
++    unsigned sent = 0;
++
++  public:
++    bool report(std::string_view data) {
++      if (data.size() != 21) return false;
++      auto byte = [&](int i) { return static_cast<std::uint8_t>(data[i]); };
++      auto word = [&](int i) { return byte(i)*256 + byte(i+1); };
++      auto id = (static_cast<std::uint32_t>(word(0)) << 16) | word(2);
++      int k = word(10), p = word(12), got = word(14), extra = word(16);
++      if (k < 1 || k+p > 255 || got >= k || extra > p ||
++          byte(20) < 1 || byte(20) > 4 || byte(19) >= byte(20) ||
++          current.load(std::memory_order_relaxed) - id > 240 ||
++          (seen && static_cast<std::int32_t>(id - last_report) <= 0)) return false;
++      last_report = id;
++      seen = true;
++      if (got + extra < k) failed.fetch_add(1, std::memory_order_relaxed);
++      else recovered.fetch_add(1, std::memory_order_relaxed);
++      return true;
++    }
++
++    int tick(std::uint32_t frame, int kbps, std::int64_t now) {
++      current.store(frame, std::memory_order_relaxed);
++      if (window < 0 || (kbps != target && kbps != ceiling)) {
++        window = now;
++        ceiling = target = kbps;
++        sent = 0;
++      }
++      ++sent;
++      if (now - window < 2000) return target;
++      const auto bad = failed.exchange(0);
++      const auto fixed = recovered.exchange(0);
++      const auto count = sent;
++      sent = 0;
++      window = now;
++      // Sparse traffic and isolated FEC repair do not warrant a quality cut.
++      if (count < 40 || ceiling < 3000 || ceiling > 60000) return target;
++      if ((bad >= 3 && bad*100 >= count*2) || (bad+fixed)*100 >= count*15) {
++        if (now >= next_cut) {
++          target = std::max({2000, ceiling*2/3, target*4/5});
++          next_cut = now + 4000;
++        }
++        next_raise = now + 8000;
++      } else if (bad || fixed*100 >= count*3) {
++        next_raise = now + 8000;
++      } else if (target < ceiling && now >= next_raise) {
++        target = std::min(ceiling, target + ceiling/10);
++        next_raise = now + 6000;
++      }
++      return target;
++    }
++  };
++
++  int rate_for_frame(void *channel, std::uint32_t frame, int kbps);
++}
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -1156,6 +1156,8 @@
+       config.packetsize = (int) util::from_view(args.at("x-nv-video[0].packetSize"sv));
+       config.minRequiredFecPackets = (int) util::from_view(args.at("x-nv-vqos[0].fec.minRequiredFecPackets"sv));
+       config.mlFeatureFlags = (int) util::from_view(args.at("x-ml-general.featureFlags"sv));
++      auto adaptive = args.find("x-linkdesk-video.adaptiveRate"sv);
++      config.linkdesk_rate = adaptive != args.end() && adaptive->second == "1"sv;
+       config.audioQosType = (int) util::from_view(args.at("x-nv-aqos.qosTrafficType"sv));
+       config.videoQosType = (int) util::from_view(args.at("x-nv-vqos[0].qosTrafficType"sv));
+       config.encryptionFlagsEnabled = (uint32_t) util::from_view(args.at("x-ss-general.encryptionEnabled"sv));
+diff --git a/src/stream.cpp b/src/stream.cpp
+--- a/src/stream.cpp
++++ b/src/stream.cpp
+@@ -37,6 +37,7 @@
+ #include "thread_safe.h"
+ #include "utility.h"
+ #include "video_packetization.h"
++#include "linkdesk_rate.h"
+ 
+ constexpr int IDX_START_A = 0;  ///< Control-stream message index for the first stream-start packet.
+ constexpr int IDX_START_B = 1;  ///< Control-stream message index for the second stream-start packet.
+@@ -507,6 +508,7 @@
+       std::string ping_payload;  ///< Payload expected from video-channel ping packets.
+ 
+       video_transport::burst_protection_t burst_protection;
++      linkdesk::rate_control rate;
+       int lowseq;  ///< Next base sequence number for video RTP packets.
+       udp::endpoint peer;  ///< Client UDP endpoint for the video channel.
+ 
+@@ -1170,6 +1172,9 @@
+ 
+     // 0x5502 is FEC feedback inbound and RGB LED output in the opposite direction.
+     server->map(SS_FRAME_FEC_PTYPE, [](session_t *session, const std::string_view &payload) {
++      if (session->config.linkdesk_rate && (session->config.mlFeatureFlags & ML_FF_FEC_STATUS)) {
++        session->video.rate.report(payload);
++      }
+       if (session->config.monitor.framerate == 120 && session->config.minRequiredFecPackets == 2 &&
+           (session->config.mlFeatureFlags & ML_FF_FEC_STATUS)) {
+         session->video.burst_protection.report(payload);
+@@ -2384,3 +2389,11 @@
+     }
+   }  // namespace session
+ }  // namespace stream
++
++int linkdesk::rate_for_frame(void *channel, std::uint32_t frame, int kbps) {
++  auto *s = static_cast<stream::session_t *>(channel);
++  if (!s || !s->config.linkdesk_rate || !(s->config.mlFeatureFlags & ML_FF_FEC_STATUS) ||
++      s->config.monitor.dynamicRange || s->config.monitor.chromaSamplingType) return kbps;
++  auto now = std::chrono::steady_clock::now().time_since_epoch();
++  return s->video.rate.tick(frame, kbps, std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
++}
+diff --git a/src/stream.h b/src/stream.h
+--- a/src/stream.h
++++ b/src/stream.h
+@@ -39,6 +39,7 @@
+     uint32_t encryptionFlagsEnabled;  ///< Bitmask of GameStream encryption features enabled for the session.
+ 
+     std::optional<int> gcmap;  ///< Optional game-controller mapping override from the launch request.
++    bool linkdesk_rate = false;
+   };
+ 
+   namespace session {
+diff --git a/src/video.cpp b/src/video.cpp
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -35,6 +35,7 @@
+ #include "platform/common.h"
+ #include "sync.h"
+ #include "video.h"
++#include "linkdesk_rate.h"
+ 
+ #ifdef _WIN32
+ extern "C" {
+@@ -1833,6 +1834,18 @@
+     auto &vps = session.vps;
+ 
+     // send the frame to the encoder
++    // Preserve the Quick Sync VBR setting used by make_avcodec_encode_session.
++    // All changes happen on the encoder thread before FFmpeg submits a frame.
++    if (channel_data && ctx->codec && std::string_view(ctx->codec->name) == "hevc_qsv" &&
++        ctx->rc_max_rate > 0 && ctx->rc_max_rate % 1000 == 0 && ctx->bit_rate == ctx->rc_max_rate - 1) {
++      const int current = static_cast<int>(ctx->rc_max_rate / 1000);
++      const int next = linkdesk::rate_for_frame(channel_data, static_cast<std::uint32_t>(frame_nr), current);
++      if (next != current) {
++        ctx->rc_max_rate = static_cast<std::int64_t>(next) * 1000;
++        ctx->bit_rate = ctx->rc_max_rate - 1;
++        BOOST_LOG(info) << "LinkDesk Quick Sync adaptive rate (kbps) " << current << " -> " << next;
++      }
++    }
+     auto ret = avcodec_send_frame(ctx.get(), frame);
+     if (ret < 0) {
+       char err_str[AV_ERROR_MAX_STRING_SIZE] {0};

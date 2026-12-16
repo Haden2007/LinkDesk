@@ -20,7 +20,6 @@ internal sealed partial class MainWindow
     private readonly Panel pageSlot = new() { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Canvas };
     private readonly Dictionary<Panel, Button> navigation = [];
     private readonly Dictionary<RemoteDevice, Label> directoryStatus = [];
-    private readonly Label settingsLabel = Heading(T("连接设置"), 18);
     private readonly Panel directoryRows = new()
     {
         Dock = DockStyle.Top, Height = 0, Margin = Padding.Empty
@@ -37,13 +36,13 @@ internal sealed partial class MainWindow
 
     private Panel guidePage = null!;
 
-    private void BuildWorkspace(Button addDevice, Panel hostPage, Panel mobilePage, Panel networkPage)
+    private void BuildWorkspace()
     {
-        assistancePage = hostPage;
-        directoryPage = BuildDirectoryPage(addDevice, mobilePage);
+        assistancePage = BuildConnectionPage();
+        directoryPage = BuildDirectoryPage();
         deviceDetails = BuildDeviceDetails();
         settingsPage = BuildSettingsPage();
-        guidePage = BuildTutorialPage(hostPage, networkPage);
+        guidePage = BuildTutorialPage();
 
         FormBorderStyle = FormBorderStyle.None;
         var frame = Grid(2, 2);
@@ -57,17 +56,15 @@ internal sealed partial class MainWindow
         frame.Controls.Add(caption, 0, 0);
         frame.SetColumnSpan(caption, 2);
 
-        var sidebar = Grid(1, 9);
+        var sidebar = Grid(1, 6);
         sidebar.BackColor = Rail;
-        sidebar.Padding = new Padding(4, 6, 4, 0);
+        sidebar.Padding = new Padding(6, 18, 6, 0);
         sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+        for (var i = 0; i < 2; i++) sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         sidebar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        for (var i = 0; i < 5; i++) sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
         sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 51));
-        var section = new Label { Dock = DockStyle.Fill, Text = T("▱  我的设备"), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(13, 0, 0, 0) };
-        sidebar.Controls.Add(section, 0, 0);
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
 
         devices.DrawMode = DrawMode.OwnerDrawFixed;
         devices.ItemHeight = 34;
@@ -76,13 +73,11 @@ internal sealed partial class MainWindow
         devices.AccessibleName = T("已保存的设备");
         devices.Dock = DockStyle.Top;
         devices.Margin = Padding.Empty;
-        sidebar.Controls.Add(devices, 0, 1);
-        AddNavigation(sidebar, 2, directoryPage, T("全部设备"), "\uE80A", indent: true);
-        AddNavigation(sidebar, 3, networkPage, T("异地连接"), "\uE753");
-        AddNavigation(sidebar, 4, assistancePage, T("远程协助"), "\uE8A7");
-        AddNavigation(sidebar, 5, mobilePage, T("手机 / 平板"), "\uE8EA");
-        AddNavigation(sidebar, 6, guidePage, T("新手教程"), "\uE897");
-        AddNavigation(sidebar, 8, settingsPage, T("设置"), "\uE713");
+        sidebar.Controls.Add(devices, 0, 2);
+        AddNavigation(sidebar, 0, assistancePage, T("远程连接"), "\uE8A7");
+        AddNavigation(sidebar, 1, directoryPage, T("全部设备"), "\uE80A");
+        AddNavigation(sidebar, 4, guidePage, T("使用说明"), "\uE897");
+        AddNavigation(sidebar, 5, settingsPage, T("设置"), "\uE713");
         pageSlot.Controls.Add(deviceDetails);
         frame.Controls.Add(sidebar, 0, 1);
 
@@ -99,7 +94,7 @@ internal sealed partial class MainWindow
         content.Controls.Add(state, 0, 1);
         frame.Controls.Add(content, 1, 1);
         Controls.Add(frame);
-        Navigate(directoryPage);
+        Navigate(assistancePage);
     }
 
     private Panel BuildCaption()
@@ -114,10 +109,10 @@ internal sealed partial class MainWindow
         if (Icon is { } icon) appIcon.Image = icon.ToBitmap();
         appIcon.Disposed += (_, _) => appIcon.Image?.Dispose();
         var name = new Label { Text = T("LinkDesk 远程"), TextAlign = ContentAlignment.MiddleLeft, Dock = DockStyle.Fill, Margin = Padding.Empty };
-        caption.Controls.Add(CaptionAction("\uE72B", T("返回"), () => Navigate(previousPage ?? directoryPage)), 0, 0);
+        caption.Controls.Add(CaptionAction("\uE72B", T("返回"), () => Navigate(previousPage ?? assistancePage)), 0, 0);
         caption.Controls.Add(appIcon, 1, 0);
         caption.Controls.Add(name, 2, 0);
-        caption.Controls.Add(CaptionAction("\uE72C", T("刷新"), () => { RefreshLocalAddresses(); RefreshHostStatus(); _ = RefreshDeviceStatusAsync(restart: true); }), 3, 0);
+        caption.Controls.Add(CaptionAction("\uE72C", T("刷新"), () => { RefreshHostStatus(); _ = RefreshDeviceStatusAsync(restart: true); }), 3, 0);
         caption.Controls.Add(CaptionAction("\uE700", T("设置"), () => Navigate(settingsPage)), 4, 0);
         caption.Controls.Add(CaptionAction("\uE921", T("最小化"), () => WindowState = FormWindowState.Minimized), 6, 0);
         caption.Controls.Add(CaptionAction("\uE922", T("最大化或还原"), ToggleMaximize), 7, 0);
@@ -147,10 +142,10 @@ internal sealed partial class MainWindow
 
     private Button CaptionAction(string icon, string name, Action callback)
     {
-        var button = new Button
+        var button = new RoundedButton(18)
         {
             Text = icon, Font = new Font("Segoe MDL2 Assets", 11f), AccessibleName = name, Dock = DockStyle.Fill,
-            Margin = Padding.Empty, FlatStyle = FlatStyle.Flat, BackColor = Rail, ForeColor = Ink, UseVisualStyleBackColor = false
+            Margin = new Padding(4, 5, 4, 5), FlatStyle = FlatStyle.Flat, BackColor = Rail, ForeColor = Ink, UseVisualStyleBackColor = false
         };
         button.FlatAppearance.BorderSize = 0;
         button.FlatAppearance.MouseOverBackColor = RailSelected;
@@ -184,33 +179,34 @@ internal sealed partial class MainWindow
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern nint SendMessage(nint handle, int message, nint wParam, nint lParam);
 
-    private void AddNavigation(TableLayoutPanel sidebar, int row, Panel page, string text, string glyph, bool indent = false)
+    private void AddNavigation(TableLayoutPanel sidebar, int row, Panel page, string text, string glyph)
     {
-        var button = new RoundedButton(7)
+        var button = new RoundedButton(15)
         {
             Text = text, AccessibleName = text, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 3),
             FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, ForeColor = Rail, BackColor = Rail
         };
         button.FlatAppearance.BorderSize = 0;
         button.FlatAppearance.MouseOverBackColor = RailSelected;
-        button.Paint += (_, args) =>
+        button.Selected = () => page == currentPage;
+        button.PaintContent = args =>
         {
             var active = page == currentPage;
             var unit = DeviceDpi / 96f;
-            var iconX = (int)((indent ? 30 : 13) * unit);
+            var iconX = (int)(13 * unit);
             if (active)
             {
-                using var fill = new SolidBrush(RailSelected);
                 using var strip = new SolidBrush(Accent);
-                args.Graphics.FillRectangle(fill, button.ClientRectangle);
-                args.Graphics.FillRectangle(strip, 0, button.Height / 4, Math.Max(2, (int)(3 * unit)), button.Height / 2);
+                var mark = new Rectangle((int)(5 * unit), button.Height / 3,
+                    Math.Max(2, (int)(3 * unit)), button.Height / 3);
+                using var path = RoundedPath(mark, mark.Width, CornerEdges.All);
+                args.Graphics.FillPath(strip, path);
             }
             using var icon = new Font("Segoe MDL2 Assets", 11f);
             var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPrefix;
-            TextRenderer.DrawText(args.Graphics, glyph, icon, new Rectangle(iconX, 0, (int)(22 * unit), button.Height), active || indent ? Accent : Ink, flags);
+            TextRenderer.DrawText(args.Graphics, glyph, icon, new Rectangle(iconX, 0, (int)(22 * unit), button.Height), active ? Accent : Ink, flags);
             var textX = iconX + (int)(26 * unit);
             TextRenderer.DrawText(args.Graphics, text, Font, new Rectangle(textX, 0, button.Width - textX, button.Height), Ink, flags);
-            if (button.Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(args.Graphics, button.ClientRectangle);
         };
         button.Click += (_, _) => Navigate(page);
         navigation.Add(page, button);
@@ -225,45 +221,13 @@ internal sealed partial class MainWindow
         foreach (Control page in pageSlot.Controls) page.Visible = page == current;
         foreach (var button in navigation.Values) button.Invalidate();
         devices.Invalidate();
-        if (current == assistancePage) RefreshLocalAddresses();
         if (current == assistancePage || current == directoryPage) RefreshHostStatus();
     }
 
-    private Panel BuildDirectoryPage(Button addDevice, Panel mobilePage)
+    private Panel BuildDirectoryPage()
     {
-        var cardContents = Stack(Heading(T("电脑互连"), 12),
-            Note(T("在一台电脑上生成邀请，在另一台输入连接码。两端都可接收连接。")),
-            Row(Action(T("连接另一台电脑"), () => ShowDirect(), primary: true),
-                Action(T("邀请对方连接"), () => ShowDirect(incoming: true)), addDevice));
-        cardContents.Padding = new Padding(16, 13, 12, 0);
-        var dismiss = StyledButton("×");
-        dismiss.Size = new Size(29, 27);
-        dismiss.Anchor = AnchorStyles.Top;
-        dismiss.Margin = new Padding(0, 6, 1, 0);
-        dismiss.AccessibleName = T("关闭添加设备提示");
-        dismiss.FlatAppearance.BorderSize = 0;
-        var notice = Grid(2, 1);
-        notice.BackColor = Color.White;
-        notice.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        notice.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 40));
-        notice.Controls.Add(cardContents, 0, 0);
-        notice.Controls.Add(dismiss, 1, 0);
-        var banner = Sheet(notice);
-        banner.Height = 120;
-        banner.Dock = DockStyle.Top;
-
-        var addAgain = Action(T("添加设备"), () => EditDevice());
-        addAgain.Enabled = storageAvailable;
-        addAgain.Visible = false;
-        dismiss.Click += (_, _) => { banner.Hide(); addAgain.Show(); };
-        var computers = FullWidthRow(deviceCount, addAgain);
-        computers.Height = 43;
-        computers.Padding = new Padding(0, 9, 0, 1);
-        deviceCount.Margin = new Padding(0, 6, 0, 0);
-
-        var mobileHeading = FixedHeading(T("⌄  手机 / 平板"), 11, 34);
-        var mobile = DirectoryRow(T("连接手机或平板"), "", T("查看连接方式"), () => Navigate(mobilePage), "\uE8EA");
-        return Page(T("全部设备"), banner, computers, directoryRows, mobileHeading, mobile);
+        deviceCount.Padding = new Padding(0, 4, 0, 8);
+        return Page(T("全部设备"), deviceCount, directoryRows);
     }
 
     private void UpdateDeviceDirectory()
@@ -271,7 +235,7 @@ internal sealed partial class MainWindow
         devices.ItemHeight = Math.Clamp(Logical(34), 1, 255);
         devices.Visible = devices.Items.Count > 0;
         devices.Height = devices.ItemHeight * Math.Min(6, devices.Items.Count);
-        deviceCount.Text = F("⌄  电脑 {0}", devices.Items.Count + 1);
+        deviceCount.Text = F("共 {0} 台电脑", devices.Items.Count + 1);
         directoryRows.SuspendLayout();
         directoryStatus.Clear();
         while (directoryRows.Controls.Count > 0) directoryRows.Controls[0].Dispose();
@@ -307,7 +271,7 @@ internal sealed partial class MainWindow
     {
         var inside = Grid(4, 1);
         inside.BackColor = Color.White;
-        inside.Padding = new Padding(14, 0, 14, 0);
+        inside.Padding = new Padding(8, 0, 8, 0);
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 41));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -364,10 +328,9 @@ internal sealed partial class MainWindow
         image.Click += (_, _) => Guard(OpenRemoteDesktop);
 
         var more = new ContextMenuStrip();
-        var pairItem = more.Items.Add(T("首次配对"), null, (_, _) => Guard(Pair));
         more.Items.Add(T("连接设置"), null, (_, _) => Navigate(settingsPage));
         var editItem = more.Items.Add(T("编辑设备"), null, (_, _) => Guard(() => EditDevice(Selected)));
-        more.Opening += (_, _) => pairItem.Visible = editItem.Visible = Selected is { DirectId: null };
+        more.Opening += (_, _) => editItem.Visible = storageAvailable && Selected is { DirectId: null };
         more.Items.Add(T("移除设备"), null, (_, _) => Guard(RemoveDevice));
         var strip = new RoundedPanel(14, CornerEdges.Bottom) { Dock = DockStyle.Top, Height = 51, BackColor = Color.White };
         var moreButton = ToolbarAction(T("⋯  更多"), null);
@@ -375,18 +338,18 @@ internal sealed partial class MainWindow
         moreButton.Disposed += (_, _) => more.Dispose();
         strip.Controls.Add(moreButton);
 
-        var actionBar = Row(pairButton, checkButton, wakeButton);
+        var actionBar = Row(checkButton, wakeButton);
         actionBar.Dock = DockStyle.Top;
         actionBar.Padding = new Padding(0, 12, 0, 0);
         return Page(null, heading, image, strip, actionBar);
     }
 
-    private Panel BuildAssistancePage()
+    private Panel BuildConnectionPage()
     {
         var toggle = new AssistanceSwitch
         {
-            Text = T("允许远程协助"), AccessibleName = T("允许远程协助"), Anchor = AnchorStyles.Right,
-            Margin = new Padding(5, 0, 0, 7), Size = new Size(UiText.Language == UiText.English ? 205 : 150, 26)
+            Text = T("允许被控"), AccessibleName = T("允许被控"), Anchor = AnchorStyles.Right,
+            Margin = Padding.Empty, Size = new Size(UiText.Language == UiText.English ? 205 : 132, 26)
         };
         acceptAssistance = toggle;
         toggle.Click += async (_, _) =>
@@ -395,76 +358,83 @@ internal sealed partial class MainWindow
             await ChangeHostState(toggle.Checked);
             RefreshHostStatus();
         };
-        var localInfo = FullWidthRow(Heading(T("本设备"), 12), toggle);
-        localInfo.Dock = DockStyle.Top;
-        localInfo.Height = 33;
-        localInfo.Padding = new Padding(15, 0, 13, 0);
-        localStatus.Padding = new Padding(15, 0, 0, 3);
-        localStatus.Dock = DockStyle.Top;
-        localAddress.ForeColor = Ink;
-        localAddress.Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold);
-        var localBody = ThreeColumns(Stack(Note(T("本设备地址")), localAddress),
-            Stack(Note(T("配对验证")), Action(T("打开 PIN 页面"), () => Open(RemoteConnections.SunshineWeb + "pin"))),
-            Stack(Action(T("复制并分享"), CopyLocalAddress), Action(T("本机管理"), () => Open(RemoteConnections.SunshineWeb))));
-        localBody.Height = 103;
-        localBody.Dock = DockStyle.Top;
-        localBody.Padding = new Padding(0, 1, 15, 0);
-        foreach (var column in localBody.Controls.OfType<FlowLayoutPanel>())
-        {
-            column.Padding = new Padding(15, 13, 0, 0);
-            column.AutoScroll = false;
-        }
-        var localCard = SectionCard(178, localInfo, localStatus, Rule(), localBody);
+        var machine = Heading(Environment.MachineName, 12);
+        machine.AutoSize = false;
+        machine.AutoEllipsis = true;
+        machine.Margin = Padding.Empty;
+        machine.TextAlign = ContentAlignment.MiddleLeft;
+        var identity = FullWidthRow(machine, toggle);
+        machine.Dock = DockStyle.Fill;
+        identity.Height = 38;
+        identity.Padding = new Padding(14, 0, 14, 0);
+        localStatus.Padding = new Padding(14, 0, 0, 0);
+        var localCard = SectionCard(86, identity, localStatus);
 
-        var address = new TextBox { PlaceholderText = T("地址或连接码"), Width = 186, MaxLength = DirectConnection.MaxCodeLength, Margin = Padding.Empty };
-        var sendPair = Action(T("开始配对"), () => WithPartnerAddress(address, Pair));
-        var sendConnect = Action(T("连接"), () =>
+        var invite = Action(T("邀请连接"), () => ShowDirect(incoming: true), primary: true);
+        invite.Size = new Size(152, 39);
+        var hero = new ConnectionArt { Height = 168, Padding = new Padding(24, 21, 20, 0) };
+        var headline = FixedHeading(T("连接到这台电脑"), 16, 37);
+        var subtitle = FixedHeading(T("向可信设备展示二维码，或分享连接码。"), 10, 43);
+        subtitle.Font = Font;
+        subtitle.ForeColor = Muted;
+        var heroButtons = Row(invite);
+        heroButtons.AutoSize = false;
+        heroButtons.Height = 42;
+        heroButtons.Dock = DockStyle.Top;
+        heroButtons.BackColor = headline.BackColor = subtitle.BackColor = Color.Transparent;
+        hero.Controls.AddRange([heroButtons, subtitle, headline]);
+
+        var partner = new TextBox
         {
-            var code = address.Text.Trim();
-            if (IsDesktopInvitation(code))
+            AccessibleName = T("输入连接码"),
+            Dock = DockStyle.Fill, MaxLength = DirectConnection.MaxCodeLength, BorderStyle = BorderStyle.None,
+            BackColor = Canvas, ForeColor = Ink, UseSystemPasswordChar = true, Margin = Padding.Empty
+        };
+        var connect = Action(T("连接"), () =>
+        {
+            var code = partner.Text.Trim();
+            if (!DirectConnection.IsSignaledCode(code))
             {
-                ShowDirect(invitation: code);
-                address.Clear();
+                state.Text = T("请粘贴完整的 LinkDesk 连接码。");
+                partner.Focus();
                 return;
             }
-            if (!RemoteConnections.TryNormalizeDirectAddress(code, out var host)) return;
-            var device = settings.Devices.Find(entry => string.Equals(entry.Address, host, StringComparison.OrdinalIgnoreCase));
-            Connect(device is null ? new RemoteDevice(host, host, "Desktop", "", "255.255.255.255") : device with { App = "Desktop" });
+            ShowDirect(invitation: code);
+            partner.Clear();
         }, primary: true);
-        sendPair.Enabled = sendConnect.Enabled = false;
-        address.TextChanged += (_, _) =>
-        {
-            var code = IsDesktopInvitation(address.Text.Trim());
-            sendPair.Enabled = !code && RemoteConnections.TryNormalizeDirectAddress(address.Text, out _);
-            sendConnect.Enabled = code || sendPair.Enabled;
-        };
-        address.KeyDown += (_, args) =>
+        connect.Size = new Size(96, 39);
+        connect.Margin = new Padding(12, 0, 0, 0);
+        connect.Anchor = AnchorStyles.Right;
+        partner.KeyDown += (_, args) =>
         {
             if (args.KeyCode != Keys.Enter) return;
             args.SuppressKeyPress = true;
-            if (sendConnect.Enabled) sendConnect.PerformClick();
+            connect.PerformClick();
         };
-        var partnerBody = ThreeColumns(Stack(Note(T("伙伴的设备地址")), address), Stack(Note(T("首次连接")), sendPair), Stack(Note(T("已配对")), sendConnect));
-        partnerBody.Dock = DockStyle.Top;
-        partnerBody.Height = 96;
-        foreach (var column in partnerBody.Controls.OfType<FlowLayoutPanel>())
+        var field = new RoundedPanel(9)
         {
-            column.Padding = new Padding(15, 11, 0, 0);
-            column.AutoScroll = false;
-        }
-        var partnerHeading = Heading(T("远控伙伴设备"), 12);
-        partnerHeading.Dock = DockStyle.Top;
-        partnerHeading.Padding = new Padding(15, 0, 0, 0);
-        var partnerHint = Note(T("粘贴对方的连接码即可连接。使用 IP 地址时，首次连接需配对。"));
-        partnerHint.Dock = DockStyle.Top;
-        partnerHint.Padding = new Padding(15, 0, 0, 4);
-        var partnerCard = SectionCard(157, partnerHeading, partnerHint, Rule(), partnerBody);
-
-        var diagnostics = Row(Action(T("邀请对方连接"), () => ShowDirect(incoming: true)),
-            Action(T("本机网络地址"), () => Navigate(settingsPage)), Action(T("刷新状态"), RefreshHostStatus));
-        diagnostics.Dock = DockStyle.Top;
-        diagnostics.Height = 36;
-        return Page(T("远程协助"), localCard, Spacer(16), partnerCard, Spacer(12), diagnostics);
+            BackColor = Canvas, Padding = new Padding(12, 10, 12, 10), Margin = Padding.Empty,
+            Controls = { partner }
+        };
+        var hint = new Label
+        {
+            Dock = DockStyle.Left, Text = T("连接码"), ForeColor = Muted,
+            Width = UiText.Language == UiText.English ? 56 : 66, TextAlign = ContentAlignment.MiddleLeft,
+            Margin = Padding.Empty, Cursor = Cursors.IBeam
+        };
+        field.Controls.Add(hint);
+        hint.Click += (_, _) => partner.Focus();
+        field.Click += (_, _) => partner.Focus();
+        var entry = FullWidthRow(field, connect);
+        entry.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        field.Height = 40;
+        field.Dock = DockStyle.Fill;
+        entry.Height = 40;
+        entry.Padding = new Padding(16, 0, 16, 0);
+        var title = FixedHeading(T("连接其他电脑"), 13, 44);
+        title.Padding = new Padding(15, 6, 0, 0);
+        var partnerCard = SectionCard(120, title, entry);
+        return Page(T("远程连接"), hero, Spacer(14), partnerCard, Spacer(14), localCard);
     }
 
     private void UpdateAssistanceToggle(ServiceControllerStatus? service)
@@ -474,11 +444,6 @@ internal sealed partial class MainWindow
         acceptAssistance.Checked = service == ServiceControllerStatus.Running;
         acceptAssistance.Enabled = service is ServiceControllerStatus.Running or ServiceControllerStatus.Stopped;
         updatingAssistance = false;
-    }
-
-    private void WithPartnerAddress(Control field, Action<string> callback)
-    {
-        if (RemoteConnections.TryNormalizeDirectAddress(field.Text, out var value)) callback(value);
     }
 
     private Panel BuildSettingsPage()
@@ -502,30 +467,27 @@ internal sealed partial class MainWindow
                 state.Text = T("无法保存语言设置。");
             }
         };
-        localAddresses.BorderStyle = BorderStyle.FixedSingle;
-        localAddresses.Width = 480;
-        var signalOrigin = new TextBox { Width = 300, PlaceholderText = "https://connect.example.com", MaxLength = 300 };
+        var signalOrigin = new TextBox { Width = 240, UseSystemPasswordChar = true, PlaceholderText = "https://connect.example.com", MaxLength = 300 };
         try { signalOrigin.Text = DirectConnection.ReadSignalOrigin(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { state.Text = e.Message; }
+        var showSignal = new AssistanceSwitch { Text = T("显示地址"), Size = new Size(142, 30), Margin = new Padding(4, 5, 0, 0) };
+        showSignal.CheckedChanged += (_, _) => signalOrigin.UseSystemPasswordChar = !showSignal.Checked;
         var saveSignal = Action(T("保存"), () =>
         {
             DirectConnection.SaveSignalOrigin(signalOrigin.Text);
             signalOrigin.Text = DirectConnection.ReadSignalOrigin();
             state.Text = T("信令设置已保存。新生成的固定设备邀请使用此设置。");
         });
-        return Page(T("设置"), SectionCard(98, Stack(Heading(T("界面语言"), 12), languages)), Spacer(15),
-            SectionCard(184, Stack(settingsLabel,
-                Row(presetBox, desktopMouse), Row(playAudioOnHost), Row(Action(T("选择 Moonlight 路径"), ChooseMoonlight),
-                    Action(T("打开 Moonlight"), () => Launch()), Action(T("下载 Moonlight"), () => Open(RemoteConnections.MoonlightDownload))))),
-            Spacer(15), SectionCard(160, Stack(Heading(T("共享信令"), 12),
-                Note(T("填写两端可访问的自建 HTTPS 地址以交换打洞参数。留空时使用本机邀请。")), Row(signalOrigin, saveSignal))),
-            Spacer(15), SectionCard(230, Stack(Heading(T("本机网络地址"), 12), hostState, localAddresses,
-                Row(Action(T("刷新地址"), RefreshLocalAddresses), startHostButton, stopHostButton))));
+        return Page(T("设置"), SectionCard(110, Stack(Heading(T("界面语言"), 12), Editor(languages, 200))), Spacer(15),
+            BuildQualityCard(),
+            Spacer(15), SectionCard(202, Stack(Heading(T("高级网络设置"), 12),
+                Note(T("自建信令地址仅用于交换连接信息。")), Row(Editor(signalOrigin, 220), saveSignal, showSignal),
+                Row(Action(T("自建中继"), ShowRelay)))));
     }
 
     private Button ToolbarAction(string text, Action? callback)
     {
-        var button = new Button { Text = text, BackColor = Color.White, ForeColor = Ink, FlatStyle = FlatStyle.Flat };
+        var button = new RoundedButton(16) { Text = text, BackColor = Color.White, ForeColor = Ink, FlatStyle = FlatStyle.Flat };
         button.Dock = DockStyle.Fill;
         button.Margin = Padding.Empty;
         button.FlatAppearance.BorderSize = 0;
@@ -592,7 +554,7 @@ internal sealed partial class MainWindow
 
     private static Panel SectionCard(int height, params Control[] sections)
     {
-        var interior = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(0, 11, 0, 0), Margin = Padding.Empty };
+        var interior = new Panel { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(0, 5, 0, 0), Margin = Padding.Empty };
         for (var i = sections.Length - 1; i >= 0; i--)
         {
             sections[i].Dock = sections[i].Dock == DockStyle.Fill ? DockStyle.Fill : DockStyle.Top;
@@ -623,27 +585,43 @@ internal sealed partial class MainWindow
         return row;
     }
 
-    private static TableLayoutPanel ThreeColumns(Control first, Control second, Control third)
+    private sealed class BufferedGrid : TableLayoutPanel
     {
-        var row = Grid(3, 1);
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
-        row.Controls.Add(first, 0, 0);
-        row.Controls.Add(second, 1, 0);
-        row.Controls.Add(third, 2, 0);
-        return row;
+        public BufferedGrid() => DoubleBuffered = ResizeRedraw = true;
     }
 
-    private static TableLayoutPanel Grid(int columns, int rows) => new()
+    private static TableLayoutPanel Grid(int columns, int rows) => new BufferedGrid()
     {
         Dock = DockStyle.Fill, ColumnCount = columns, RowCount = rows, GrowStyle = TableLayoutPanelGrowStyle.FixedSize, Margin = Padding.Empty
     };
 
-    private static Panel Sheet(Control content) => new RoundedPanel(13)
+    private static Panel Sheet(Control content) => new SheetFrame { Controls = { content } };
+
+    private sealed class SheetFrame : Panel
     {
-        Dock = DockStyle.Fill, BackColor = Stroke, Padding = new Padding(1), Margin = Padding.Empty, Controls = { content }
-    };
+        public SheetFrame()
+        {
+            Dock = DockStyle.Fill;
+            Margin = Padding.Empty;
+            BackColor = Canvas;
+            DoubleBuffered = ResizeRedraw = true;
+            // Leave the curved stroke outside the rectangular child HWND.
+            Padding = new Padding(7);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width < 5 || Height < 5) return;
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var width = LogicalToDeviceUnits(1);
+            var bounds = Rectangle.Inflate(ClientRectangle, -width, -width);
+            using var shape = RoundedPath(bounds, LogicalToDeviceUnits(13), CornerEdges.All);
+            using var outline = new Pen(Stroke, width);
+            g.FillPath(Brushes.White, shape);
+            g.DrawPath(outline, shape);
+        }
+    }
 
     private static Panel Spacer(int height) => new() { Height = height, Margin = Padding.Empty };
     private static Panel Rule() => new() { Height = 1, BackColor = Stroke, Margin = Padding.Empty };
@@ -685,19 +663,81 @@ internal sealed partial class MainWindow
     {
         public RoundedPanel(int radius, CornerEdges edges = CornerEdges.All)
         {
+            DoubleBuffered = true;
             SizeChanged += (_, _) => UpdateCorners(this, radius, edges);
             DpiChangedAfterParent += (_, _) => UpdateCorners(this, radius, edges);
             HandleCreated += (_, _) => UpdateCorners(this, radius, edges);
         }
     }
 
+    // Paint the full rectangle, including the pixels outside the rounded shape.
+    // A window region clips the antialiasing and exposes stale edge pixels.
     private sealed class RoundedButton : Button
     {
+        private readonly int radius;
+        private bool hovered;
+        private bool pressed;
+        internal Func<bool>? Selected;
+        internal Action<PaintEventArgs>? PaintContent;
+
         public RoundedButton(int radius)
         {
-            SizeChanged += (_, _) => UpdateCorners(this, radius);
-            DpiChangedAfterParent += (_, _) => UpdateCorners(this, radius);
-            HandleCreated += (_, _) => UpdateCorners(this, radius);
+            this.radius = radius;
+            DoubleBuffered = ResizeRedraw = true;
+            Cursor = Cursors.Hand;
+            MouseEnter += (_, _) => { hovered = true; Invalidate(); };
+            MouseLeave += (_, _) => { hovered = false; Invalidate(); };
+            MouseDown += (_, args) => { pressed = args.Button == MouseButtons.Left; Invalidate(); };
+            MouseCaptureChanged += (_, _) => { pressed = false; Invalidate(); };
+            MouseUp += (_, _) => { pressed = false; Invalidate(); };
+            KeyDown += (_, args) => { if (args.KeyCode == Keys.Space) { pressed = true; Invalidate(); } };
+            KeyUp += (_, _) => { pressed = false; Invalidate(); };
+            LostFocus += (_, _) => { pressed = false; Invalidate(); };
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Width < 5 || Height < 5) return;
+            var g = e.Graphics;
+            g.Clear(Parent?.BackColor is { A: 255 } color ? color : Canvas);
+            if (Parent is { BackColor.A: < 255 } parent)
+            {
+                var state = g.Save();
+                g.TranslateTransform(-Left, -Top);
+                using var parentArgs = new PaintEventArgs(g, Bounds);
+                InvokePaintBackground(parent, parentArgs);
+                g.Restore(state);
+            }
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var selected = Selected?.Invoke() == true;
+            var fill = Enabled ? BackColor : Color.FromArgb(243, 236, 231);
+            if (Enabled && (hovered || pressed || selected))
+            {
+                fill = FlatAppearance.MouseOverBackColor;
+                if (fill.IsEmpty) fill = Tint;
+                if (pressed) fill = FlatAppearance.MouseDownBackColor.IsEmpty ?
+                    ControlPaint.Dark(fill, 0.06f) : FlatAppearance.MouseDownBackColor;
+            }
+            int inset = Math.Max(1, LogicalToDeviceUnits(1));
+            using var shape = RoundedPath(Rectangle.Inflate(ClientRectangle, -inset, -inset),
+                LogicalToDeviceUnits(radius), CornerEdges.All);
+            using var brush = new SolidBrush(fill);
+            g.FillPath(brush, shape);
+            if (FlatAppearance.BorderSize > 0 && Enabled && BackColor != Accent)
+            {
+                using var edge = new Pen(hovered ? Accent : Stroke, LogicalToDeviceUnits(1));
+                g.DrawPath(edge, shape);
+            }
+            if (PaintContent is not null) PaintContent(e);
+            else TextRenderer.DrawText(g, Text, Font, ClientRectangle, Enabled ? ForeColor : Muted,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if (!Focused || !ShowFocusCues) return;
+            var offset = LogicalToDeviceUnits(4);
+            using var ring = RoundedPath(Rectangle.Inflate(ClientRectangle, -offset, -offset),
+                Math.Max(1, LogicalToDeviceUnits(radius) - offset), CornerEdges.All);
+            using var focus = new Pen(BackColor == Accent ? Color.White : Accent, LogicalToDeviceUnits(1));
+            g.DrawPath(focus, ring);
         }
     }
 

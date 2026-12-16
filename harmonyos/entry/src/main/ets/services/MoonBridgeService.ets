@@ -42,6 +42,14 @@ export class MoonBridgeService {
     return moonbridge.probeFixedInvitation(code);
   }
 
+  resetSignalNetwork(): void {
+    moonbridge.resetSignalNetwork();
+  }
+
+  fixedOrigin(code: string): string {
+    return moonbridge.fixedOrigin(code);
+  }
+
   directPoll(): string {
     return moonbridge.directPoll();
   }
@@ -237,11 +245,11 @@ export class MoonBridgeService {
     serverCodecModeSupport: number, width: number, height: number, fps: number, bitrate: number,
     packetSize: number, streamingRemotely: number, audioConfiguration: number, supportedVideoFormats: number,
     clientRefreshRateX100: number, riKeyHex: string, riKeyIvHex: string, videoCapabilities: number,
-    colorSpace: number, colorRange: number): Promise<number> {
+    colorSpace: number, colorRange: number, adaptiveRate: number = 0): Promise<number> {
     return moonbridge.startConnection(address, appVersion, gfeVersion, rtspSessionUrl,
       serverCodecModeSupport, width, height, fps, bitrate, packetSize, streamingRemotely,
       audioConfiguration, supportedVideoFormats, clientRefreshRateX100, riKeyHex, riKeyIvHex,
-      videoCapabilities, colorSpace, colorRange);
+      videoCapabilities, colorSpace, colorRange, adaptiveRate);
   }
 
   stopConnection(): Promise<void> {

@@ -29,10 +29,6 @@ internal sealed partial class MainWindow
         }
     }
 
-    private static bool IsDesktopInvitation(string code) =>
-        DirectConnection.IsSignaledCode(code) || code.StartsWith("LD4-O-", StringComparison.Ordinal) ||
-        code.StartsWith("LD6P-O-", StringComparison.Ordinal);
-
     private void RestoreSavedDirectReceiver()
     {
         if (DirectConnection.HasSavedInvitation) ShowDirect(incoming: true, restore: true);
@@ -56,50 +52,38 @@ internal sealed partial class MainWindow
         }
         var dialog = new Form
         {
-            Text = T(incoming ? "接收直连" : "连接另一台电脑"), StartPosition = FormStartPosition.Manual,
-            ClientSize = new Size(685, 400), MinimumSize = new Size(520, 350),
-            AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi,
+            Text = T(incoming ? "邀请连接" : "输入连接码"), Icon = Icon, StartPosition = FormStartPosition.Manual,
+            ClientSize = new Size(580, incoming ? 334 : 230), MinimumSize = new Size(490, 256),
             Font = Font, BackColor = Canvas, ShowInTaskbar = false, KeyPreview = !incoming
         };
+        dialog.SuspendLayout();
         var lifetime = new CancellationTokenSource();
         var lifetimeToken = lifetime.Token;
         var input = new TextBox
         {
             Dock = DockStyle.Fill, MaxLength = DirectConnection.MaxCodeLength,
-            PlaceholderText = "LD-F-… / LD-R-… / LD-D-… / LD6P-O-… / LD4-O-…"
+            PlaceholderText = T("粘贴对方的连接码"), UseSystemPasswordChar = true
         };
-        var output = new TextBox { Dock = DockStyle.Fill, ReadOnly = true };
-        var notice = Note(T(incoming ? "生成邀请并发送给控制端。" : "输入被控电脑发来的邀请码。"));
-        notice.Dock = DockStyle.Fill;
-        notice.MaximumSize = Size.Empty;
-        var invitationReadyText = T("单码邀请已开启。可在后台接收已配对设备的重连。");
-        var retryCoordinatorText = T("正在重试共享信令和直连网络。");
-        var retryAddressText = T("正在等待已保存的地址和邀请端口恢复。");
-        if (incoming)
+        input.Margin = new Padding(0, 6, 0, 16);
+        var output = new TextBox
         {
-            // Reserve room for each receiver status at the current DPI and window width.
-            string[] statusMessages = [invitationReadyText, retryCoordinatorText, retryAddressText,
-                F("UDP 已直连（{0}）。单码邀请会自动完成首次配对。", "IPv6 srflx/srflx")];
-            int measuredWidth = 0;
-            Font? measuredFont = null;
-            void ReserveStatusHeight(object? sender, EventArgs args)
-            {
-                var width = notice.ClientSize.Width;
-                if (width <= 0 || (width == measuredWidth && notice.Font.Equals(measuredFont))) return;
-                measuredWidth = width;
-                measuredFont = notice.Font;
-                using var measure = new Label { AutoSize = true, Font = notice.Font, UseCompatibleTextRendering = notice.UseCompatibleTextRendering };
-                int height = 0;
-                foreach (var message in statusMessages)
-                {
-                    measure.Text = message;
-                    height = Math.Max(height, measure.GetPreferredSize(new Size(width, 0)).Height);
-                }
-                notice.MinimumSize = new Size(0, height);
-            }
-            notice.SizeChanged += ReserveStatusHeight;
-            notice.FontChanged += ReserveStatusHeight;
-        }
+            Dock = DockStyle.Top, ReadOnly = true, TabStop = false, Multiline = true,
+            Height = 72, WordWrap = true, ScrollBars = ScrollBars.Vertical
+        };
+        var revealCode = false;
+        output.TextChanged += (_, _) =>
+        {
+            revealCode = false;
+            output.Select(0, 0);
+        };
+        var notice = Note(T(incoming ? "生成邀请后，只分享给可信设备。" : "粘贴对方的连接码即可连接。"));
+        notice.Dock = DockStyle.Top;
+        notice.MaximumSize = Size.Empty;
+        notice.Margin = new Padding(0, 0, 0, 14);
+        var invitationReadyText = T("已就绪，请选择邀请方式。");
+        var retryCoordinatorText = T("正在重新连接邀请服务…");
+        var retryAddressText = T("正在等待网络恢复…");
+        bool toolsOpen = false;
         DirectConnection? session = null;
         string? profile = null;
         Guid? peerId = null;
@@ -107,8 +91,6 @@ internal sealed partial class MainWindow
         string fixedCode = "";
         RemoteDevice? requested = null;
         bool openDesktopAfterConnect = false;
-        var waitingForResponse = false;
-        var singleCode = false;
         var connected = false;
         var startingHost = false;
         var receivingInBackground = false;
@@ -116,7 +98,7 @@ internal sealed partial class MainWindow
         {
             AutoSize = true,
             Checked = DirectConnection.KeepLocalInvitationByDefault,
-            Text = T("下次打开 LinkDesk 时恢复固定设备邀请")
+            Text = T("下次启动时恢复邀请")
         };
         var savingInvitation = false;
         string? sharedFile = null;
@@ -177,8 +159,6 @@ internal sealed partial class MainWindow
             var previous = session;
             session = null;
             previous?.Dispose();
-            waitingForResponse = false;
-            singleCode = false;
             connected = false;
             profile = null;
             peerId = null;
@@ -205,35 +185,18 @@ internal sealed partial class MainWindow
             receivedClipboardText = null;
         }
 
-        var local6 = DirectAction(T("生成 IPv6 单码邀请"),
-            async () => await StartAsync(host: true, ipv6: true, localInvite: true), primary: true);
-        var local4 = DirectAction(T("IPv4 固定设备邀请"),
-            async () => await StartAsync(host: true, localInvite: true));
-        var generate6 = DirectAction(T("生成 IPv6 邀请"), async () => await StartAsync(host: true, ipv6: true));
-        var generate = DirectAction(T("生成 IPv4 邀请"), async () => await StartAsync(host: true));
+        var generate = DirectAction(T("生成连接码"), async () => await StartAsync(host: true), primary: true);
         Task RestoreInvitationAsync() => DirectConnection.HasSavedInvitation
-            ? StartAsync(host: true, ipv6: true, localInvite: true, resumeSaved: true)
+            ? StartAsync(host: true, resumeSaved: true)
             : Task.CompletedTask;
-        var resumeInvitation = DirectAction(T("恢复已保存的邀请"), async () => await RestoreInvitationAsync(), primary: true);
-        var accept = DirectAction(T("连接对方"), async () =>
-        {
-            if (waitingForResponse && session is { } current)
-            {
-                waitingForResponse = false;
-                refreshButtons();
-                await MonitorAsync(current, () => FinishAsync(current, input.Text.Trim()));
-            }
-            else
-            {
-                await StartAsync(host: false);
-            }
-        }, primary: true);
+        var resumeInvitation = DirectAction(T("恢复邀请"), async () => await RestoreInvitationAsync(), primary: true);
+        var filesOnly = DirectAction(T("仅传文件"), async () => await StartAsync(host: false));
         void StartDesktop()
         {
             if (profile is null || presetBox.SelectedItem is not StreamPreset preset) return;
             var target = new RemoteDevice(T("直连设备"), DirectConnection.Address, "Desktop", "", "255.255.255.255");
-            var args = RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked);
-            DirectConnection.Launch(profile, singleCode, args);
+            var args = RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate);
+            DirectConnection.Launch(profile, true, args);
             if (fixedCode.Length > 0 && peerId is Guid id && requested is null && storageAvailable)
                 RememberDirectDevice(id, peerName, fixedCode);
         }
@@ -248,7 +211,7 @@ internal sealed partial class MainWindow
             }
             Stop();
             output.Clear();
-            notice.Text = T("UDP 直连已断开。");
+            notice.Text = T(incoming ? "邀请已撤销。" : "已断开连接。");
             refreshButtons();
         }));
         var hideInvitation = DirectAction(T("后台接收"), dialog.Hide);
@@ -475,7 +438,6 @@ internal sealed partial class MainWindow
             refreshButtons();
             if (session is { } current) await RunNextFileTransferAsync(current);
         });
-        var copy = DirectAction(T("复制连接码"), () => Execute(() => Clipboard.SetText(output.Text)));
         async Task UpdateClipboardAsync(bool clear)
         {
             if (!connected || clipboardPending || clipboardSession is not { } generation || session is not { } current)
@@ -580,19 +542,6 @@ internal sealed partial class MainWindow
             refreshButtons();
             return true;
         }
-        var export = DirectAction(T("保存为文件"), () => Execute(() =>
-        {
-            using var picker = new SaveFileDialog
-            {
-                Filter = "LinkDesk (*.ld4;*.ld6p)|*.ld4;*.ld6p",
-                FileName = (DirectConnection.IsSignaledCode(output.Text) || output.Text.StartsWith("LD4-O-", StringComparison.Ordinal) ||
-                    output.Text.StartsWith("LD6P-O-", StringComparison.Ordinal) ? "LinkDesk-Invite" : "LinkDesk-Reply") +
-                    (output.Text.StartsWith("LD6P-", StringComparison.Ordinal) ? ".ld6p" : ".ld4")
-            };
-            if (picker.ShowDialog(dialog) == DialogResult.OK)
-                File.WriteAllText(picker.FileName, output.Text);
-        }));
-
         void Execute(Action operation)
         {
             try { operation(); }
@@ -606,6 +555,7 @@ internal sealed partial class MainWindow
         void UpdateInvitation(string status, string value)
         {
             var wasReceiving = receivingInBackground;
+            var wasConnected = connected;
             var codeChanged = false;
             switch (status)
             {
@@ -621,7 +571,7 @@ internal sealed partial class MainWindow
                     ResetClipboard();
                     connected = true;
                     receivingInBackground = true;
-                    notice.Text = F("UDP 已直连（{0}）。单码邀请会自动完成首次配对。", value);
+                    notice.Text = T("设备已连接。请只向可信设备分享邀请。");
                     break;
                 case "waitingNetwork":
                     ResetClipboard();
@@ -637,7 +587,7 @@ internal sealed partial class MainWindow
                     UpdateClipboardStatus(status, value);
                     break;
             }
-            if (wasReceiving != receivingInBackground || codeChanged) refreshButtons();
+            if (wasReceiving != receivingInBackground || wasConnected != connected || codeChanged) refreshButtons();
         }
 
         bool UpdateFolderStatus(string state, string value)
@@ -686,7 +636,7 @@ internal sealed partial class MainWindow
             return true;
         }
 
-        async Task StartAsync(bool host, bool ipv6 = false, bool localInvite = false, bool resumeSaved = false)
+        async Task StartAsync(bool host, bool resumeSaved = false)
         {
             if (session is not null || startingHost) return;
             try
@@ -701,9 +651,10 @@ internal sealed partial class MainWindow
                     RefreshHostStatus();
                 }
                 if (resumeSaved && !DirectConnection.HasSavedInvitation) return;
-                savingInvitation = localInvite && keepInvitation.Checked;
-                if (localInvite && !resumeSaved) DirectConnection.SaveLocalInvitationPreference(keepInvitation.Checked);
-                session = DirectConnection.Open(host, ipv6, localInvite, sharedFile, uploadDestination, savingInvitation);
+                savingInvitation = host && keepInvitation.Checked;
+                if (host && !resumeSaved) DirectConnection.SaveLocalInvitationPreference(keepInvitation.Checked);
+                notice.Text = T(host ? "正在准备邀请…" : "正在连接…");
+                session = DirectConnection.Open(host, sharedFile, uploadDestination, savingInvitation);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 System.Runtime.InteropServices.ExternalException or InvalidOperationException or System.ServiceProcess.TimeoutException)
@@ -724,13 +675,11 @@ internal sealed partial class MainWindow
                 if (!dialog.IsDisposed) refreshButtons();
             }
             if (session is not { } current) return;
-            singleCode = localInvite;
             output.Clear();
-            notice.Text = T("正在获取 UDP 直连地址…");
             refreshButtons();
             await MonitorAsync(current, async () =>
             {
-                if (localInvite)
+                if (host)
                 {
                     (string State, string Value)? lastNotification = null;
                     while (ReferenceEquals(current, session))
@@ -744,92 +693,47 @@ internal sealed partial class MainWindow
                     }
                     return;
                 }
-                if (!host)
-                {
-                    var codeToSend = input.Text.Trim();
-                    fixedCode = DirectConnection.IsFixedCode(codeToSend) ? codeToSend : "";
-                    connectingQueueKey = DirectTransferQueue.InvitationKey(codeToSend);
-                    await current.SendAsync(codeToSend);
-                    if (DirectConnection.IsSignaledCode(codeToSend))
-                    {
-                        singleCode = true;
-                        notice.Text = T("正在自动交换直连参数…");
-                        await FinishAsync(current, response: null);
-                        return;
-                    }
-                }
-                var code = await current.WaitForAsync(host ? "offer" : "answer", lifetimeToken);
-                if (!ReferenceEquals(current, session)) return;
-                output.Text = code;
-                if (host)
-                {
-                    if (DirectConnection.IsSignaledCode(code))
-                    {
-                        singleCode = true;
-                        notice.Text = T("请把这个连接码发给控制端。双方会在后台交换直连参数。");
-                        refreshButtons();
-                        await FinishAsync(current, response: null, controlling: false);
-                        return;
-                    }
-                    waitingForResponse = true;
-                    input.Clear();
-                    notice.Text = T("发送邀请码，收到对方的确认码后在下方导入。邀请有效期 5 分钟。");
-                    refreshButtons();
-                    await Task.Delay(TimeSpan.FromMinutes(5), lifetimeToken);
-                    if (ReferenceEquals(current, session) && waitingForResponse)
-                        throw new InvalidOperationException(T("邀请已过期，请重新生成。"));
-                }
-                else
-                {
-                    notice.Text = T("将确认码发回被控端。被控端导入后将建立 UDP 直连。");
-                    refreshButtons();
-                    await FinishAsync(current, response: null);
-                }
+                var codeToSend = input.Text.Trim();
+                if (!DirectConnection.IsSignaledCode(codeToSend))
+                    throw new InvalidOperationException(T("请粘贴完整的 LinkDesk 连接码。"));
+                fixedCode = DirectConnection.IsFixedCode(codeToSend) ? codeToSend : "";
+                connectingQueueKey = DirectTransferQueue.InvitationKey(codeToSend);
+                await current.SendAsync(codeToSend);
+                await FinishAsync(current);
             });
         }
 
-        async Task FinishAsync(DirectConnection current, string? response, bool controlling = true)
+        async Task FinishAsync(DirectConnection current)
         {
-            if (response is not null)
-            {
-                notice.Text = T("正在建立 UDP 直连…");
-                await current.SendAsync(response);
-            }
-            var path = await current.WaitForAsync("connected", lifetimeToken);
+            await current.WaitForAsync("connected", lifetimeToken);
             if (!ReferenceEquals(current, session)) return;
-            if (response is null && controlling)
+            (string Directory, Guid Id, string Name)? hostInfo = null;
+            try { hostInfo = await DirectConnection.GetProfileAsync(lifetimeToken); }
+            catch (Exception error) when (error is HttpRequestException or System.Xml.XmlException or
+                InvalidOperationException or TaskCanceledException)
             {
-                (string Directory, Guid Id, string Name)? hostInfo = null;
-                try { hostInfo = await DirectConnection.GetProfileAsync(lifetimeToken); }
-                catch (Exception error) when (error is HttpRequestException or System.Xml.XmlException or
-                    InvalidOperationException or TaskCanceledException)
-                {
-                    // File transfer only requires the authenticated tunnel.
-                }
-                if (!ReferenceEquals(current, session)) return;
-                if (requested is not null && hostInfo?.Id != requested.DirectId)
-                    throw new InvalidOperationException(T("未能确认已保存电脑的身份，请检查被控服务和邀请。"));
-                profile = hostInfo?.Directory;
-                peerName = hostInfo?.Name ?? "";
-                peerId = hostInfo?.Id;
-                SetActiveComputer(peerId);
-                if (connectingQueueKey is { } key)
-                {
-                    if (!fileQueues.TryGetValue(key, out fileQueue))
-                    {
-                        fileQueue = new DirectTransferQueue();
-                        fileQueues.Add(key, fileQueue);
-                    }
-                }
-                receivingFiles = true;
+                // File transfer only requires the authenticated tunnel.
             }
+            if (!ReferenceEquals(current, session)) return;
+            if (requested is not null && hostInfo?.Id != requested.DirectId)
+                throw new InvalidOperationException(T("未能确认已保存电脑的身份，请检查被控服务和邀请。"));
+            profile = hostInfo?.Directory;
+            peerName = hostInfo?.Name ?? "";
+            peerId = hostInfo?.Id;
+            SetActiveComputer(peerId);
+            if (connectingQueueKey is { } key)
+            {
+                if (!fileQueues.TryGetValue(key, out fileQueue))
+                {
+                    fileQueue = new DirectTransferQueue();
+                    fileQueues.Add(key, fileQueue);
+                }
+            }
+            receivingFiles = true;
             output.Clear();
             input.Clear();
             connected = true;
-            notice.Text = profile is not null ? F("UDP 已直连（{0}）。点「进入桌面」开始。", path)
-                : receivingFiles ? F("UDP 已直连（{0}）。可以下载共享文件。", path)
-                : F(singleCode ? "UDP 已直连（{0}）。单码邀请会自动完成首次配对。"
-                    : "UDP 已直连（{0}）。如果对方首次连接，请在本机输入对方显示的 PIN。", path);
+            notice.Text = profile is not null ? T("已连接，可以进入桌面。") : T("已连接，可以传输文件。");
             refreshButtons();
             if ((requested is not null || openDesktopAfterConnect) && profile is not null) Execute(StartDesktop);
             openDesktopAfterConnect = false;
@@ -930,33 +834,82 @@ internal sealed partial class MainWindow
             }
         }
 
-        var import = DirectAction(T("导入文件"), () => Execute(() =>
+        var content = new BufferedGrid
         {
-            using var picker = new OpenFileDialog { Filter = "LinkDesk (*.ld4;*.ld6p)|*.ld4;*.ld6p|Text (*.txt)|*.txt" };
-            if (picker.ShowDialog(dialog) != DialogResult.OK) return;
-            if (new FileInfo(picker.FileName).Length > DirectConnection.MaxCodeLength + 64)
-                throw new InvalidOperationException(T("连接码格式无效，请重新复制完整内容。"));
-            input.Text = File.ReadAllText(picker.FileName).Trim();
-        }));
-        var openPin = DirectAction(T("打开 PIN 页面"), () => Execute(() => Open(RemoteConnections.SunshineWeb + "pin")));
-        var content = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(16, 12, 16, 12)
+            Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(22, 20, 22, 14),
+            BackColor = Canvas
         };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        var outputTitle = Heading(T("本机生成的连接码"), 16);
-        var outputActions = Row(local6, local4, generate6, generate);
-        outputActions.WrapContents = true;
-        var resumeActions = Row(resumeInvitation);
-        var copyActions = Row(copy, export);
+        var heading = FixedHeading(T(incoming ? "邀请连接" : "连接其他电脑"), 17, 39);
+        var outputActions = Row(resumeInvitation, generate);
+        var showQr = new InvitationTile(true, T("扫码连接"), T("手机或平板"), () => Execute(() => ShowInvitationQr(dialog, output)));
+        var copy = new InvitationTile(false, T("复制连接码"), T("发送给对方"), () => Execute(() =>
+        {
+            Clipboard.SetText(output.Text);
+            notice.Text = T("连接码已复制，请只发给可信设备。");
+        }));
+        void EnsureRoom()
+        {
+            if (dialog.WindowState != FormWindowState.Normal) return;
+            var available = Screen.FromControl(dialog).WorkingArea.Bottom - dialog.Top;
+            var height = content.PreferredSize.Height + dialog.Height - dialog.ClientSize.Height;
+            dialog.Height = Math.Max(dialog.Height, Math.Min(available, height));
+        }
+        var reveal = DirectAction(T("显示连接码"), () =>
+        {
+            revealCode = !revealCode;
+            refreshButtons();
+            if (revealCode)
+            {
+                output.Select(0, 0);
+                output.ScrollToCaret();
+                EnsureRoom();
+            }
+        });
+        var copyActions = Grid(2, 1);
+        copyActions.Dock = DockStyle.Top;
+        copyActions.Height = 94;
+        copyActions.Margin = new Padding(0, 0, 0, 14);
+        copyActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        copyActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        copyActions.Controls.Add(showQr, 0, 0);
+        copyActions.Controls.Add(copy, 1, 0);
+        var tools = DirectAction(T("文件与剪贴板"), () =>
+        {
+            toolsOpen = !toolsOpen;
+            refreshButtons();
+            if (toolsOpen) EnsureRoom();
+        });
+        var secondary = Row(reveal, tools);
+        secondary.WrapContents = true;
+        var divider = Rule();
+        divider.Dock = DockStyle.Top;
+        divider.Margin = new Padding(0, 5, 0, 12);
         var fileSettings = Row(chooseSharedFile, chooseUploadDestination);
         fileSettings.WrapContents = true;
         var folderHostSettings = Row(chooseSharedFolder, chooseFolderDestination);
         var clipboardActions = Row(shareClipboard, clearClipboard);
         var clipboardReceiveActions = Row(allowClipboardReceive, copyReceivedClipboard);
-        var inputTitle = Heading(T("对方发来的连接码"), 16);
-        var inputActions = Row(import, accept);
-        var sessionActions = Row(openPin, stream, receiveFile, uploadFile, cancelFile, hideInvitation, disconnect);
+        var connectDesktop = DirectAction(T("连接并进入桌面"), async () =>
+        {
+            if (session is not null || startingHost || !DirectConnection.IsSignaledCode(input.Text.Trim())) return;
+            openDesktopAfterConnect = true;
+            await StartAsync(host: false);
+        }, primary: true);
+        var inputActions = Row(connectDesktop, filesOnly);
+        inputActions.WrapContents = true;
+        var sessionActions = Row(stream, receiveFile, uploadFile, cancelFile, hideInvitation, disconnect);
+        foreach (var group in new[] { sessionActions, folderHostSettings, clipboardActions, clipboardReceiveActions })
+            group.WrapContents = true;
+        hideInvitation.BackColor = Accent;
+        hideInvitation.ForeColor = Color.White;
+        hideInvitation.FlatAppearance.MouseOverBackColor = Color.FromArgb(167, 56, 15);
+        disconnect.ForeColor = Accent;
+        foreach (var button in new[] { disconnect, tools, reveal })
+        {
+            button.FlatAppearance.BorderSize = 1;
+            button.BackColor = Color.White;
+        }
         var folderActions = Row(downloadFolder, uploadFolder, pasteFiles);
         var fileQueueActions = Row(toggleFileQueue, cancelWaitingFile, retryFile);
         fileQueueActions.WrapContents = true;
@@ -1030,39 +983,44 @@ internal sealed partial class MainWindow
             RefreshFileQueueSelection();
         };
         fileQueueView.SelectedIndexChanged += (_, _) => RefreshFileQueueSelection();
-        Control[] rows = [notice, resumeActions, outputTitle, output, outputActions, keepInvitation, copyActions, fileSettings,
-            folderHostSettings, shareCaption, uploadCaption, clipboardActions, clipboardReceiveActions, inputTitle, input, inputActions,
-            sessionActions, folderActions, fileProgress, fileQueueActions, fileQueueView, fileQueueDetail];
+        Control[] rows = [heading, notice, outputActions, keepInvitation, copyActions, output, secondary, fileSettings,
+            folderHostSettings, shareCaption, uploadCaption, clipboardActions, clipboardReceiveActions, input, inputActions,
+            divider, sessionActions, folderActions, fileProgress, fileQueueActions, fileQueueView, fileQueueDetail];
         refreshButtons = () =>
         {
-            bool showHostOptions = incoming && (!connected || receivingInBackground);
-            outputActions.Visible = keepInvitation.Visible = fileSettings.Visible = showHostOptions;
-            folderHostSettings.Visible = incoming && (connected || receivingInBackground);
-            clipboardActions.Visible = clipboardReceiveActions.Visible = incoming && connected && clipboardSession is not null;
+            bool creating = incoming && session is null;
+            bool canRestore = creating && DirectConnection.HasSavedInvitation;
+            outputActions.Visible = creating;
+            keepInvitation.Visible = creating && !canRestore;
+            fileSettings.Visible = toolsOpen && incoming && (session is null || sharedFile is not null || uploadDestination is not null);
+            folderHostSettings.Visible = toolsOpen && incoming && (connected || receivingInBackground);
+            clipboardActions.Visible = clipboardReceiveActions.Visible = toolsOpen && incoming && connected && clipboardSession is not null;
             shareClipboard.Enabled = clearClipboard.Enabled = !clipboardPending;
             clearClipboard.Visible = clipboardShared;
             allowClipboardReceive.Text = T(clipboardReceiveAllowed ? "取消接收文字" : "允许接收一段文字");
             allowClipboardReceive.Enabled = !clipboardPending;
             copyReceivedClipboard.Visible = receivedClipboardText is not null;
-            outputTitle.Visible = output.Visible = copyActions.Visible = showHostOptions ||
-                (!incoming && !connected && output.Text.Length > 0);
-            inputTitle.Visible = input.Visible = inputActions.Visible = !connected && (!incoming || waitingForResponse);
-            local6.Enabled = local4.Enabled = generate6.Enabled = generate.Enabled = session is null && !startingHost;
-            accept.Text = waitingForResponse ? T("确认连接") : T("连接对方");
-            var code = input.Text.TrimStart();
-            accept.Enabled = !startingHost && ((session is null && IsDesktopInvitation(code)) || (waitingForResponse &&
-                code.StartsWith(output.Text.StartsWith("LD6P-O-", StringComparison.Ordinal) ? "LD6P-A-" : "LD4-A-", StringComparison.Ordinal)));
+            bool hasOutput = incoming && session is not null && DirectConnection.IsSignaledCode(output.Text);
+            copyActions.Visible = hasOutput;
+            secondary.Visible = incoming;
+            output.Visible = hasOutput && revealCode;
+            reveal.Visible = hasOutput;
+            reveal.Text = T(revealCode ? "隐藏连接码" : "显示连接码");
+            tools.Text = T(toolsOpen ? "收起工具" : "文件与剪贴板");
+            input.Visible = inputActions.Visible = !incoming && session is null;
+            bool oneCode = DirectConnection.IsSignaledCode(input.Text.Trim());
+            filesOnly.Enabled = connectDesktop.Enabled = oneCode && session is null && !startingHost;
+            generate.Enabled = session is null && !startingHost;
             var invitationSaved = File.Exists(DirectConnection.LocalInvitationProfile);
-            resumeActions.Visible = incoming && session is null && DirectConnection.HasSavedInvitation;
+            resumeInvitation.Visible = canRestore;
+            generate.Visible = creating && !canRestore;
+            divider.Visible = incoming && (receivingInBackground || invitationSaved);
             resumeInvitation.Enabled = !startingHost;
             keepInvitation.Enabled = session is null && !startingHost && !invitationSaved;
             disconnect.Visible = session is not null || (incoming && invitationSaved);
             disconnect.Enabled = !startingHost && (!savingInvitation || receivingInBackground || session is null);
-            disconnect.Text = session is null && invitationSaved ? T("撤销已保存的邀请") : T("断开直连");
+            disconnect.Text = T(incoming ? "撤销邀请" : "断开直连");
             hideInvitation.Visible = receivingInBackground;
-            if (incoming) directReceiveEntry.Text = T(receivingInBackground ? "直连邀请运行中" : invitationSaved ?
-                "已保存直连邀请" : "接收直连");
-            openPin.Visible = incoming && connected && !singleCode;
             stream.Visible = profile is not null;
             receiveFile.Visible = receivingFiles;
             receiveFile.Enabled = receivingFiles;
@@ -1085,7 +1043,6 @@ internal sealed partial class MainWindow
             chooseUploadDestination.Text = T(uploadDestination is null ? "允许接收文件" : "清除文件接收授权");
             uploadCaption.Text = uploadDestination is null ? "" : F("接收文件名：{0}", Path.GetFileName(uploadDestination));
             uploadCaption.Visible = uploadDestination is not null;
-            copy.Enabled = export.Enabled = output.Text.Length > 0;
             refreshFileQueue();
         };
         for (var index = 0; index < rows.Length; index++)
@@ -1093,7 +1050,7 @@ internal sealed partial class MainWindow
             content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             content.Controls.Add(rows[index], 0, index);
         }
-        var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.White };
+        var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Canvas };
         if (!incoming)
         {
             foreach (Control target in new Control[] { dialog, viewport, content, fileQueueView })
@@ -1130,7 +1087,6 @@ internal sealed partial class MainWindow
             lifetime.Cancel();
             Stop();
             lifetime.Dispose();
-            if (incoming && !directReceiveEntry.IsDisposed) directReceiveEntry.Text = T("接收直连");
         }
         dialog.Disposed += ReleaseSession;
         if (incoming)
@@ -1152,7 +1108,7 @@ internal sealed partial class MainWindow
                 openDesktopAfterConnect = true;
                 await StartAsync(host: false);
             };
-            dialog.AcceptButton = accept;
+            dialog.AcceptButton = connectDesktop;
             reconnectDevice = async device =>
             {
                 if (session is not null)
@@ -1168,12 +1124,26 @@ internal sealed partial class MainWindow
             };
         }
         refreshButtons();
+        dialog.AutoScaleDimensions = new SizeF(96, 96);
+        dialog.AutoScaleMode = AutoScaleMode.Dpi;
+        dialog.ResumeLayout(true);
         var area = Screen.FromControl(this).WorkingArea;
         var size = dialog.Size;
         dialog.Location = new Point(
             Math.Clamp(Left + (Width - size.Width) / 2, area.Left, Math.Max(area.Left, area.Right - size.Width)),
             Math.Clamp(Top + (Height - size.Height) / 2, area.Top, Math.Max(area.Top, area.Bottom - size.Height)));
         dialog.Owner = this;
+        dialog.VisibleChanged += (_, _) =>
+        {
+            if (dialog.Visible) return;
+            if (incoming && revealCode && !dialog.Disposing && !dialog.IsDisposed)
+            {
+                revealCode = false;
+                output.Hide();
+                reveal.Text = T("显示连接码");
+            }
+            QueueWindowRepaint();
+        };
         if (restore) _ = RestoreInvitationAsync();
         else
         {

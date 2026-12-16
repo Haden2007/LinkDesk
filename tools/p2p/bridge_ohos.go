@@ -9,6 +9,14 @@ func LDHapReview(op C.int, value *C.char) *C.char {
 	return C.CString(mobileHapReview(int(op), C.GoString(value)))
 }
 
+//export LDResetSignalNetwork
+func LDResetSignalNetwork() { resetMobileSignalNetwork() }
+
+//export LDFixedOrigin
+func LDFixedOrigin(code *C.char) *C.char {
+	return C.CString(fixedDiagnosticOrigin(C.GoString(code)))
+}
+
 //export LDProbeFixedInvitation
 func LDProbeFixedInvitation(code *C.char) C.int {
 	return C.int(probeMobileFixedInvitation(C.GoString(code)))

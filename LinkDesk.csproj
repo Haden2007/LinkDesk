@@ -7,12 +7,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LinkDesk</AssemblyName>
     <Product>LinkDesk 远程</Product>
-    <Version>0.6.66</Version>
+    <Version>0.6.76</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>Assets/LinkDesk.ico</ApplicationIcon>
-    <DefaultItemExcludes>$(DefaultItemExcludes);android/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);android/**;Rainling/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.9.0" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
     <EmbeddedResource Include="Assets/DesktopBanner.png" LogicalName="LinkDesk.DesktopBanner" />
     <EmbeddedResource Include="Localization/English.tsv" LogicalName="LinkDesk.English" />

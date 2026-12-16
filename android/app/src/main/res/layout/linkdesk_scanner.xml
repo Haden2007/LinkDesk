@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="#201E22" android:fitsSystemWindows="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
+        android:gravity="center_vertical" android:paddingHorizontal="12dp">
+        <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+            android:paddingStart="8dp" android:textColor="#FFF4EC" android:textStyle="bold"
+            android:textSize="20sp" android:text="@string/linkdesk_scan_title" />
+        <Button android:id="@+id/scanCancel" style="@style/LinkDeskTextAction"
+            android:layout_width="wrap_content" android:layout_height="48dp"
+            android:textColor="#FFC39E" android:text="@android:string/cancel" />
+    </LinearLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:background="#121113">
+        <com.journeyapps.barcodescanner.DecoratedBarcodeView android:id="@+id/scanPreview"
+            android:layout_width="match_parent" android:layout_height="match_parent" />
+        <Button android:id="@+id/scanPermission" style="@style/LinkDeskConnectButton"
+            android:layout_width="wrap_content" android:layout_gravity="center"
+            android:paddingLeft="24dp" android:paddingRight="24dp" android:visibility="gone"
+            android:text="@string/linkdesk_scan_permit" />
+    </FrameLayout>
+    <TextView android:id="@+id/scanMessage" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:padding="14dp" android:gravity="center"
+        android:textSize="14sp" android:textColor="#FFF4EC" android:text="@string/linkdesk_scan_hint" />
+    <Button android:id="@+id/scanAlbum" style="@style/LinkDeskScanButton"
+        android:layout_marginTop="0dp" android:layout_marginLeft="20dp" android:layout_marginRight="20dp"
+        android:layout_marginBottom="16dp" android:text="@string/linkdesk_scan_pick" />
+</LinearLayout>

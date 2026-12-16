@@ -26,6 +26,8 @@ public class StreamConfiguration {
     private int attachedGamepadMask;
     private int encryptionFlags;
     private int colorRange;
+    private boolean adaptiveRate;
+    public boolean isAdaptiveRate() { return adaptiveRate; }
     private int colorSpace;
     private boolean persistGamepadsAfterDisconnect;
 
@@ -115,6 +117,11 @@ public class StreamConfiguration {
         
         public StreamConfiguration.Builder setSupportedVideoFormats(int supportedVideoFormats) {
             config.supportedVideoFormats = supportedVideoFormats;
+            return this;
+        }
+
+        public StreamConfiguration.Builder setAdaptiveRate(boolean enabled) {
+            config.adaptiveRate = enabled;
             return this;
         }
 

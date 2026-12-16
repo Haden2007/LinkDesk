@@ -1,0 +1,65 @@
+diff --git a/app/settings/streamingpreferences.h b/app/settings/streamingpreferences.h
+--- a/app/settings/streamingpreferences.h
++++ b/app/settings/streamingpreferences.h
+@@ -165,6 +165,7 @@
+     int height;
+     int fps;
+     int bitrateKbps;
++    bool linkdeskAdaptiveRate = true;
+     bool unlockBitrate;
+     bool autoAdjustBitrate;
+     bool enableVsync;
+diff --git a/app/cli/commandlineparser.cpp b/app/cli/commandlineparser.cpp
+--- a/app/cli/commandlineparser.cpp
++++ b/app/cli/commandlineparser.cpp
+@@ -349,6 +349,7 @@
+     parser.addToggleOption("vsync", "V-Sync");
+     parser.addValueOption("fps", "FPS");
+     parser.addValueOption("bitrate", "bitrate in Kbps");
++    parser.addToggleOption("adaptive-rate", "LinkDesk adaptive video bitrate");
+     parser.addValueOption("packet-size", "video packet size");
+     parser.addChoiceOption("display-mode", "display mode", m_WindowModeMap.keys());
+     parser.addChoiceOption("audio-config", "audio config", m_AudioConfigMap.keys());
+@@ -438,6 +439,7 @@
+ 
+     // Resolve --vsync and --no-vsync options
+     preferences->enableVsync = parser.getToggleOptionValue("vsync", preferences->enableVsync);
++    preferences->linkdeskAdaptiveRate = parser.getToggleOptionValue("adaptive-rate", true);
+ 
+     // Resolve --audio-config option
+     if (parser.isSet("audio-config")) {
+diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
+--- a/app/streaming/session.cpp
++++ b/app/streaming/session.cpp
+@@ -681,6 +681,7 @@
+ 
+     m_StreamConfig.fps = m_Preferences->fps;
+     m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
++    m_StreamConfig.linkdeskAdaptiveRate = m_Preferences->linkdeskAdaptiveRate;
+ 
+ #ifndef STEAM_LINK
+     // Opt-in to all encryption features if we detect that the platform
+diff --git a/moonlight-common-c/moonlight-common-c/src/Limelight.h b/moonlight-common-c/moonlight-common-c/src/Limelight.h
+--- a/moonlight-common-c/moonlight-common-c/src/Limelight.h
++++ b/moonlight-common-c/moonlight-common-c/src/Limelight.h
+@@ -100,6 +100,7 @@
+     // in /launch and /resume requests.
+     char remoteInputAesKey[16];
+     char remoteInputAesIv[16];
++    int linkdeskAdaptiveRate;
+ } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
+ 
+ // Use this function to zero the stream configuration when allocated on the stack or heap
+diff --git a/moonlight-common-c/moonlight-common-c/src/SdpGenerator.c b/moonlight-common-c/moonlight-common-c/src/SdpGenerator.c
+--- a/moonlight-common-c/moonlight-common-c/src/SdpGenerator.c
++++ b/moonlight-common-c/moonlight-common-c/src/SdpGenerator.c
+@@ -272,6 +272,9 @@
+         uint32_t moonlightFeatureFlags = ML_FF_FEC_STATUS | ML_FF_SESSION_ID_V1;
+         snprintf(payloadStr, sizeof(payloadStr), "%" PRIu32, moonlightFeatureFlags);
+         err |= addAttributeString(&optionHead, "x-ml-general.featureFlags", payloadStr);
++        if (StreamConfig.linkdeskAdaptiveRate) {
++            err |= addAttributeString(&optionHead, "x-linkdesk-video.adaptiveRate", "1");
++        }
+ 
+         // New-style control stream encryption is low overhead, so we enable it any time it is supported
+         if (EncryptionFeaturesSupported & SS_ENC_CONTROL_V2) {

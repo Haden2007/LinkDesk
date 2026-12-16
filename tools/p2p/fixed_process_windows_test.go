@@ -52,8 +52,16 @@ func testInstalledPeers(t *testing.T, fixed bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second+2*hold)
 	defer cancel()
+	// Optional test clients have only one ICE address family each. The host,
+	// coordinator, saved credential and serverinfo check are unchanged.
+	clientBinary := binary
+	split := fixed && os.Getenv("LINKDESK_TEST_ONLY_V4") != "" && os.Getenv("LINKDESK_TEST_ONLY_V6") != ""
 	start := func(publish bool, args ...string) (io.WriteCloser, *json.Decoder, func()) {
-		cmd := exec.CommandContext(ctx, binary, args...)
+		executable := binary
+		if args[0] == "client" {
+			executable = clientBinary
+		}
+		cmd := exec.CommandContext(ctx, executable, args...)
 		cmd.Env = append(os.Environ(), "LINKDESK_SIGNAL_CA_FILE="+ca, "LINKDESK_SIGNAL_URL=")
 		if publish {
 			cmd.Env = append(cmd.Env, "LINKDESK_SIGNAL_URL="+service.URL)
@@ -122,12 +130,20 @@ func testInstalledPeers(t *testing.T, fixed bool) {
 		} else if !strings.HasPrefix(code, offer) {
 			t.Fatal("expected a manual IPv4 offer")
 		}
+		want := ""
+		if split {
+			clientBinary = os.Getenv([]string{"LINKDESK_TEST_ONLY_V4", "LINKDESK_TEST_ONLY_V6"}[pass])
+			want = []string{"IPv4 ", "IPv6 "}[pass]
+		}
 		in, client, stopClient := start(false, "client")
 		fmt.Fprintln(in, code)
 		if !fixed {
 			fmt.Fprintln(hostIn, read(client, "answer"))
 		}
 		h, c := read(host, "connected"), read(client, "connected")
+		if split && (!strings.HasPrefix(h, want) || !strings.HasPrefix(c, want)) {
+			t.Fatalf("expected %s on both peers", want)
+		}
 		// Fixed codes advertise a preferred family, but ICE may select
 		// another. Manual IPv4 must still work without any IPv6 fallback.
 		if !(strings.HasPrefix(h, "IPv4 ") && strings.HasPrefix(c, "IPv4 ")) &&

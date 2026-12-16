@@ -58,4 +58,21 @@
     <string name="linkdesk_stream_network_warning">网络质量提醒</string>
     <string name="linkdesk_stream_lock">锁定电脑</string>
     <string name="linkdesk_stream_section_title">‹  %1$s</string>
+    <string name="linkdesk_quality_size">分辨率</string>
+    <string name="linkdesk_quality_fps">帧率</string>
+    <string name="linkdesk_quality_range">超过 60 Mbps 时会按设定值串流。</string>
+    <string name="linkdesk_quality_rate">固定码率</string>
+    <string name="linkdesk_quality_limit">码率上限</string>
+    <string name="linkdesk_quality_auto">动态码率</string>
+    <string name="linkdesk_quality_hint">支持的主机会在弱网时降低码率，网络恢复后逐步调高。</string>
+    <string name="linkdesk_quality_apply">应用并重连</string>
+    <string name="linkdesk_scan_title">扫码连接</string>
+    <string name="linkdesk_scan_hint">对准电脑「邀请连接 → 扫码连接」中的二维码</string>
+    <string name="linkdesk_scan_pick">从相册选择</string>
+    <string name="linkdesk_scan_permit">允许使用相机</string>
+    <string name="linkdesk_scan_denied">无法使用相机，可选择二维码截图，或返回粘贴连接码。</string>
+    <string name="linkdesk_scan_invalid">未识别到 LinkDesk 邀请，请对准电脑上的连接二维码。</string>
+    <string name="linkdesk_scan_reading">正在识别图片…</string>
+    <string name="linkdesk_scan_error">无法打开图片，请重新选择二维码截图。</string>
+    <string name="linkdesk_scan_busy">正在连接，请稍后再试。</string>
 </resources>

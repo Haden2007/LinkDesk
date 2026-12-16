@@ -257,68 +257,7 @@ public class PreferenceConfiguration {
         }
     }
 
-    public static int getDefaultBitrate(String resString, String fpsString) {
-        int width = getWidthFromResolutionString(resString);
-        int height = getHeightFromResolutionString(resString);
-        int fps = Integer.parseInt(fpsString);
-
-        // This logic is shamelessly stolen from Moonlight Qt:
-        // https://github.com/moonlight-stream/moonlight-qt/blob/master/app/settings/streamingpreferences.cpp
-
-        // Don't scale bitrate linearly beyond 60 FPS. It's definitely not a linear
-        // bitrate increase for frame rate once we get to values that high.
-        double frameRateFactor = (fps <= 60 ? fps : (Math.sqrt(fps / 60.f) * 60.f)) / 30.f;
-
-        // TODO: Collect some empirical data to see if these defaults make sense.
-        // We're just using the values that the Shield used, as we have for years.
-        int[] pixelVals = {
-            640 * 360,
-            854 * 480,
-            1280 * 720,
-            1920 * 1080,
-            2560 * 1440,
-            3840 * 2160,
-            -1,
-        };
-        int[] factorVals = {
-            1,
-            2,
-            5,
-            10,
-            20,
-            40,
-            -1
-        };
-
-        // Calculate the resolution factor by linear interpolation of the resolution table
-        float resolutionFactor;
-        int pixels = width * height;
-        for (int i = 0; ; i++) {
-            if (pixels == pixelVals[i]) {
-                // We can bail immediately for exact matches
-                resolutionFactor = factorVals[i];
-                break;
-            }
-            else if (pixels < pixelVals[i]) {
-                if (i == 0) {
-                    // Never go below the lowest resolution entry
-                    resolutionFactor = factorVals[i];
-                }
-                else {
-                    // Interpolate between the entry greater than the chosen resolution (i) and the entry less than the chosen resolution (i-1)
-                    resolutionFactor = ((float)(pixels - pixelVals[i-1]) / (pixelVals[i] - pixelVals[i-1])) * (factorVals[i] - factorVals[i-1]) + factorVals[i-1];
-                }
-                break;
-            }
-            else if (pixelVals[i] == -1) {
-                // Never go above the highest resolution entry
-                resolutionFactor = factorVals[i-1];
-                break;
-            }
-        }
-
-        return (int)Math.round(resolutionFactor * frameRateFactor) * 1000;
-    }
+    static final int DEFAULT_BITRATE_KBPS = 30000;
 
     public static boolean getDefaultSmallMode(Context context) {
         PackageManager manager = context.getPackageManager();
@@ -338,13 +277,6 @@ public class PreferenceConfiguration {
 
         // Use small mode on anything smaller than a 7" tablet
         return context.getResources().getConfiguration().smallestScreenWidthDp < 500;
-    }
-
-    public static int getDefaultBitrate(Context context) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
-        return getDefaultBitrate(
-                prefs.getString(RESOLUTION_PREF_STRING, DEFAULT_RESOLUTION),
-                prefs.getString(FPS_PREF_STRING, DEFAULT_FPS));
     }
 
     private static FormatOption getVideoFormatValue(Context context) {
@@ -448,9 +380,22 @@ public class PreferenceConfiguration {
                 Build.FINGERPRINT.contains("PPR1.180610.011/4079208_2235.1395");
     }
 
+    private static final String AUTO_RATE = "linkdesk_stream_auto_rate";
+    public boolean adaptiveRate;
+
+    public static void saveStreamQuality(Context context, String size, int fps, int kbps, boolean adaptive) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString(RESOLUTION_PREF_STRING, size)
+                .putString(FPS_PREF_STRING, Integer.toString(fps))
+                .putInt(BITRATE_PREF_STRING, kbps)
+                .putBoolean(AUTO_RATE, adaptive)
+                .apply();
+    }
+
     public static PreferenceConfiguration readPreferences(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         PreferenceConfiguration config = new PreferenceConfiguration();
+        config.adaptiveRate = prefs.getBoolean(AUTO_RATE, true);
 
         // Migrate legacy preferences to the new locations
         if (prefs.contains(LEGACY_ENABLE_51_SURROUND_PREF_STRING)) {
@@ -529,7 +474,14 @@ public class PreferenceConfiguration {
 
             config.width = PreferenceConfiguration.getWidthFromResolutionString(resStr);
             config.height = PreferenceConfiguration.getHeightFromResolutionString(resStr);
-            config.fps = Integer.parseInt(prefs.getString(FPS_PREF_STRING, PreferenceConfiguration.DEFAULT_FPS));
+            String savedFps = prefs.getString(FPS_PREF_STRING, DEFAULT_FPS);
+            int previous;
+            try { previous = Integer.parseInt(savedFps); }
+            catch (NumberFormatException ignored) { previous = 60; }
+            config.fps = previous >= 132 ? 144 : ((Math.max(30, Math.min(previous, 120)) + 15) / 30) * 30;
+            if (!Integer.toString(config.fps).equals(savedFps)) {
+                prefs.edit().putString(FPS_PREF_STRING, Integer.toString(config.fps)).apply();
+            }
         }
 
         if (!prefs.contains(SMALL_ICONS_PREF_STRING)) {
@@ -550,7 +502,7 @@ public class PreferenceConfiguration {
         // This must happen after the preferences migration to ensure the preferences are populated
         config.bitrate = prefs.getInt(BITRATE_PREF_STRING, prefs.getInt(BITRATE_PREF_OLD_STRING, 0) * 1000);
         if (config.bitrate == 0) {
-            config.bitrate = getDefaultBitrate(context);
+            config.bitrate = DEFAULT_BITRATE_KBPS;
         }
 
         String audioConfig = prefs.getString(AUDIO_CONFIG_PREF_STRING, DEFAULT_AUDIO_CONFIG);

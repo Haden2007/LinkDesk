@@ -11,6 +11,15 @@ import (
 )
 
 func TestDualStackOfferReachesIPv4OnlyClient(t *testing.T) {
+	testAlternateFamily(t, ice.NetworkTypeUDP6, ice.NetworkTypeUDP4, offer6, "IPv4 ")
+}
+
+func TestDualStackOfferReachesIPv6OnlyClient(t *testing.T) {
+	testAlternateFamily(t, ice.NetworkTypeUDP4, ice.NetworkTypeUDP6, offer, "IPv6 ")
+}
+
+func testAlternateFamily(t *testing.T, preferred, only ice.NetworkType, prefix, want string) {
+	t.Helper()
 	if os.Getenv("LINKDESK_TEST_IPV6") != "1" {
 		t.Skip("requires a machine with both IPv4 and global IPv6 addresses")
 	}
@@ -21,7 +30,7 @@ func TestDualStackOfferReachesIPv4OnlyClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer host.Close()
-	client, err := newAgent(ice.NetworkTypeUDP4, "")
+	client, err := newAgent(only, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,11 +39,11 @@ func TestDualStackOfferReachesIPv4OnlyClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostOffer.prefer(ice.NetworkTypeUDP6)
+	hostOffer.prefer(preferred)
 	if len(hostOffer.AlternateCandidates) == 0 {
-		t.Fatal("dual-stack offer did not include an IPv4 alternative")
+		t.Fatalf("dual-stack offer did not include a %v alternative", only)
 	}
-	clientAnswer, err := gather(ctx, client, ice.NetworkTypeUDP4)
+	clientAnswer, err := gather(ctx, client, only)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,33 +56,36 @@ func TestDualStackOfferReachesIPv4OnlyClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostOffer.Pin, clientAnswer.Pin = hostPin, clientPin
-	wire, err := encodeCode(hostOffer, offer6)
+	wire, err := encodeCode(hostOffer, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	primaryV4, err := decodeCode(wire, offer6)
+	alternate, err := decodeCode(wire, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
-	primaryV4.Candidates = primaryV4.AlternateCandidates
-	primaryV4.AlternateCandidates = nil
+	alternate.Candidates = alternate.AlternateCandidates
+	alternate.AlternateCandidates = nil
 
 	result := make(chan error, 1)
 	go func() {
 		conn, path, err := connect(ctx, host, true, dualUDP, hostOffer, clientAnswer, hostCert, directQUICConfig(false), nil)
 		if err == nil {
 			defer conn.CloseWithError(0, "")
-			if !strings.HasPrefix(path, "IPv4 ") {
-				t.Errorf("expected IPv4 connection, got %q", path)
+			if !strings.HasPrefix(path, want) {
+				t.Errorf("host expected %v connection, got %q", only, path)
 			}
 		}
 		result <- err
 	}()
-	conn, _, err := connect(ctx, client, false, ice.NetworkTypeUDP4, clientAnswer, primaryV4, clientCert, directQUICConfig(true), nil)
+	conn, path, err := connect(ctx, client, false, only, clientAnswer, alternate, clientCert, directQUICConfig(true), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.CloseWithError(0, "")
+	if !strings.HasPrefix(path, want) {
+		t.Errorf("client expected %v connection, got %q", only, path)
+	}
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}

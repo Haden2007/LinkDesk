@@ -5,8 +5,11 @@ package main
 import (
 	"context"
 	"net"
+	"net/http"
 	"time"
 )
+
+func newMobileSignalBackup(reverse bool) *http.Transport { return nil }
 
 func fixedSignalDial(family string) func(context.Context, string, string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}

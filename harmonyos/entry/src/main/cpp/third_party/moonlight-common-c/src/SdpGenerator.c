@@ -280,6 +280,9 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         uint32_t moonlightFeatureFlags = ML_FF_FEC_STATUS | ML_FF_SESSION_ID_V1;
         snprintf(payloadStr, sizeof(payloadStr), "%" PRIu32, moonlightFeatureFlags);
         err |= addAttributeString(&optionHead, "x-ml-general.featureFlags", payloadStr);
+        if (StreamConfig.linkdeskAdaptiveRate) {
+            err |= addAttributeString(&optionHead, "x-linkdesk-video.adaptiveRate", "1");
+        }
 
         // New-style control stream encryption is low overhead, so we enable it any time it is supported
         if (EncryptionFeaturesSupported & SS_ENC_CONTROL_V2) {

@@ -83,12 +83,12 @@ internal sealed class DirectConnection(Process process) : IDisposable
 
     public static async Task<string> CheckInvitationAsync(RemoteDevice device, CancellationToken token)
     {
-        using var helper = Open(false, false, checkOnly: true);
+        using var helper = Open(false, checkOnly: true);
         await helper.SendAsync(ReadInvitation(device));
         return await helper.WaitForAsync("available", token);
     }
 
-    public static DirectConnection Open(bool host, bool ipv6, bool localInvite = false, string? sharedFile = null,
+    public static DirectConnection Open(bool host, string? sharedFile = null,
         string? uploadDestination = null, bool keepInvitation = false, bool checkOnly = false)
     {
         var executable = Path.Combine(AppContext.BaseDirectory, "direct", "LinkDeskDirect.exe");
@@ -100,11 +100,11 @@ internal sealed class DirectConnection(Process process) : IDisposable
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false)
         };
-        var role = host ? (ipv6 ? "host6" : "host") : "client";
+        // Fixed invitations negotiate either address family through the shared signal service.
+        var role = host ? "host6-local" : "client";
         if (host) start.Environment["LINKDESK_SIGNAL_URL"] = ReadSignalOrigin();
-        if (localInvite) role = ipv6 ? "host6-local" : "host4-local";
         start.ArgumentList.Add(checkOnly ? "check-invitation" : role);
-        if (localInvite && keepInvitation)
+        if (host && keepInvitation)
         {
             start.ArgumentList.Add("--local-profile");
             start.ArgumentList.Add(LocalInvitationProfile);
