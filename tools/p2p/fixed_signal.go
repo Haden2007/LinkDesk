@@ -61,13 +61,27 @@ func runFixedHost(ctx context.Context, emit reporter, files filePermissions, pro
 			break
 		}
 		if err != nil && !connected.Load() {
-			emit("waitingNetwork", "coordinator")
+			reason, delay := fixedRetry(err)
+			emit("waitingNetwork", reason)
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-time.After(2 * time.Second):
+			case <-time.After(delay):
 			}
 		}
 	}
 	return ctx.Err()
+}
+
+func fixedRetry(err error) (string, time.Duration) {
+	var status signalRejection
+	if errors.As(err, &status) {
+		switch int(status) {
+		case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+			return "busy", 30 * time.Second
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+			return "denied", 30 * time.Second
+		}
+	}
+	return "coordinator", 2 * time.Second
 }

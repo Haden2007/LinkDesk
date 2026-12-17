@@ -1,6 +1,24 @@
 const pathPattern = /^\/linkdesk\/direct\/v1\/fixed\/([a-f0-9]{64})\/(offer|answer)$/;
 const lifetimeMs = 20000;
 const maxBody = 12064;
+const maxActive = 64;
+// Best-effort per edge instance. The transactional database limit below
+// also applies across instances. Never persist client IPs.
+const sources = new Map();
+
+function admitSource(request, id, now) {
+  const ip = request.headers.get('CF-Connecting-IP');
+  if (!ip) return true;
+  let bucket = sources.get(ip);
+  if (!bucket || bucket.until <= now) {
+    if (sources.size >= 1024) sources.delete(sources.keys().next().value);
+    bucket = { until: now + 60000, ids: new Set() };
+    sources.set(ip, bucket);
+  }
+  if (bucket.ids.size >= 16 && !bucket.ids.has(id)) return false;
+  bucket.ids.add(id);
+  return true;
+}
 
 function reply(status, body = null, round = null) {
   const headers = new Headers({ 'Cache-Control': 'no-store' });
@@ -39,8 +57,10 @@ export default {
     const path = new URL(request.url).pathname;
     if (path === '/healthz' && request.method === 'GET') return reply(204);
     const match = pathPattern.exec(path);
-    if (!match || !(env.HOST_IDS || '').split(/\s+/).includes(match[1])) return reply(404);
+    if (!match) return reply(404);
     const [, id, part] = match;
+    const reserved = (env.HOST_IDS || '').split(/\s+/).includes(id);
+    if (!reserved && env.AUTO_REGISTER !== '1') return reply(404);
     const method = request.method;
     if (!['GET', 'PUT'].includes(method) && !(method === 'DELETE' && part === 'offer')) return reply(405);
     if ((part === 'offer' && method !== 'GET') || (part === 'answer' && method === 'GET')) {
@@ -49,17 +69,26 @@ export default {
     const round = request.headers.get('X-LinkDesk-Round') || '';
     if (!(method === 'GET' && part === 'offer') && !/^[a-f0-9]{32}$/i.test(round)) return reply(400);
     const db = env.SIGNAL;
+    const payload = method === 'PUT' ? await readPayload(request) : null;
+    if (method === 'PUT' && !payload) return reply(400);
     const now = Date.now();
     if (method === 'PUT') {
-      const payload = await readPayload(request);
-      if (!payload) return reply(400);
       if (part === 'offer') {
-        await db.prepare(`INSERT INTO invitations (id, round, offer, expires) VALUES (?, ?, ?, ?)
-          ON CONFLICT (id) DO UPDATE SET round=excluded.round, offer=excluded.offer,
-          answer=NULL, expires=excluded.expires
-          WHERE invitations.round<>excluded.round OR invitations.expires<=?`)
-          .bind(id, round, payload, now + lifetimeMs, now).run();
-        return reply(201);
+        if (!reserved && !admitSource(request, id, now)) return reply(429);
+        // Register on the first owner-authenticated offer. Replays of the
+        // same round must not discard an answer, even at full capacity.
+        const [, , check] = await db.batch([
+          db.prepare('DELETE FROM invitations WHERE expires<=?').bind(now),
+          db.prepare(`INSERT INTO invitations (id, round, offer, expires)
+            SELECT ?, ?, ?, ?
+            WHERE ? OR EXISTS(SELECT 1 FROM invitations WHERE id=?)
+              OR (SELECT COUNT(*) FROM invitations) < ?
+            ON CONFLICT (id) DO UPDATE SET round=excluded.round, offer=excluded.offer,
+              answer=NULL, expires=excluded.expires WHERE invitations.round<>excluded.round`)
+            .bind(id, round, payload, now + lifetimeMs, reserved ? 1 : 0, id, maxActive),
+          db.prepare('SELECT 1 FROM invitations WHERE id=? AND round=?').bind(id, round)
+        ]);
+        return reply(check.results.length ? 201 : 429);
       }
       const result = await db.prepare(`UPDATE invitations SET answer=?
         WHERE id=? AND round=? AND expires>? AND answer IS NULL`).bind(payload, id, round, now).run();
@@ -85,13 +114,16 @@ export default {
       if (!result.meta.changes) return reply(409);
     }
     if (slot.answer) return reply(200, new Uint8Array(slot.answer));
-    // Old hosts poll again after one second. A short long-poll also keeps two
-    // idle hosts within the free daily request quota and only renews live rounds.
-    await new Promise(resolve => setTimeout(resolve, 1600));
-    const latest = await db.prepare('SELECT round, answer FROM invitations WHERE id=? AND expires>?')
-      .bind(id, Date.now()).first();
-    if (!latest) return reply(404);
-    if (latest.round !== round) return reply(409);
-    return latest.answer ? reply(200, new Uint8Array(latest.answer)) : reply(204);
+    // New hosts allow an 8s long-poll, with the same answer check interval.
+    const checks = request.headers.get('Prefer') === 'wait=8' ? 5 : 1;
+    for (let i = 0; i < checks; i++) {
+      await new Promise(resolve => setTimeout(resolve, 1600));
+      const latest = await db.prepare('SELECT round, answer FROM invitations WHERE id=? AND expires>?')
+        .bind(id, Date.now()).first();
+      if (!latest) return reply(404);
+      if (latest.round !== round) return reply(409);
+      if (latest.answer) return reply(200, new Uint8Array(latest.answer));
+    }
+    return reply(204);
   }
 };

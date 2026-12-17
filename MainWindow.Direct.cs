@@ -577,7 +577,13 @@ internal sealed partial class MainWindow
                     ResetClipboard();
                     connected = false;
                     receivingInBackground = true;
-                    notice.Text = value == "coordinator" ? retryCoordinatorText : retryAddressText;
+                    notice.Text = value switch
+                    {
+                        "busy" => T("邀请服务繁忙，稍后自动重试。"),
+                        "denied" => T("邀请服务拒绝登记，请检查所用信令服务的访问设置。"),
+                        "coordinator" => retryCoordinatorText,
+                        _ => retryAddressText
+                    };
                     break;
                 case "fileReceived":
                     notice.Text = T("文件已接收并通过校验。");

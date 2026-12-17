@@ -2,13 +2,13 @@
 
 LinkDesk 是基于 Sunshine 和 Moonlight 的双角色 Windows 应用。同一台电脑可发起远控，也可作为被控端。LinkDesk 管理电脑连接、被控服务、首次配对、画质预设、连接检测和局域网唤醒。串流和输入由 Sunshine 与 Moonlight 处理。
 
-## [下载多端预览版](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.76)
+## [下载多端预览版](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.77)
 
 Windows x64 安装包和 Android 测试包可在发布页下载。鸿蒙附件需自行签名。安装前请核对发布页中的 SHA-256。
 
 ## 当前源码
 
-Windows 0.6.76 · Android 0.6.44 · 原生鸿蒙 0.1.59 · 鸿蒙内测 0.1.82
+Windows 0.6.77 · Android 0.6.44 · 原生鸿蒙 0.1.59 · 鸿蒙内测 0.1.82
 
 Windows 控制其他电脑时可在「设置」填写分辨率和码率，帧率下拉可选 30、60、90、120、144 FPS。默认请求动态码率，上限 30 Mbps，省流预设为 6 Mbps。被控时由发起连接的一端选择画质。
 
@@ -32,7 +32,7 @@ Android 0.6.43 起可从「设备 → ＋ → 扫码连接」或「远程协助 
 
 ## 连接第一台电脑
 
-1. 在 Windows x64 电脑运行 `dist/LinkDesk-Windows-0.6.76-ipv4-preview.msi`。安装包包含主控、被控和直连组件。安装后从开始菜单打开「LinkDesk 远程」。
+1. 在 Windows x64 电脑运行 `dist/LinkDesk-Windows-0.6.77-ipv4-preview.msi`。安装包包含主控、被控和直连组件。安装后从开始菜单打开「LinkDesk 远程」。
 2. 在被控电脑的「远程连接」页面开启「允许被控」，点「邀请连接」。初次使用时生成连接码，以后可复用已保存的邀请。关闭「允许被控」会停止被控服务并中断当前串流。
 3. 另一台电脑在「远程连接」粘贴连接码后点「连接」。电脑也可通过托盘菜单「输入连接码」选择仅传文件。邀请端展开「文件与剪贴板」选择要分享或接收的内容。
 4. 设置页可选择画质、桌面鼠标模式和本机音频选项。退出串流按 `Ctrl+Alt+Shift+Q`。
@@ -48,7 +48,9 @@ macOS 和 Linux 可直接运行对应的 [Moonlight PC](https://moonlight-stream
 
 ## 网络设置
 
-在「设置 → 高级网络设置」配置双方能访问的 HTTPS 信令服务，可用固定邀请交换 IPv4 和 IPv6 打洞参数，媒体仍通过 UDP 直连。若未配置共享信令，本机邀请需要对方能直达本机的 IPv6 地址与 TCP 48108 端口。详见[直连与信令说明](self-host/SIGNALING.md)和[自建中继部署说明](self-host/relay/README.md)。
+Windows 0.6.77 已内置信令地址。新电脑点「邀请连接」即可自动登记，用二维码或连接码配对，无需提交设备 ID。连接码可用于访问电脑，请只分享给可信设备。服务只交换加密的连接参数，IPv4 / IPv6 直连仍取决于双方网络。
+
+如需自建服务，可在「设置 → 高级网络设置」保存 HTTPS 地址。留空保存可恢复默认配置。已保存的邀请继续使用原地址。详见[直连与信令说明](self-host/SIGNALING.md)和[自建中继部署说明](self-host/relay/README.md)。
 
 ## 与 CrossDesk 的取舍
 

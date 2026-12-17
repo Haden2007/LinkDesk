@@ -385,7 +385,9 @@ IPv4 UDP 已直连（{0}）。点「进入桌面」开始。	IPv4 UDP connected 
 粘贴对方的连接码	Paste connection code
 粘贴对方的连接码即可连接。	Paste the code to connect.
 自建中继	Custom relay
-自建信令地址仅用于交换连接信息。	The signaling server only exchanges connection details.
+已内置信令服务。留空保存可恢复默认地址，仅对新邀请生效。	Clear and save to restore the default service for new invitations.
+邀请服务繁忙，稍后自动重试。	Invitation service busy. Retrying shortly.
+邀请服务拒绝登记，请检查所用信令服务的访问设置。	Registration denied. Check access settings on the signaling service.
 设备已连接。请只向可信设备分享邀请。	Connected. Share only with trusted devices.
 请先在「远程连接」开启「允许被控」。	Enable Allow remote control under Remote access first.
 请粘贴完整的 LinkDesk 连接码。	Paste a complete LinkDesk code.

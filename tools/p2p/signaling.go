@@ -196,6 +196,9 @@ func (client *signalClient) call(ctx context.Context, method, part string, paylo
 	if client.fixed {
 		if client.owner != "" {
 			req.Header.Set("Authorization", "Bearer "+client.owner)
+			if method == http.MethodGet && part == "answer" {
+				req.Header.Set("Prefer", "wait=8")
+			}
 		}
 		if client.round != "" {
 			req.Header.Set("X-LinkDesk-Round", client.round)
@@ -224,13 +227,19 @@ func (client *signalClient) call(ctx context.Context, method, part string, paylo
 	return plain, response.StatusCode, err
 }
 
+type signalRejection int
+
+func (status signalRejection) Error() string {
+	return fmt.Sprintf("signalingRejected: HTTP %d", status)
+}
+
 func (client *signalClient) publish(ctx context.Context, part, code string) error {
 	_, status, err := client.call(ctx, http.MethodPut, part, []byte(code))
 	if err != nil {
 		return err
 	}
 	if status != http.StatusCreated {
-		return fmt.Errorf("signalingRejected: HTTP %d", status)
+		return signalRejection(status)
 	}
 	return nil
 }
@@ -248,7 +257,7 @@ func (client *signalClient) fetch(ctx context.Context, part string, pending bool
 			return "", errors.New("expired")
 		}
 		if status != http.StatusNoContent {
-			return "", fmt.Errorf("signalingRejected: HTTP %d", status)
+			return "", signalRejection(status)
 		}
 		// Check promptly after publishing a new round. Long-lived idle
 		// invitations keep their original one-second polling cadence.

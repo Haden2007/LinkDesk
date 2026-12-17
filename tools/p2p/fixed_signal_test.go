@@ -130,3 +130,37 @@ func TestOnlyHostPollRefreshesPresence(t *testing.T) {
 		t.Fatal("presence survived the host heartbeat deadline")
 	}
 }
+
+func TestFixedHostRegistrationRetries(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		reason string
+	}{
+		{403, "denied"}, {404, "denied"}, {429, "busy"}, {503, "busy"}, {500, "coordinator"},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" && r.Header.Get("Prefer") != "wait=8" {
+				t.Error("missing long-poll preference")
+			}
+			w.WriteHeader(tc.status)
+		}))
+		profile, err := newFixedProfile(srv.URL, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host, err := parseSignalCode(profile.Code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host.http.Transport = srv.Client().Transport
+		host.owner = base64.RawURLEncoding.EncodeToString(profile.Owner)
+		host.round = strings.Repeat("c", 32)
+		err = host.publish(context.Background(), "offer", "test")
+		reason, delay := fixedRetry(err)
+		if reason != tc.reason || (reason != "coordinator" && delay < 30*time.Second) {
+			t.Errorf("status %d: %s, %s", tc.status, reason, delay)
+		}
+		_, _, _ = host.call(context.Background(), http.MethodGet, "answer", nil)
+		srv.Close()
+	}
+}

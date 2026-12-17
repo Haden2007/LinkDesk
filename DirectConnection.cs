@@ -45,8 +45,15 @@ internal sealed class DirectConnection(Process process) : IDisposable
     private static readonly string SignalFile = Path.Combine(Path.GetDirectoryName(LocalInvitationProfile)!, "signal-origin.txt");
     private readonly SemaphoreSlim commandWriter = new(1, 1);
 
-    public static string ReadSignalOrigin() => File.Exists(SignalFile) ? File.ReadAllText(SignalFile).Trim() :
-        Environment.GetEnvironmentVariable("LINKDESK_SIGNAL_URL") ?? "";
+    public const string DefaultSignalOrigin = "https://linkdesk-fixed-haden2007.pages.dev";
+
+    public static string ReadSignalOrigin()
+    {
+        var configured = File.Exists(SignalFile) ? File.ReadAllText(SignalFile).Trim() : "";
+        if (configured.Length > 0) return configured;
+        var managed = Environment.GetEnvironmentVariable("LINKDESK_SIGNAL_URL")?.Trim();
+        return string.IsNullOrEmpty(managed) ? DefaultSignalOrigin : managed;
+    }
 
     public static void SaveSignalOrigin(string value)
     {
@@ -165,7 +172,7 @@ internal sealed class DirectConnection(Process process) : IDisposable
         "signalingProfile" => T("无法读取或保存长期直连邀请。"),
         "signalingAuthentication" => T("连接参数校验失败，请重新生成邀请码。"),
         "signalingCA" => T("无法读取共享信令的 CA 证书。"),
-        "iceDiscovery" when value.Contains("no udp6 candidates", StringComparison.Ordinal) =>
+        "iceDiscovery" or "no udp6 candidates" when value.Contains("no udp6 candidates", StringComparison.Ordinal) =>
             T("当前网络未取得可用于直连的公网 IPv6 地址。"),
         "iceDiscovery" => T("无法获取可用的 UDP 直连地址。请检查网络。"),
         "iceFailed" => T("UDP 直连失败。请检查两端网络是否允许直连。"),

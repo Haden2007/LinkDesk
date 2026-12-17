@@ -481,7 +481,7 @@ internal sealed partial class MainWindow
         return Page(T("设置"), SectionCard(110, Stack(Heading(T("界面语言"), 12), Editor(languages, 200))), Spacer(15),
             BuildQualityCard(),
             Spacer(15), SectionCard(202, Stack(Heading(T("高级网络设置"), 12),
-                Note(T("自建信令地址仅用于交换连接信息。")), Row(Editor(signalOrigin, 220), saveSignal, showSignal),
+                Note(T("已内置信令服务。留空保存可恢复默认地址，仅对新邀请生效。")), Row(Editor(signalOrigin, 220), saveSignal, showSignal),
                 Row(Action(T("自建中继"), ShowRelay)))));
     }
 

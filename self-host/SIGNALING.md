@@ -32,10 +32,20 @@ The service holds encrypted candidate and certificate information in memory. Eac
 
 ## Fixed invitations on Cloudflare Pages
 
-The alternative implementation in `pages/public/_worker.js` serves the fixed-invitation protocol for Windows and mobile clients. It stores encrypted offers and answers in D1. Each registered host occupies at most one row. Requests ignore expired offers, and the next live offer replaces the old row. Only the host can publish an offer or read its answer.
+Windows 0.6.77 uses a built-in HTTPS service for new fixed invitations unless configured otherwise. The controller learns the origin from the invitation. Existing invitations keep their original service. A full invitation grants access and should only be shared with trusted devices.
 
-1. Create a Pages project and a D1 database in the same account. Apply `pages/schema.sql` to the remote database. Set the production D1 binding name to `SIGNAL`.
-2. In LinkDesk on Windows, save the project's production HTTPS origin under **Settings → Shared signaling**. Under **Receive direct connections**, generate a fixed IPv4 invitation with the resume option selected.
-3. While the Windows app waits for the service, run `self-host/pages/Get-FixedMailboxId.ps1` as the same Windows user. It prints the public mailbox identifier even before the invitation appears in the app. Set the Pages text variable `HOST_IDS` to this identifier. Separate additional identifiers with spaces. Keep the complete invitation on your own devices.
-4. Deploy the contents of `pages/public` with Wrangler Pages, including the Worker and production bindings. An HTTPS GET on `/healthz` should return 204. An online, idle host also has a current offer. The health check alone does not establish that a host is available.
-5. Import the fixed invitation once on the controller. After successful pairing, the HarmonyOS client can retrieve fresh connection parameters on each launch. Leave LinkDesk open on Windows to receive connections. To block a host at the service, remove its public identifier from the allowlist and redeploy.
+### Deploy your own service
+
+1. Create a Pages project and D1 database. Apply `pages/schema.sql` and bind the database as `SIGNAL` in production.
+2. To allow new hosts, set the Pages text variable `AUTO_REGISTER` to `1`. To restrict access, omit it and set `HOST_IDS` to space-separated public mailbox IDs. An empty list with registration off denies all hosts.
+3. Deploy only `pages/public` including the Worker and production bindings. A GET on `/healthz` should return 204.
+4. In Windows Settings → Advanced network settings save the service HTTPS origin before creating an invitation. The saved nonempty setting takes precedence over `LINKDESK_SIGNAL_URL`, followed by the built-in service. Clear and save to use the environment or built-in default.
+5. In restricted mode, start a fixed invitation on each host, then run `pages/Get-FixedMailboxId.ps1` as that Windows user to obtain its ID. Update `HOST_IDS` and redeploy. In either mode verify a fresh invitation with a second client.
+
+### Automatic registration
+
+An owner-authenticated offer creates one temporary D1 slot. The host generates a random owner secret and sends it over HTTPS to authenticate. The Worker checks its SHA-256 mailbox ID before accepting publication, answer retrieval or deletion. It stores the ID, round, encrypted offer and answer, and expiry. The full connection code stays off the service. Host polling renews a 20-second lease. Expired rows become unreadable immediately and are removed on the next publication. Retrying the same active round preserves its answer.
+
+The Worker limits new admissions at 64 active slots and throttles new IDs per source (16 per minute per Worker instance). Existing rounds can rotate when full. IDs in `HOST_IDS` retain reserved admission in automatic mode. Removing an ID does not block a host while registration is open. Monitor request and D1 usage. A full service returns HTTP 429, and Windows retries automatically. Network policies may still prevent a direct UDP path.
+
+To test locally with Node and Miniflare installed, run `node registration.test.mjs` from `self-host/pages`. The tests use an isolated D1 database.
