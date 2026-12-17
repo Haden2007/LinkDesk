@@ -10,6 +10,7 @@ namespace LinkDesk;
 internal sealed class DirectConnection(Process process) : IDisposable
 {
     public const string Address = "127.0.0.1:57989";
+    private string? mediaBase;
     public const int MaxCodeLength = 12000;
     public const int MaxClipboardBytes = 16 * 1024;
     public static string LocalInvitationProfile => Path.Combine(
@@ -158,6 +159,11 @@ internal sealed class DirectConnection(Process process) : IDisposable
         var notification = line is null ? null : JsonSerializer.Deserialize<Notification>(line);
         if (notification is null || notification.State == "error")
             throw new InvalidOperationException(notification is null ? T("UDP 直连已断开。") : Explain(notification.Value));
+        if (notification.State == "connected")
+        {
+            var suffix = notification.Value.Split(' ')[^1];
+            mediaBase = suffix is "media=37998" or "media=35998" or "media=33998" ? suffix[6..] : null;
+        }
         return (notification.State, notification.Value);
     }
 
@@ -202,12 +208,14 @@ internal sealed class DirectConnection(Process process) : IDisposable
         return (profile, device, string.IsNullOrWhiteSpace(name) ? device.ToString("D") : name);
     }
 
-    public static void Launch(string profile, bool singleCode, params string[] arguments)
+    public void Launch(string profile, bool singleCode, params string[] arguments)
     {
         var executable = Path.Combine(AppContext.BaseDirectory, "stream", "LinkDeskStream.exe");
         if (!File.Exists(executable)) throw new InvalidOperationException(T("当前安装缺少 LinkDesk 串流组件。"));
         var start = new ProcessStartInfo(executable) { WorkingDirectory = profile, UseShellExecute = false };
         start.Environment["LINKDESK_DIRECT"] = "1";
+        start.Environment.Remove("LINKDESK_DIRECT_MEDIA_BASE");
+        if (mediaBase is not null) start.Environment["LINKDESK_DIRECT_MEDIA_BASE"] = mediaBase;
         start.Environment["LINKDESK_SINGLE_CODE"] = singleCode ? "1" : "0";
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);

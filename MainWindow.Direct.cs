@@ -193,10 +193,10 @@ internal sealed partial class MainWindow
         var filesOnly = DirectAction(T("仅传文件"), async () => await StartAsync(host: false));
         void StartDesktop()
         {
-            if (profile is null || presetBox.SelectedItem is not StreamPreset preset) return;
+            if (session is null || profile is null || presetBox.SelectedItem is not StreamPreset preset) return;
             var target = new RemoteDevice(T("直连设备"), DirectConnection.Address, "Desktop", "", "255.255.255.255");
             var args = RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate);
-            DirectConnection.Launch(profile, true, args);
+            session.Launch(profile, true, args);
             if (fixedCode.Length > 0 && peerId is Guid id && requested is null && storageAvailable)
                 RememberDirectDevice(id, peerName, fixedCode);
         }

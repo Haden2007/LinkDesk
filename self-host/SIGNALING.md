@@ -32,7 +32,7 @@ The service holds encrypted candidate and certificate information in memory. Eac
 
 ## Fixed invitations on Cloudflare Pages
 
-Windows 0.6.77 uses a built-in HTTPS service for new fixed invitations unless configured otherwise. The controller learns the origin from the invitation. Existing invitations keep their original service. A full invitation grants access and should only be shared with trusted devices.
+Windows 0.6.78 uses a built-in HTTPS service for new fixed invitations unless configured otherwise. The controller learns the origin from the invitation. Existing invitations keep their original service. A full invitation grants access and should only be shared with trusted devices.
 
 ### Deploy your own service
 

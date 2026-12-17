@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LinkDesk</AssemblyName>
     <Product>LinkDesk 远程</Product>
-    <Version>0.6.77</Version>
+    <Version>0.6.78</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>Assets/LinkDesk.ico</ApplicationIcon>
     <DefaultItemExcludes>$(DefaultItemExcludes);android/**;Rainling/**</DefaultItemExcludes>

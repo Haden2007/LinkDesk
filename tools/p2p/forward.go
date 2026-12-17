@@ -153,6 +153,20 @@ func serveClient(parent context.Context, connection *quic.Conn, path string, emi
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	udp, err := openMedia(ctx, connection, false, endpoint)
+	// Some Windows installations reserve the default UDP range for virtual
+	// networks. Keep TCP on its original ports and bind a complete alternate
+	// loopback UDP group before notifying the desktop client.
+	if err != nil && endpoint.offset == portOffset && endpoint.address.Equal(net.IPv4(127, 0, 0, 1)) {
+		for _, base := range []int{37998, 35998, 33998} {
+			alternate := endpoint
+			alternate.offset = base - videoPort
+			udp, err = openMedia(ctx, connection, false, alternate)
+			if err == nil {
+				path += " media=" + strconv.Itoa(base)
+				break
+			}
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("portsBusy: %w", err)
 	}

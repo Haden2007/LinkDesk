@@ -8,6 +8,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -135,12 +136,30 @@ func testInstalledPeers(t *testing.T, fixed bool) {
 			clientBinary = os.Getenv([]string{"LINKDESK_TEST_ONLY_V4", "LINKDESK_TEST_ONLY_V6"}[pass])
 			want = []string{"IPv4 ", "IPv6 "}[pass]
 		}
+		// Force the second round off the first two UDP groups. Windows may
+		// already exclude these ports. Never change system reservations.
+		var blockers []*net.UDPConn
+		if fixed && pass == 1 && !split {
+			for _, port := range []int{videoPort + portOffset, 37998} {
+				socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+				if err == nil {
+					blockers = append(blockers, socket)
+					t.Cleanup(func() { socket.Close() })
+				}
+			}
+		}
 		in, client, stopClient := start(false, "client")
 		fmt.Fprintln(in, code)
 		if !fixed {
 			fmt.Fprintln(hostIn, read(client, "answer"))
 		}
 		h, c := read(host, "connected"), read(client, "connected")
+		for _, socket := range blockers {
+			socket.Close()
+		}
+		if fixed && pass == 1 && !split && !strings.HasSuffix(c, " media=35998") && !strings.HasSuffix(c, " media=33998") {
+			t.Fatal("second round did not select a free UDP group")
+		}
 		if split && (!strings.HasPrefix(h, want) || !strings.HasPrefix(c, want)) {
 			t.Fatalf("expected %s on both peers", want)
 		}

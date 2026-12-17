@@ -68,7 +68,7 @@
          m_StreamConfig.streamingRemotely = STREAM_CFG_LOCAL;
 --- a/moonlight-common-c/moonlight-common-c/src/RtspConnection.c
 +++ b/moonlight-common-c/moonlight-common-c/src/RtspConnection.c
-@@ -5,6 +5,20 @@
+@@ -5,6 +5,24 @@
  #define RTSP_RECEIVE_TIMEOUT_SEC 15
  #define RTSP_RETRY_DELAY_MS 500
  #define MAX_RTSP_RESPONSE_SIZE (1024 * 1024)
@@ -82,6 +82,10 @@
 +            RemoteAddr.ss_family == AF_INET &&
 +            ((struct sockaddr_in*)&RemoteAddr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
 +            (port == 47998 || port == 47999 || port == 48000)) {
++        const char* mediaBase = getenv("LINKDESK_DIRECT_MEDIA_BASE");
++        if (mediaBase && (!strcmp(mediaBase, "37998") || !strcmp(mediaBase, "35998") || !strcmp(mediaBase, "33998"))) {
++            return (unsigned short)(atoi(mediaBase) + (port - 47998));
++        }
 +        return port + LINKDESK_DIRECT_PORT_OFFSET;
 +    }
 +    return port;
@@ -89,7 +93,7 @@
  
  static int currentSeqNumber;
  static char rtspTargetUrl[256];
-@@ -1198,6 +1212,7 @@
+@@ -1198,6 +1216,7 @@
          else {
              Limelog("Audio port: %u\n", AudioPortNumber);
          }
@@ -97,7 +101,7 @@
  
          // Parse the Sunshine ping payload protocol extension if present
          memset(&AudioPingPayload, 0, sizeof(AudioPingPayload));
-@@ -1282,6 +1297,7 @@
+@@ -1282,6 +1301,7 @@
          else {
              Limelog("Video port: %u\n", VideoPortNumber);
          }
@@ -105,7 +109,7 @@
  
          freeMessage(&response);
      }
-@@ -1326,6 +1342,7 @@
+@@ -1326,6 +1346,7 @@
          else {
              Limelog("Control port: %u\n", ControlPortNumber);
          }
