@@ -660,7 +660,8 @@ internal sealed partial class MainWindow
                 savingInvitation = host && keepInvitation.Checked;
                 if (host && !resumeSaved) DirectConnection.SaveLocalInvitationPreference(keepInvitation.Checked);
                 notice.Text = T(host ? "正在准备邀请…" : "正在连接…");
-                session = DirectConnection.Open(host, sharedFile, uploadDestination, savingInvitation);
+                session = DirectConnection.Open(host, sharedFile, uploadDestination, savingInvitation,
+                    useIroh: !host && DirectConnection.IsIrohCode(input.Text.Trim()));
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 System.Runtime.InteropServices.ExternalException or InvalidOperationException or System.ServiceProcess.TimeoutException)
@@ -703,7 +704,7 @@ internal sealed partial class MainWindow
                 if (!DirectConnection.IsSignaledCode(codeToSend))
                     throw new InvalidOperationException(T("请粘贴完整的 LinkDesk 连接码。"));
                 fixedCode = DirectConnection.IsFixedCode(codeToSend) ? codeToSend : "";
-                connectingQueueKey = DirectTransferQueue.InvitationKey(codeToSend);
+                connectingQueueKey = current.IsIroh ? null : DirectTransferQueue.InvitationKey(codeToSend);
                 await current.SendAsync(codeToSend);
                 await FinishAsync(current);
             });
@@ -727,6 +728,7 @@ internal sealed partial class MainWindow
             peerName = hostInfo?.Name ?? "";
             peerId = hostInfo?.Id;
             SetActiveComputer(peerId);
+            if (current.IsIroh) fileQueue = null;
             if (connectingQueueKey is { } key)
             {
                 if (!fileQueues.TryGetValue(key, out fileQueue))
@@ -735,11 +737,14 @@ internal sealed partial class MainWindow
                     fileQueues.Add(key, fileQueue);
                 }
             }
-            receivingFiles = true;
+            if (current.IsIroh && profile is null)
+                throw new InvalidOperationException(T("被控服务不可用，请检查服务状态。"));
+            receivingFiles = !current.IsIroh;
             output.Clear();
             input.Clear();
             connected = true;
-            notice.Text = profile is not null ? T("已连接，可以进入桌面。") : T("已连接，可以传输文件。");
+            notice.Text = current.IsIroh ? T("iroh 已直连，可以进入桌面。") :
+                profile is not null ? T("已连接，可以进入桌面。") : T("已连接，可以传输文件。");
             refreshButtons();
             if ((requested is not null || openDesktopAfterConnect) && profile is not null) Execute(StartDesktop);
             openDesktopAfterConnect = false;
@@ -1015,7 +1020,9 @@ internal sealed partial class MainWindow
             tools.Text = T(toolsOpen ? "收起工具" : "文件与剪贴板");
             input.Visible = inputActions.Visible = !incoming && session is null;
             bool oneCode = DirectConnection.IsSignaledCode(input.Text.Trim());
-            filesOnly.Enabled = connectDesktop.Enabled = oneCode && session is null && !startingHost;
+            connectDesktop.Enabled = oneCode && session is null && !startingHost;
+            filesOnly.Visible = !DirectConnection.IsIrohCode(input.Text.Trim());
+            filesOnly.Enabled = connectDesktop.Enabled && !DirectConnection.IsIrohCode(input.Text.Trim());
             generate.Enabled = session is null && !startingHost;
             var invitationSaved = File.Exists(DirectConnection.LocalInvitationProfile);
             resumeInvitation.Visible = canRestore;

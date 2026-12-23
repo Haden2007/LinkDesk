@@ -418,3 +418,23 @@ IPv4 UDP 已直连（{0}）。点「进入桌面」开始。	IPv4 UDP connected 
 上限 (Mbps)	Cap (Mbps)
 固定值 (Mbps)	Fixed (Mbps)
 已选择	Selected
+iroh 实验	iroh lab
+iroh 实验仅支持临时桌面连接。	The iroh experiment supports temporary desktop connections only.
+iroh 未找到可用网络，请检查网络或使用原邀请方式。	No network for iroh. Check connectivity or use a standard invitation.
+iroh 直连失败。请检查实验码是否仍有效，或使用原邀请方式。	iroh direct connection failed. Check the code or try a standard invitation.
+iroh 实验连接已结束。	The iroh session has ended.
+iroh 已直连，可以进入桌面。	Connected via iroh. Open the desktop.
+请先开启允许被控，再生成 iroh 实验码。	Enable remote control before creating an iroh code.
+将实验码粘贴到另一台 Windows 电脑的「连接其他电脑」。仅用于桌面，10 分钟内可连接一次。	Paste into Connect on another Windows PC. One desktop session within 10 minutes.
+使用 iroh 公共节点协助打洞。实验码包含网络地址，只发给可信设备。关闭本窗口会结束实验连接。	Public iroh nodes assist with setup. Share this code and its network addresses only with a trusted device. Closing this window ends the session.
+复制实验码	Copy test code
+实验码已复制，请在另一台电脑粘贴。	Copied. Paste on the other PC.
+结束实验	End test
+iroh 临时邀请	Temporary iroh invitation
+实验码已就绪，等待连接。	Ready. Waiting for the other PC.
+公共节点暂不可用，实验码仅包含直连地址。	Public nodes unavailable. Direct addresses only.
+iroh 已直连，正在接受远程控制。	Connected via iroh. Remote control is active.
+停止 AI 协作	Stop AI collaboration
+允许本机 AI 查看和操作远控窗口（10 分钟）	Allow local AI to view and control this stream for 10 minutes
+AI 协作需要一个桌面鼠标模式的远控窗口	AI requires a single stream in desktop mouse mode
+LinkDesk · AI 协作中，右键可停止	LinkDesk · AI active. Right-click to stop.

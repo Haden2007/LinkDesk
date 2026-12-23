@@ -471,6 +471,7 @@ internal sealed partial class MainWindow : Form
         localStatus.Text = start ? T("正在启动被控服务…") : T("正在停止被控服务…");
         try
         {
+            if (!start) irohInvitation?.Close();
             await RemoteConnections.SetHostServiceRunningAsync(start);
             if (start && !IsDisposed) RestoreSavedDirectReceiver();
         }

@@ -7,10 +7,12 @@ using static LinkDesk.UiText;
 
 namespace LinkDesk;
 
-internal sealed class DirectConnection(Process process) : IDisposable
+internal sealed class DirectConnection(Process process, bool iroh = false) : IDisposable
 {
     public const string Address = "127.0.0.1:57989";
     private string? mediaBase;
+    public bool IsIroh { get; } = iroh;
+    public static bool IsIrohCode(string code) => code.StartsWith("LD-I1-", StringComparison.Ordinal);
     public const int MaxCodeLength = 12000;
     public const int MaxClipboardBytes = 16 * 1024;
     public static string LocalInvitationProfile => Path.Combine(
@@ -41,7 +43,7 @@ internal sealed class DirectConnection(Process process) : IDisposable
 
     public static bool IsFixedCode(string code) => code.StartsWith("LD-R-", StringComparison.Ordinal) ||
         code.StartsWith("LD-F-", StringComparison.Ordinal);
-    public static bool IsSignaledCode(string code) => code.StartsWith("LD-D-", StringComparison.Ordinal) || IsFixedCode(code);
+    public static bool IsSignaledCode(string code) => code.StartsWith("LD-D-", StringComparison.Ordinal) || IsFixedCode(code) || IsIrohCode(code);
 
     private static readonly string SignalFile = Path.Combine(Path.GetDirectoryName(LocalInvitationProfile)!, "signal-origin.txt");
     private readonly SemaphoreSlim commandWriter = new(1, 1);
@@ -97,9 +99,11 @@ internal sealed class DirectConnection(Process process) : IDisposable
     }
 
     public static DirectConnection Open(bool host, string? sharedFile = null,
-        string? uploadDestination = null, bool keepInvitation = false, bool checkOnly = false)
+        string? uploadDestination = null, bool keepInvitation = false, bool checkOnly = false, bool useIroh = false)
     {
-        var executable = Path.Combine(AppContext.BaseDirectory, "direct", "LinkDeskDirect.exe");
+        if (useIroh && (keepInvitation || checkOnly || sharedFile is not null || uploadDestination is not null))
+            throw new InvalidOperationException(T("iroh 实验仅支持临时桌面连接。"));
+        var executable = Path.Combine(AppContext.BaseDirectory, "direct", useIroh ? "LinkDeskIroh.exe" : "LinkDeskDirect.exe");
         if (!File.Exists(executable))
             throw new InvalidOperationException(T("当前安装缺少 UDP 直连组件。"));
         var start = new ProcessStartInfo(executable)
@@ -109,8 +113,8 @@ internal sealed class DirectConnection(Process process) : IDisposable
             StandardInputEncoding = new UTF8Encoding(false)
         };
         // Fixed invitations negotiate either address family through the shared signal service.
-        var role = host ? "host6-local" : "client";
-        if (host) start.Environment["LINKDESK_SIGNAL_URL"] = ReadSignalOrigin();
+        var role = host ? (useIroh ? "host" : "host6-local") : "client";
+        if (host && !useIroh) start.Environment["LINKDESK_SIGNAL_URL"] = ReadSignalOrigin();
         start.ArgumentList.Add(checkOnly ? "check-invitation" : role);
         if (host && keepInvitation)
         {
@@ -130,7 +134,7 @@ internal sealed class DirectConnection(Process process) : IDisposable
         var child = Process.Start(start) ?? throw new InvalidOperationException(T("无法启动 UDP 直连组件。"));
         child.ErrorDataReceived += (_, _) => { };
         child.BeginErrorReadLine();
-        return new(child);
+        return new(child, useIroh);
     }
 
     public async Task SendAsync(string code)
@@ -158,7 +162,8 @@ internal sealed class DirectConnection(Process process) : IDisposable
         var line = await process.StandardOutput.ReadLineAsync(token);
         var notification = line is null ? null : JsonSerializer.Deserialize<Notification>(line);
         if (notification is null || notification.State == "error")
-            throw new InvalidOperationException(notification is null ? T("UDP 直连已断开。") : Explain(notification.Value));
+            throw new InvalidOperationException(notification is null
+                ? T(IsIroh ? "iroh 实验连接已结束。" : "UDP 直连已断开。") : Explain(notification.Value));
         if (notification.State == "connected")
         {
             var suffix = notification.Value.Split(' ')[^1];
@@ -170,6 +175,9 @@ internal sealed class DirectConnection(Process process) : IDisposable
     private static string Explain(string value) => value.Split(':')[0] switch
     {
         "invalidCode" => T("连接码格式无效，请重新复制完整内容。"),
+        "irohBind" or "noRoute" => T("iroh 未找到可用网络，请检查网络或使用原邀请方式。"),
+        "irohDirect" => T("iroh 直连失败。请检查实验码是否仍有效，或使用原邀请方式。"),
+        "irohClosed" => T("iroh 实验连接已结束。"),
         "wrongOffer" => T("确认码与这次生成的邀请不匹配。"),
         "expired" => T("邀请已过期，请重新生成。"),
         "signalingUnavailable" or "signalingRejected" => T("连接协调服务不可用，请检查网络后重试。"),

@@ -18,6 +18,12 @@
         <?endif?>
         <?ifdef DirectDir ?>
         <Directory Id="LinkDeskDirectDirectory" Name="direct">
+          <Component Id="LinkDeskIrohComponent" Bitness="always64">
+            <File Id="LinkDeskIrohExe" Source="$(var.DirectDir)\LinkDeskIroh.exe" KeyPath="yes">
+              <firewall:FirewallException Id="LinkDeskIrohFirewall" Name="LinkDesk iroh experiment (UDP)"
+                                          Grouping="LinkDesk" Protocol="udp" Scope="any" Profile="all" />
+            </File>
+          </Component>
           <Component Id="LinkDeskDirectComponent" Bitness="always64">
             <File Id="LinkDeskDirectExe" Source="$(var.DirectDir)\LinkDeskDirect.exe" KeyPath="yes">
               <firewall:FirewallException Id="LinkDeskInvitationFirewall" Name="LinkDesk Direct Invitation (TCP)"
@@ -50,8 +56,10 @@
       <ComponentRef Id="DesktopApp" />
       <?ifdef DirectDir ?>
       <ComponentRef Id="LinkDeskDirectComponent" />
+      <ComponentRef Id="LinkDeskIrohComponent" />
       <Files Directory="LinkDeskDirectDirectory" Include="$(var.DirectDir)\**">
         <Exclude Files="$(var.DirectDir)\LinkDeskDirect.exe" />
+        <Exclude Files="$(var.DirectDir)\LinkDeskIroh.exe" />
       </Files>
       <?endif?>
       <?ifdef RelayPreviewDir ?>

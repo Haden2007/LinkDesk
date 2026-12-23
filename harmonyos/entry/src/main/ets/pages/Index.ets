@@ -30,7 +30,7 @@ function reusableInvitation(code: string): boolean {
 }
 
 function signaledInvitation(code: string): boolean {
-  return reusableInvitation(code) || code.startsWith('LD-D-');
+  return reusableInvitation(code) || code.startsWith('LD-D-') || code.startsWith('LD-I1-');
 }
 
 function validIpv6(address: string): boolean {
@@ -162,6 +162,7 @@ struct Index {
   private directTimer: number = -1;
   @State directConnected: boolean = false;
   private directStartedAt: number = 0;
+  @State private usingIroh: boolean = false;
   private directCode: string = '';
   private fixedPresenceCode: string = '';
   private presence: FixedPresence = new FixedPresence();
@@ -870,10 +871,14 @@ struct Index {
   }
 
   private startDirect(code: string, expectedIdentity: string = ''): boolean {
+    if (this.directActive) {
+      promptAction.showToast({ message: '请先断开当前直连' });
+      return false;
+    }
     const result: number = this.bridge.directStart(code);
     if (!this.pageVisible) { hilog.info(0x0000, 'LinkDeskResume', 'renew tunnel'); }
     if (result !== 0) {
-      const message = result < 0 ? '此安装包不支持 UDP 直连' :
+      const message = result < 0 ? (code.startsWith('LD-I1-') ? '此版本未包含 iroh，请使用原生连接码' : '此安装包不支持 UDP 直连') :
         result === 2 ? '请先断开当前直连' : '邀请连接码无效或已过期';
       if (!expectedIdentity) { promptAction.showToast({ message: message }); }
       return false;
@@ -891,12 +896,13 @@ struct Index {
     this.nextFixedProbe = 0;
     this.directStartedAt = Date.now();
     this.directCode = code;
+    this.usingIroh = code.startsWith('LD-I1-');
     this.directExpectedIdentity = expectedIdentity;
     this.directActive = true;
     this.directConnected = false;
     this.directAnswer = '';
     this.directFamily = signaledInvitation(code) ? 'UDP' : code.startsWith('LD6P-O-') ? 'IPv6' : 'IPv4';
-    this.directMessage = signaledInvitation(code) ? '正在自动交换直连参数…' :
+    this.directMessage = this.usingIroh ? '正在验证 iroh 临时邀请…' : signaledInvitation(code) ? '正在自动交换直连参数…' :
       '正在查找 ' + this.directFamily + ' 直连路径…';
     this.directTimer = setInterval(() => this.pollDirect(), 80);
     return true;
@@ -990,7 +996,7 @@ struct Index {
       }
       this.directConnected = true;
       this.directAnswer = '';
-      this.directMessage = this.directFamily + ' 点对点连接已建立';
+      this.directMessage = (this.usingIroh ? 'iroh 实验 · ' : '原生 · ') + this.directFamily + ' 点对点连接已建立';
       this.manualAddress = MoonBridgeService.DIRECT_HOST;
       this.addManualHost(true);
       this.manualAddress = '';
@@ -1010,7 +1016,10 @@ struct Index {
         }
         return;
       }
-      if (status.Value === 'fixedSetupTimeout') {
+      if (this.usingIroh) {
+        this.directCode = '';
+        this.directMessage = status.State === 'error' ? 'iroh 直连失败，请生成新实验码或改用原生连接码' : 'iroh 临时连接已结束';
+      } else if (status.Value === 'fixedSetupTimeout') {
         this.directMessage = '连接准备超时，请检查网络后重试，已保留配对';
       } else if (status.Value.includes('no udp6 candidates')) {
         this.directMessage = '当前网络未取得可用于直连的公网 IPv6 地址';
@@ -1523,6 +1532,7 @@ struct Index {
   @Builder
   addressField(placeholder: string) {
     TextInput({ text: this.manualAddress, placeholder: placeholder })
+      .type(InputType.URL).enableAutoFill(false)
       .height(46).width('100%').borderRadius(11).fontSize(15)
       .maxLength(12000)
       .backgroundColor($r('app.color.app_background'))
@@ -1546,7 +1556,7 @@ struct Index {
           .onClick(() => { this.overlayMode = 'recent'; })
       }
       .width('100%').margin({ top: 8 })
-      this.addressField('输入直连邀请码或电脑地址')
+      this.addressField('输入原生连接码、iroh 实验码或电脑地址')
       Button(this.checkingAddress ? '正在连接…' : '开始远控')
         .height(47).width('100%').borderRadius(12).margin({ top: 13 })
         .backgroundColor($r('app.color.app_primary'))
@@ -1567,13 +1577,15 @@ struct Index {
       }
       Divider().color($r('app.color.app_divider'))
       Text('文件传输').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.app_text'))
-      if (!this.directConnected && !this.fileBusy) {
+      if (this.usingIroh && this.directActive) {
+        Text('iroh 临时连接仅支持桌面串流，传文件请使用原生连接码').fontSize(13).fontColor($r('app.color.app_text_dim'))
+      } else if (!this.directConnected && !this.fileBusy) {
         Text('建立直连后可上传或下载单个文件').fontSize(13).fontColor($r('app.color.app_text_dim'))
       }
       Row({ space: 10 }) {
-        Button('下载共享文件').enabled(this.directConnected && !this.fileBusy)
+        Button('下载共享文件').enabled(this.directConnected && !this.usingIroh && !this.fileBusy)
           .onClick(() => { this.beginFileTransfer(false); })
-        Button('上传文件').enabled(this.directConnected && !this.fileBusy)
+        Button('上传文件').enabled(this.directConnected && !this.usingIroh && !this.fileBusy)
           .onClick(() => { this.beginFileTransfer(true); })
       }.width('100%')
       if (this.fileBusy) {
@@ -1642,7 +1654,7 @@ struct Index {
           Button('扫码连接').height(42).width('100%').borderRadius(12)
             .fontColor($r('app.color.app_primary')).backgroundColor($r('app.color.app_button_bg'))
             .enabled(!this.scanningInvitation).onClick(() => { this.scanInvitation(); })
-          this.addressField('输入直连邀请码或电脑地址')
+          this.addressField('输入原生连接码、iroh 实验码或电脑地址')
           Button(this.manualAddress.trim().startsWith('LD-') ? '连接并进入桌面' : '添加电脑').height(45).width('100%').borderRadius(12)
             .backgroundColor($r('app.color.app_primary')).enabled(this.manualAddress.trim().length > 0)
             .onClick(() => { this.addManualHost(); })

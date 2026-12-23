@@ -8,6 +8,11 @@ const { singleInvitation } = await import('data:text/javascript,' + encodeURICom
 const origin = Buffer.from('https://test.invalid').toString('base64url')
 const secret = Buffer.alloc(18, 1).toString('base64url')
 const slot = Buffer.alloc(32, 2).toString('base64url')
+const iroh = 'LD-I1-' + 'a'.repeat(96)
+assert.equal(singleInvitation(iroh), iroh)
+assert.equal(singleInvitation(iroh + '.'), '')
+assert.equal(singleInvitation(iroh.slice(0, 40)), '')
+assert.equal(singleInvitation('https://example.org/' + iroh), '')
 const code = 'LD-F-' + secret + '.' + origin + '.' + slot
 for (const tag of ['F', 'R', 'D']) {
   const value = code.replace('LD-F-', 'LD-' + tag + '-')

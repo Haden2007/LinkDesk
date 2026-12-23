@@ -1,0 +1,25 @@
+[package]
+name = "linkdesk-iroh"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
+anyhow = "1"
+base64 = "0.22"
+bytes = "1"
+getrandom = "0.3"
+hmac = "0.12"
+sha2 = "0.10"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "io-util", "sync"] }
+
+[profile.release]
+opt-level = 2
+codegen-units = 16
+strip = "symbols"
+debug = false

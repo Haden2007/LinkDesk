@@ -377,7 +377,9 @@ internal sealed partial class MainWindow
         var subtitle = FixedHeading(T("向可信设备展示二维码，或分享连接码。"), 10, 43);
         subtitle.Font = Font;
         subtitle.ForeColor = Muted;
-        var heroButtons = Row(invite);
+        var experimental = Action(T("iroh 实验"), ShowIrohInvitation);
+        experimental.Size = new Size(116, 39);
+        var heroButtons = Row(invite, experimental);
         heroButtons.AutoSize = false;
         heroButtons.Height = 42;
         heroButtons.Dock = DockStyle.Top;

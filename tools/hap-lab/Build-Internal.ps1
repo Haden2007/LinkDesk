@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Stage,
     [ValidateRange(160,199)][int]$Code = 160,
     [string]$ReviewNative,
+    [switch]$Iroh,
     [switch]$VideoLab
 )
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,9 @@ foreach ($file in 'hvigorfile.ts','build-profile.json5','oh-package.json5','oh-p
 }
 $nativeRoot = if ($ReviewNative) { $ReviewNative } else { $root }
 $native = "$nativeRoot\entry\libs\arm64-v8a"
+if ($Iroh) {
+    & "$PSScriptRoot\..\iroh\Build-Harmony.ps1" -Studio $Studio -Output "$Stage\entry\libs\arm64-v8a"
+}
 foreach ($ext in 'so','h') {
     Copy-Item -LiteralPath "$native\liblinkdesk_direct.$ext" -Destination "$Stage\entry\libs\arm64-v8a"
 }

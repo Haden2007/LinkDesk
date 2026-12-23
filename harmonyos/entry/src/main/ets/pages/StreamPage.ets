@@ -183,6 +183,16 @@ struct StreamPage {
   private dragX: number = 0;
   private dragY: number = 0;
   private wheelOffset: number = 0;
+  private editingLocalText: boolean = false;
+  private wheelRemainderX: number = 0;
+  private wheelRemainderY: number = 0;
+  private desktopMouseX: number = -100;
+  private desktopMouseY: number = -100;
+  private desktopLeftDown: boolean = false;
+  private convertedWheelId: number = -1;
+  private convertedWheelY: number = 0;
+  private convertedWheelDistance: number = 0;
+  private convertedWheelSteps: number = 0;
   private wheelTouchId: number = -1;
   private wheelDelay: number = -1;
   private wheelRepeat: number = -1;
@@ -307,6 +317,7 @@ struct StreamPage {
         this.statusText = '';
         this.startStatsPolling();
       } else if (type === 'terminated') {
+        this.resetDesktopMouse();
         this.closeWheel();
         this.connected = false;
         this.stopStatsPolling();
@@ -350,6 +361,7 @@ struct StreamPage {
   }
 
   onPageHide(): void {
+    this.editingLocalText = false;
     this.cancelScreenTouches();
     this.closeWheel();
     if (this.pipStarting || this.pip !== undefined || this.exiting) { return; }
@@ -613,6 +625,7 @@ struct StreamPage {
             if (tunnel.State === 'connected') {
               const route = tunnel.Value ?? '';
               path = route.startsWith('IPv6 ') ? 'IPv6 ' : (route.startsWith('IPv4 ') ? 'IPv4 ' : '');
+              path += route.includes(' iroh ') ? 'iroh ' : 'ICE ';
               loss = this.videoHealth.loss(tunnel.VideoPackets ?? -1, tunnel.VideoMissing ?? 0);
               this.netText += '  纠错前缺包 ' + (loss < 0 ? '—' : (loss * 100).toFixed(1) + '%');
             }
@@ -761,6 +774,7 @@ struct StreamPage {
   }
 
   private cancelScreenTouches(): void {
+    this.resetDesktopMouse();
     if (this.screenTouches.size > 0 || this.mappedDown.size > 0) {
       this.bridge.sendScreenTouch(7, 0, 0, 0);
       this.screenTouches.clear();
@@ -795,6 +809,7 @@ struct StreamPage {
 
   handleTouch(event: TouchEvent): void {
     if (this.viewOnly) { return; }
+    if (this.handleConvertedMouse(event)) { return; }
     if (this.mappingStep !== 0) {
       if (this.mappingStep === 1 && event.type === TouchType.Up && event.changedTouches.length === 1) {
         const touch = event.changedTouches[0];
@@ -1107,10 +1122,84 @@ struct StreamPage {
     return true;
   }
 
+  private setDesktopLeft(down: boolean): void {
+    if (this.desktopLeftDown === down) { return; }
+    this.desktopLeftDown = down;
+    this.bridge.sendMouseButton(down ? 0x07 : 0x08, 1);
+  }
+
+  private resetDesktopMouse(): void {
+    this.setDesktopLeft(false);
+    this.convertedWheelId = -1;
+    this.desktopMouseX = -100;
+    this.desktopMouseY = -100;
+    this.wheelRemainderX = 0;
+    this.wheelRemainderY = 0;
+  }
+
+  private handleConvertedMouse(event: TouchEvent): boolean {
+    if (!this.connected || this.exiting) { return false; }
+    const touch = event.changedTouches[0];
+    // Some tablet builds deliver the left button only as a mouse-tool touch.
+    if (event.source === SourceType.Mouse || event.sourceTool === SourceTool.MOUSE ||
+      event.sourceTool === SourceTool.TOUCHPAD) {
+      if (touch && this.videoWidthVp > 0 && this.videoHeightVp > 0) {
+        this.bridge.sendMousePosition(touch.x, touch.y, this.videoWidthVp, this.videoHeightVp);
+      }
+      if (event.type === TouchType.Down) { this.setDesktopLeft(true); }
+      if (event.type === TouchType.Up || event.type === TouchType.Cancel) { this.setDesktopLeft(false); }
+      return true;
+    }
+    // MatePad 7.0 also synthesizes a finger swipe at the pointer on each
+    // wheel turn. It reports pressure 3, outside the normal touch range 0..1.
+    // Check the pointer origin too, never classify by duration or speed.
+    if (event.type === TouchType.Down && touch) {
+      if (this.convertedWheelId === touch.id) { this.convertedWheelId = -1; }
+      if (event.sourceTool !== SourceTool.Finger || !(event.pressure > 1) ||
+        Math.abs(touch.x - this.desktopMouseX) > 1 || Math.abs(touch.y - this.desktopMouseY) > 1) {
+        return false;
+      }
+      this.convertedWheelId = touch.id;
+      this.convertedWheelY = touch.y;
+      this.convertedWheelDistance = 0;
+      this.convertedWheelSteps = 0;
+      return true;
+    }
+    if (this.convertedWheelId < 0) { return false; }
+    if (event.type === TouchType.Cancel) { this.convertedWheelId = -1; return true; }
+    if (!touch || touch.id !== this.convertedWheelId) { return false; }
+    // A detent becomes a 24 vp animation. Send a complete Windows tick
+    // early rather than waiting for the 180 ms animation to settle. Keep
+    // the peak count so a small easing correction cannot reverse a tick.
+    const delta = touch.y - this.convertedWheelY;
+    this.convertedWheelY = touch.y;
+    if (delta * this.convertedWheelDistance < 0 && Math.abs(delta) > 1) {
+      this.convertedWheelDistance = 0;
+      this.convertedWheelSteps = 0;
+    }
+    this.convertedWheelDistance += delta;
+    const steps = Math.floor((Math.abs(this.convertedWheelDistance) + 20) / 24);
+    if (steps > this.convertedWheelSteps) {
+      const sign = this.convertedWheelDistance < 0 ? -1 : 1;
+      for (let i = this.convertedWheelSteps; i < steps; i++) {
+        this.bridge.sendMouseScroll((this.scrollInvert ? -120 : 120) * sign);
+      }
+      this.convertedWheelSteps = steps;
+    }
+    if (event.type === TouchType.Up) { this.convertedWheelId = -1; }
+    return true;
+  }
+
   private handleDesktopMouse(event: MouseEvent): void {
     if (!this.connected || this.viewOnly || this.videoWidthVp < 1 || this.videoHeightVp < 1) {
       return;
     }
+    if (event.action === MouseAction.LEAVE_WINDOW || event.action === MouseAction.CANCEL) {
+      this.resetDesktopMouse();
+      return;
+    }
+    this.desktopMouseX = event.x;
+    this.desktopMouseY = event.y;
     const x = Math.min(this.videoWidthVp - 1, Math.max(0, event.x));
     const y = Math.min(this.videoHeightVp - 1, Math.max(0, event.y));
     this.bridge.sendMousePosition(x, y, this.videoWidthVp, this.videoHeightVp);
@@ -1118,19 +1207,36 @@ struct StreamPage {
       event.button === MouseButton.Right ? 3 : event.button === MouseButton.Back ? 4 :
       event.button === MouseButton.Forward ? 5 : 0;
     if (button !== 0 && (event.action === MouseAction.Press || event.action === MouseAction.Release)) {
-      this.bridge.sendMouseButton(event.action === MouseAction.Press ? 0x07 : 0x08, button);
+      if (button === 1) { this.setDesktopLeft(event.action === MouseAction.Press); }
+      else { this.bridge.sendMouseButton(event.action === MouseAction.Press ? 0x07 : 0x08, button); }
     }
   }
 
   private handleDesktopScroll(event: AxisEvent): void {
-    const scroll = Math.round(event.getVerticalAxisValue());
-    if (this.connected && !this.viewOnly && scroll !== 0) {
-      this.bridge.sendMouseScroll(-scroll);
-    }
+    if (!this.connected || this.viewOnly || this.exiting || event.action === AxisAction.CANCEL) { return; }
+    if (event.action === AxisAction.END) { return; }
+    // A conventional wheel notch is 15 degrees / 120 Windows scroll units.
+    // Keep the smaller touchpad deltas and carry fractions between updates.
+    const scale = event.sourceTool === SourceTool.TOUCHPAD ? 1 : 8;
+    this.sendWheelDelta(event.getHorizontalAxisValue() * scale, -event.getVerticalAxisValue() * scale);
+  }
+
+  private sendWheelDelta(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) { return; }
+    const direction = this.scrollInvert ? -1 : 1;
+    const x = Math.max(-32767, Math.min(32767, dx * direction + this.wheelRemainderX));
+    const y = Math.max(-32767, Math.min(32767, dy * direction + this.wheelRemainderY));
+    const sx = Math.round(x);
+    const sy = Math.round(y);
+    this.wheelRemainderX = x - sx;
+    this.wheelRemainderY = y - sy;
+    if (sy !== 0) { this.bridge.sendMouseScroll(sy); }
+    if (sx !== 0) { this.bridge.sendMouseScroll(sx, true); }
   }
 
   private toggleViewOnly(): void {
     const enabled = !this.viewOnly;
+    if (enabled) { this.resetDesktopMouse(); }
     this.bridge.setViewOnly(enabled);
     this.viewOnly = enabled;
     if (!enabled) { return; }
@@ -1706,6 +1812,9 @@ struct StreamPage {
       if (this.keyboardTab === 0) {
         Row({ space: 6 }) {
           TextInput({ text: this.keyboardText, placeholder: '输入并发送到电脑' })
+            .onFocus(() => { this.editingLocalText = true; })
+            .onBlur(() => { this.editingLocalText = false; })
+            .onDisAppear(() => { this.editingLocalText = false; })
             .layoutWeight(1).maxLength(1024).onChange((value: string) => { this.keyboardText = value; })
             .onKeyEvent((event: KeyEvent) => { event.stopPropagation(); })
           Button('发送').onClick(() => {
@@ -1874,6 +1983,8 @@ struct StreamPage {
   build() {
     Stack() {
         XComponent({ id: 'streamSurface', type: XComponentType.SURFACE, controller: this.xController })
+          .hitTestBehavior(HitTestMode.None)
+          .focusable(false)
           .width(this.surfaceWidth())
           .height(this.surfaceHeight())
           .backgroundColor(Color.Black)
@@ -1885,9 +1996,12 @@ struct StreamPage {
               this.startStream();
             }
           })
-          .onTouch((event: TouchEvent) => {
-            this.handleTouch(event);
-          })
+        // Keep input off the native video surface. On tablets its mouse
+        // compatibility mode can turn a physical wheel into a touch drag.
+        Stack() {}
+          .width(this.surfaceWidth()).height(this.surfaceHeight())
+          .id('stream-input').hitTestBehavior(HitTestMode.Block)
+          .onTouch((event: TouchEvent) => this.handleTouch(event))
           .onMouse((event: MouseEvent) => this.handleDesktopMouse(event))
           .onAxisEvent((event: AxisEvent) => this.handleDesktopScroll(event))
           .onAreaChange((oldValue: Area, newValue: Area) => {
@@ -1924,12 +2038,14 @@ struct StreamPage {
         .padding(8)
         .borderRadius(8)
         .accessibilityText('隐藏串流信息')
+        .focusable(false)
         .onClick(() => { this.showPerf = false; })
         .position({ x: 10, y: 10 })
       } else if (this.connected && !this.showPerf) {
         Button('信息').fontSize(12).height(36)
           .fontColor(Color.White).backgroundColor('#80000000')
           .accessibilityText('显示串流信息')
+          .focusable(false)
           .onClick(() => { this.showPerf = true; })
           .position({ x: 10, y: 10 })
       }
@@ -1967,6 +2083,7 @@ struct StreamPage {
             .height(46).width(46)
             .backgroundColor('#AA242124').border({ width: 1, color: '#58888787' }).borderRadius(23)
             .id('stream-tools').accessibilityText('展开串流工具')
+            .focusable(false)
             .position({ x: Math.max(0, this.viewportWidth - 54), y: 18 })
             .onClick(() => {
               if (this.controlsTimer >= 0) { clearTimeout(this.controlsTimer); this.controlsTimer = -1; }
@@ -2031,12 +2148,17 @@ struct StreamPage {
     })
     .focusable(true)
     .defaultFocus(true)
+    .onKeyPreIme((event: KeyEvent) => {
+      if (this.editingLocalText || this.exiting) { return false; }
+      // Consume remote keystrokes before Tab navigation and Space activation.
+      return this.handleDesktopKey(event);
+    })
     .onKeyEvent((event: KeyEvent) => {
-      if (this.handleDesktopKey(event)) {
-        return true;
-      }
-      this.handleGamepadKey(event.keyCode, event.type === KeyType.Down);
-      return false;
+      if (this.editingLocalText || this.exiting) { return false; }
+      // Child focus can skip the root's pre-IME handler. Consumed keys
+      // never reach this fallback.
+      if (this.handleDesktopKey(event)) { return true; }
+      return this.handleGamepadKey(event.keyCode, event.type === KeyType.Down);
     })
   }
 }

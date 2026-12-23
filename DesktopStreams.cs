@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using static LinkDesk.UiText;
 
 namespace LinkDesk;
@@ -7,6 +9,20 @@ internal static class DesktopStreams
 {
     private static readonly List<Process> clients = [];
     private static readonly string bundledClient = Path.Combine(AppContext.BaseDirectory, "stream", "LinkDeskStream.exe");
+    private static Process? agentTarget;
+
+    public static Process? SingleDesktop()
+    {
+        if (agentTarget is not { HasExited: false } || clients.Count(p => !p.HasExited) != 1) return null;
+        agentTarget.Refresh();
+        var handle = agentTarget.MainWindowHandle;
+        var cls = new StringBuilder(64);
+        return handle != 0 && GetClassName(handle, cls, cls.Capacity) > 0 &&
+            cls.ToString() == "SDL_app" ? agentTarget : null;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(nint hwnd, StringBuilder name, int size);
 
     public static void Start(ProcessStartInfo start)
     {
@@ -22,6 +38,8 @@ internal static class DesktopStreams
             previous.Dispose();
         }
         clients.Add(process);
+        agentTarget = start.ArgumentList.FirstOrDefault() == "stream" &&
+            start.ArgumentList.Contains("--absolute-mouse") ? process : null;
     }
 
     public static async Task StopAsync()

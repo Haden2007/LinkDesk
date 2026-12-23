@@ -18,12 +18,44 @@ internal sealed partial class MainWindow
         Add("输入连接码", () => OpenFromTray(() => ShowDirect()));
         Add("邀请连接", () => OpenFromTray(() => ShowDirect(incoming: true)));
         Add("设置", () => OpenFromTray(() => Navigate(settingsPage)));
+        var share = new ToolStripMenuItem();
+        menu.Items.Add(share);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(T("彻底退出"), null, async (_, _) => await ExitFromTrayAsync());
         var icon = new NotifyIcon { Text = Text, Icon = Icon ?? SystemIcons.Application, ContextMenuStrip = menu, Visible = true };
+        AgentSession? session = null;
+        var clock = new System.Windows.Forms.Timer { Interval = 500 };
+        void Revoke()
+        {
+            clock.Stop();
+            session?.Dispose();
+            session = null;
+            icon.Text = Text;
+        }
+        clock.Tick += (_, _) =>
+        {
+            if (session == null || !session.Active || DesktopStreams.SingleDesktop()?.Id != session.ProcessId)
+                Revoke();
+        };
+        menu.Opening += (_, _) =>
+        {
+            share.Enabled = session != null || DesktopStreams.SingleDesktop() != null;
+            share.Text = session != null ? T("停止 AI 协作") : share.Enabled ?
+                T("允许本机 AI 查看和操作远控窗口（10 分钟）") : T("AI 协作需要一个桌面鼠标模式的远控窗口");
+        };
+        share.Click += (_, _) =>
+        {
+            if (session != null) { Revoke(); return; }
+            if (DesktopStreams.SingleDesktop() is not { } peer) return;
+            session = new AgentSession(peer);
+            icon.Text = T("LinkDesk · AI 协作中，右键可停止");
+            clock.Start();
+        };
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreFromTray(); };
         Disposed += (_, _) =>
         {
+            Revoke();
+            clock.Dispose();
             icon.Visible = false;
             icon.Dispose();
             menu.Dispose();

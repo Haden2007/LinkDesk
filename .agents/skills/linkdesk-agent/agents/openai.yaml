@@ -1,0 +1,4 @@
+interface:
+  display_name: "LinkDesk 协作"
+  short_description: "通过用户已授权的 LinkDesk 远控窗口查看桌面、点击和滚动"
+  default_prompt: "使用 $linkdesk-agent 查看已授权的 LinkDesk 串流并协助我操作。"

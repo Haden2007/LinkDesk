@@ -16,6 +16,14 @@
 #ifdef LINKDESK_HAP_REVIEW
 extern "C" char* LDHapReview(int op, char* value);
 #endif
+#ifdef LINKDESK_IROH_OHOS
+#include <atomic>
+extern "C" int LDIrohStart(const char*);
+extern "C" void LDIrohStop();
+extern "C" int LDIrohRttMs();
+extern "C" void LDIrohPoll(char*, size_t);
+static std::atomic_bool g_useIroh{false};
+#endif
 extern "C" int LDDirectStart(char* code);
 extern "C" int LDProbeFixedInvitation(char* code);
 extern "C" void LDResetSignalNetwork() __attribute__((weak));
@@ -1929,7 +1937,17 @@ napi_value JsDirectStart(napi_env env, napi_callback_info info) {
     napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     auto code = GetString(env, argc > 0 ? args[0] : nullptr);
-    result = LDDirectStart(code.data());
+    if (code.rfind("LD-I1-", 0) == 0) {
+#ifdef LINKDESK_IROH_OHOS
+        result = LDIrohStart(code.c_str());
+        if (!result) g_useIroh = true;
+#endif
+    } else {
+        result = LDDirectStart(code.data());
+#ifdef LINKDESK_IROH_OHOS
+        if (!result) g_useIroh = false;
+#endif
+    }
 #endif
     napi_value value;
     napi_create_int32(env, result, &value);
@@ -1938,6 +1956,13 @@ napi_value JsDirectStart(napi_env env, napi_callback_info info) {
 
 napi_value JsDirectPoll(napi_env env, napi_callback_info) {
 #ifdef LINKDESK_DIRECT_OHOS
+#ifdef LINKDESK_IROH_OHOS
+    if (g_useIroh) {
+        char state[256]{};
+        LDIrohPoll(state, sizeof(state));
+        return MakeString(env, state);
+    }
+#endif
     char* state = LDDirectPoll();
     auto value = MakeString(env, state);
     std::free(state);
@@ -1949,6 +1974,10 @@ napi_value JsDirectPoll(napi_env env, napi_callback_info) {
 
 napi_value JsDirectStop(napi_env env, napi_callback_info) {
 #ifdef LINKDESK_DIRECT_OHOS
+#ifdef LINKDESK_IROH_OHOS
+    if (g_useIroh) LDIrohStop();
+    else
+#endif
     LDDirectStop();
 #endif
     napi_value value;
@@ -1959,6 +1988,10 @@ napi_value JsDirectStop(napi_env env, napi_callback_info) {
 napi_value JsDirectRttMs(napi_env env, napi_callback_info) {
     int milliseconds = -1;
 #ifdef LINKDESK_DIRECT_OHOS
+#ifdef LINKDESK_IROH_OHOS
+    if (g_useIroh) milliseconds = LDIrohRttMs();
+    else
+#endif
     milliseconds = LDDirectRttMs();
 #endif
     napi_value value;

@@ -51,6 +51,13 @@ try {
     Pop-Location
 }
 
+& (Join-Path $PSScriptRoot 'Build-Iroh.ps1') -Destination $direct
+$skillPath = Join-Path $direct 'skills\linkdesk-agent'
+New-Item -ItemType Directory -Path "$skillPath\agents","$skillPath\scripts" -Force | Out-Null
+foreach ($part in 'SKILL.md','agents\openai.yaml','scripts\Invoke-LinkDesk.ps1') {
+    Copy-Item -LiteralPath "$root\.agents\skills\linkdesk-agent\$part" -Destination "$skillPath\$part"
+}
+
 dotnet publish (Join-Path $root 'LinkDesk.csproj') -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -warnaserror -o $app
 if ($LASTEXITCODE -ne 0) { throw 'LinkDesk publish failed.' }
