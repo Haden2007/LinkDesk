@@ -190,7 +190,7 @@ internal sealed class VoiceController : IDisposable
                 }
                 hardware = endpoint;
                 if (endpoint.HasMicrophone != (!host || Mode == VoiceMode.Talk))
-                    throw new InvalidOperationException(T("音频设备不可用，请检查系统的默认通讯设备。"));
+                    throw new InvalidOperationException(T("音频设备不可用，请检查所选通话设备。"));
                 CheckTimeout();
                 if (call != parts[0] || !ReferenceEquals(hardware, endpoint)) return true;
                 Notice = T("正在连接语音…");
@@ -200,7 +200,7 @@ internal sealed class VoiceController : IDisposable
             catch (Exception e)
             {
                 _ = CommandAsync((host ? "unavailable:" : "stop:") + parts[0]);
-                Finish(e is VoiceRouteException ? e.Message : T("音频设备不可用，请检查系统的默认通讯设备。"), false);
+                Finish(e is VoiceRouteException ? e.Message : T("音频设备不可用，请检查所选通话设备。"), false);
             }
             return true;
         }
@@ -222,7 +222,7 @@ internal sealed class VoiceController : IDisposable
             Notice = device.Route;
             refresh();
         }
-        catch { Finish(T("无法启动音频设备。请检查麦克风权限及默认通讯设备。"), true); }
+        catch { Finish(T("无法启动音频设备。请检查麦克风权限、通话设备及其他应用的独占设置。"), true); }
         return true;
     }
 

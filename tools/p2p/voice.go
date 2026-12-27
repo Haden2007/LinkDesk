@@ -152,13 +152,17 @@ func (call *voiceCall) dial(conn *quic.Conn) int {
 }
 
 func acceptVoice(ctx context.Context, stream *quic.Stream, session *voiceSession) {
+	acceptVoiceMode(ctx, stream, session, false)
+}
+
+func acceptVoiceMode(ctx context.Context, stream *quic.Stream, session *voiceSession, talkOnly bool) {
 	_ = stream.SetDeadline(time.Now().Add(voiceHandshake))
 	var request [2]byte
 	if _, err := io.ReadFull(stream, request[:]); err != nil || request[0] != voiceVersion ||
 		(request[1] != voiceTalk && request[1] != voiceMic) {
 		return
 	}
-	if session == nil {
+	if session == nil || (talkOnly && request[1] != voiceTalk) {
 		_, _ = stream.Write([]byte{voiceDenied})
 		return
 	}

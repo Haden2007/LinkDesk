@@ -2,7 +2,9 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"encoding/xml"
@@ -23,14 +25,16 @@ import (
 // Run against the deployed binary and streaming service. The private CA and
 // both profiles are scoped to this test. The PC's trust store is untouched.
 func TestInstalledFixedReconnect(t *testing.T) {
-	testInstalledPeers(t, true)
+	testInstalledPeers(t, true, false)
 }
 
 func TestInstalledManualIPv4Reconnect(t *testing.T) {
-	testInstalledPeers(t, false)
+	testInstalledPeers(t, false, false)
 }
 
-func testInstalledPeers(t *testing.T, fixed bool) {
+func TestTalkOnlyProcess(t *testing.T) { testInstalledPeers(t, true, true) }
+
+func testInstalledPeers(t *testing.T, fixed, talkOnly bool) {
 	binary := os.Getenv("LINKDESK_TEST_INSTALLED_HELPER")
 	if binary == "" {
 		t.Skip("requires installed Windows streaming service and helper")
@@ -51,7 +55,7 @@ func testInstalledPeers(t *testing.T, fixed bool) {
 			t.Fatal("invalid session duration")
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second+2*hold)
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second+2*hold)
 	defer cancel()
 	// Optional test clients have only one ICE address family each. The host,
 	// coordinator, saved credential and serverinfo check are unchanged.
@@ -96,10 +100,32 @@ func testInstalledPeers(t *testing.T, fixed bool) {
 		if err := d.Decode(&e); err != nil {
 			t.Fatal(err)
 		}
+		if expected == "connected" && e.State == "fallback" && e.Value == "iroh" && os.Getenv("LINKDESK_EXPECT_RELAY_TEST") == "1" {
+			if err := d.Decode(&e); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if e.State != expected {
 			t.Fatalf("expected %s, got %s", expected, e.State)
 		}
 		return e.Value
+	}
+	if talkOnly {
+		// A real desktop tunnel would fail to bind. There must be no
+		// serverinfo, video, input, host sound or file transfer dependency.
+		for _, port := range tcpPorts {
+			ln, err := net.ListenTCP("tcp4", loopback(port+portOffset))
+			if err != nil {
+				t.Fatal("test needs idle desktop ports", err)
+			}
+			defer ln.Close()
+		}
+		for _, port := range udpPorts {
+			sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+			if err == nil {
+				defer sock.Close()
+			}
+		}
 	}
 	profile := filepath.Join(dir, "host.dat")
 	invitation := ""
@@ -148,6 +174,59 @@ func testInstalledPeers(t *testing.T, fixed bool) {
 				}
 			}
 		}
+		if talkOnly {
+			if pass == 0 {
+				fmt.Fprintln(hostIn, "voice arm:1")
+				if read(host, "voiceArmed") != "1" {
+					t.Fatal("grant")
+				}
+			}
+			in, client, stopClient := start(false, "talk-client")
+			fmt.Fprintln(in, code)
+			for _, side := range []*json.Decoder{host, client} {
+				route := read(side, "connected")
+				if !strings.HasPrefix(route, "talk-only ") {
+					t.Fatal("desktop opened")
+				}
+				if os.Getenv("LINKDESK_EXPECT_RELAY_TEST") == "1" && !strings.HasPrefix(route, "talk-only iroh-relay") {
+					t.Fatal("expected voice over relay")
+				}
+			}
+			fmt.Fprintln(in, "voice dial:1")
+			if read(client, "voiceOffer") != "1:1" {
+				t.Fatal("client mode")
+			}
+			if pass == 0 {
+				if read(host, "voiceOffer") != "1:1" {
+					t.Fatal("host mode")
+				}
+				fmt.Fprintln(hostIn, "voice accept:1")
+				if read(host, "voiceReady") != "1:1" || read(client, "voiceReady") != "1:1" {
+					t.Fatal("not ready")
+				}
+				frame := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x3b}, voiceBytes))
+				fmt.Fprintln(in, "voice data:1:"+frame)
+				if read(host, "voiceFrame") != "1:"+frame {
+					t.Fatal("input mismatch")
+				}
+				fmt.Fprintln(hostIn, "voice data:1:"+frame)
+				if read(client, "voiceFrame") != "1:"+frame {
+					t.Fatal("output mismatch")
+				}
+				fmt.Fprintln(in, "voice clear:0")
+				read(client, "voiceEnded")
+				read(host, "voiceEnded")
+			} else if read(client, "voiceEnded") != "1:3" {
+				t.Fatal("grant reused")
+			}
+			stopClient()
+			if read(host, "offer") != code {
+				t.Fatal("replaced invitation")
+			}
+			stopHost()
+			t.Logf("call only, occupied desktop ports, granted=%v, elapsed=%s", pass == 0, time.Since(began))
+			continue
+		}
 		in, client, stopClient := start(false, "client")
 		fmt.Fprintln(in, code)
 		if !fixed {
@@ -165,7 +244,11 @@ func testInstalledPeers(t *testing.T, fixed bool) {
 		}
 		// Fixed codes advertise a preferred family, but ICE may select
 		// another. Manual IPv4 must still work without any IPv6 fallback.
-		if !(strings.HasPrefix(h, "IPv4 ") && strings.HasPrefix(c, "IPv4 ")) &&
+		if fixed && os.Getenv("LINKDESK_EXPECT_RELAY_TEST") == "1" {
+			if !strings.HasPrefix(h, "iroh-relay") || !strings.HasPrefix(c, "iroh-relay") {
+				t.Fatal("expected relay on both PCs")
+			}
+		} else if !(strings.HasPrefix(h, "IPv4 ") && strings.HasPrefix(c, "IPv4 ")) &&
 			!(fixed && strings.HasPrefix(h, "IPv6 ") && strings.HasPrefix(c, "IPv6 ")) {
 			t.Fatalf("unexpected host/client paths: %s / %s", h, c)
 		}

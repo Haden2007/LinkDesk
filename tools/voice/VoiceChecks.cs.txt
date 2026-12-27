@@ -798,6 +798,31 @@ internal static class VoiceChecks
         Verify(VoiceRoutes.Cable([vbOut],[vbIn with {Device="VB-Audio Cable A"}])==null);
         Verify(VoiceRoutes.IsVirtual(vbOut with {Device=""}));
         Verify(!VoiceRoutes.IsVirtual(real));
+        using var picker = new ComboBox();
+        VoiceDevices.Populate(picker, [real, vbOut, steamIn], "");
+        Verify(picker.Items.Count == 2 && picker.SelectedIndex == 0);
+        VoiceDevices.Populate(picker, [real, real with { Id = "other" }], "other");
+        Verify(picker.SelectedIndex == 2 && picker.SelectedItem is VoiceDevices.Choice { Available:true, Id:"other" });
+        VoiceDevices.Populate(picker, [real], "other");
+        Verify(picker.SelectedItem is VoiceDevices.Choice { Available:false, Id:"other" });
+        VoiceDevices.Populate(picker, [real], real.Id);
+        Verify(picker.SelectedIndex == 1);
+        var path = Path.Combine(Path.GetTempPath(), $"linkdesk-voice-{Guid.NewGuid():N}.json");
+        try
+        {
+            Verify(VoiceDevices.Read(path) == VoiceDevices.Default);
+            var chosen = new VoiceDevices("usb-1", "speaker-3");
+            chosen.Write(path);
+            Verify(VoiceDevices.Read(path) == chosen);
+            VoiceDevices.Default.Write(path);
+            Verify(VoiceDevices.Read(path) == VoiceDevices.Default);
+            File.WriteAllText(path, "{}");
+            try { VoiceDevices.Read(path); Verify(false); }
+            catch (VoiceRouteException) { Verify(true); }
+        }
+        finally { File.Delete(path); }
+        Verify(DirectConnection.RouteNotice("iroh-relay media=35998") != null);
+        Verify(DirectConnection.RouteNotice("IPv6 host/host") == null);
     }
 
     [STAThread]
@@ -837,6 +862,17 @@ internal static class VoiceChecks
             using var devices=new MMDeviceEnumerator();
             var renders=VoiceRoutes.Active(devices,DataFlow.Render);
             var inputs=VoiceRoutes.Active(devices,DataFlow.Capture);
+            foreach (var (flow, list) in new[]{(DataFlow.Capture,inputs),(DataFlow.Render,renders)})
+            {
+                int selected = 0;
+                foreach (var ep in list.Where(e => !VoiceRoutes.IsVirtual(e)))
+                {
+                    using var endpoint = VoiceDevices.Open(devices, flow, ep.Id);
+                    Verify(endpoint.ID == ep.Id);
+                    selected++;
+                }
+                Console.WriteLine($"{flow}: {selected} selectable device IDs resolved, no audio streams opened.");
+            }
             var cable=VoiceRoutes.Cable(renders,inputs);
             Console.WriteLine($"Detected {renders.Count} output and {inputs.Count} input endpoints.");
             Console.WriteLine(cable != null ? $"Virtual microphone pair found: {cable.Value.Input.Label}" : "No compatible active virtual cable pair.");

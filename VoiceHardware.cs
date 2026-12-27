@@ -221,16 +221,11 @@ internal sealed class VoiceHardware : IVoiceHardware
             }
             else if (mode is VoiceMode.Talk or VoiceMode.Microphone)
             {
-                hardware.input = devices.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
-                if (VoiceRoutes.IsVirtual(VoiceRoutes.Describe(hardware.input)))
-                    throw new VoiceRouteException(T("请先将系统默认通讯输入设为本机麦克风。"));
+                var selected = VoiceDevices.Load();
+                hardware.input = VoiceDevices.Open(devices, DataFlow.Capture, selected.Input);
                 hardware.Route = F("本机输入 · {0}", hardware.input.FriendlyName);
                 if (mode == VoiceMode.Talk)
-                {
-                    hardware.output = devices.GetDefaultAudioEndpoint(DataFlow.Render, Role.Communications);
-                    if (VoiceRoutes.IsVirtual(VoiceRoutes.Describe(hardware.output)))
-                        throw new VoiceRouteException(T("请先将系统默认通讯输出设为耳机或扬声器。"));
-                }
+                    hardware.output = VoiceDevices.Open(devices, DataFlow.Render, selected.Output);
             }
             else throw new ArgumentOutOfRangeException(nameof(mode));
             return hardware;
@@ -284,6 +279,7 @@ internal sealed class VoiceHardware : IVoiceHardware
         }
         capture = new WasapiCapture(input, true, 20)
         {
+            ShareMode = AudioClientShareMode.Shared,
             WaveFormat = new WaveFormat(16000, 16, 1)
         };
         capture.DataAvailable += Data;

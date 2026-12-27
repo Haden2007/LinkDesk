@@ -35,6 +35,7 @@ var tcpPorts = [...]int{47989, 47984, 48010}
 var udpPorts = [...]int{videoPort, 47999, 48000, 48002}
 
 type clientEndpoint struct {
+	talkOnly   bool
 	video      *videoDelivery
 	review     func(context.Context, hapManifest) bool
 	address    net.IP

@@ -166,7 +166,8 @@ internal sealed partial class MainWindow
                 if (expanded) makeRoom();
             }, window.Guard);
             buttons = new VoiceButtons(host, Begin, window.Guard);
-            Actions = Row(buttons.Talk!, buttons.Microphone!, buttons.Mute, buttons.End, buttons.Confirm);
+            var devices = VoiceButton("通话设备", () => window.ShowVoiceDevices(dialog), window.Guard);
+            Actions = Row(devices, buttons.Talk!, buttons.Microphone!, buttons.Mute, buttons.End, buttons.Confirm);
             Actions.WrapContents = true;
             Hint.Dock = DockStyle.Fill;
             Hint.UseMnemonic = false;
@@ -195,6 +196,17 @@ internal sealed partial class MainWindow
             window.voiceCalls.Add(control);
         }
 
+        private Action<string>? onTalkEnded;
+
+        public void DialTalkOnly(Action<string> ended)
+        {
+            if (controller?.CanStart != true || window.voiceCalls.Any(x => x.Busy && x != controller))
+                throw new InvalidOperationException(T("请先结束另一端的语音或取消已有授权。"));
+            expanded = true;
+            onTalkEnded = ended;
+            controller.Start(VoiceMode.Talk);
+        }
+
         public void Connected(bool value)
         {
             controller?.Connected(value);
@@ -205,6 +217,12 @@ internal sealed partial class MainWindow
         private void Changed()
         {
             if (controller == null || dialog.IsDisposed || dialog.Disposing) return;
+            if (!controller.Busy && onTalkEnded is { } ended)
+            {
+                onTalkEnded = null;
+                var message = controller.Notice;
+                dialog.BeginInvoke(new Action(() => ended(message)));
+            }
             timer.Enabled = controller.Busy;
             if (controller.Live && indicator is not { IsDisposed: false })
                 indicator = new VoiceIndicator(controller, dialog.Font, dialog.Icon);
@@ -235,6 +253,7 @@ internal sealed partial class MainWindow
 
         public void Detach()
         {
+            onTalkEnded = null;
             timer.Stop();
             buttons.Update(null);
             if (controller != null)

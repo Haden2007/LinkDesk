@@ -24,8 +24,8 @@ internal sealed partial class MainWindow
     private Func<bool>? directClientInUse;
     private Form? directReceiveDialog;
     private Func<Task>? restoreDirectReceiver;
-    private Action<RemoteDevice, bool>? reconnectDevice;
-    private Action<string, bool>? connectByCode;
+    private Action<RemoteDevice, bool, bool>? reconnectDevice;
+    private Action<string, bool, bool>? connectByCode;
     private Guid? activeDirectId;
 
     // Commands have acknowledgements even when their payload repeats. In
@@ -63,7 +63,7 @@ internal sealed partial class MainWindow
     }
 
     private void ShowDirect(bool incoming = false, bool restore = false, RemoteDevice? saved = null,
-        string? invitation = null, bool watchOnly = false)
+        string? invitation = null, bool watchOnly = false, bool callOnly = false)
     {
         if (Exiting || (incoming && sessions.Stopping)) return;
         if ((incoming ? directReceiveDialog : directDialog) is { IsDisposed: false } existing)
@@ -76,8 +76,8 @@ internal sealed partial class MainWindow
             if (!existing.Visible) existing.Show();
             if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
             existing.Activate();
-            if (saved is not null) reconnectDevice?.Invoke(saved, watchOnly);
-            if (invitation is not null) connectByCode?.Invoke(invitation, watchOnly);
+            if (saved is not null) reconnectDevice?.Invoke(saved, watchOnly, callOnly);
+            if (invitation is not null) connectByCode?.Invoke(invitation, watchOnly, callOnly);
             return;
         }
         var dialog = new Form
@@ -126,6 +126,7 @@ internal sealed partial class MainWindow
         bool viewOnly = false;
         bool launchedDesktop = false;
         bool retryAsViewer = watchOnly;
+        bool talkOnly = false, retryAsCall = callOnly;
         var connected = false;
         var startingHost = false;
         var receivingInBackground = false;
@@ -208,7 +209,7 @@ internal sealed partial class MainWindow
             peerId = null;
             if (!incoming) SetActiveComputer(null);
             openDesktopAfterConnect = false;
-            viewOnly = false;
+            viewOnly = talkOnly = false;
             fixedCode = "";
             requested = null;
             receivingInBackground = false;
@@ -676,6 +677,7 @@ internal sealed partial class MainWindow
             switch (status)
             {
                 case "offer":
+                    talkOnly = false;
                     if (!DirectConnection.IsSignaledCode(value))
                         throw new InvalidOperationException(T("连接码格式无效，请重新复制完整内容。"));
                     ResetClipboard();
@@ -685,11 +687,16 @@ internal sealed partial class MainWindow
                     if (codeChanged) output.Text = value;
                     notice.Text = invitationPublishedText;
                     break;
+                case "fallback":
+                    notice.Text = T("直连未成功，正在尝试 iroh 备用连接…");
+                    return;
                 case "connected":
                     ResetClipboard();
                     connected = true;
                     receivingInBackground = true;
-                    notice.Text = T("设备已连接。请只向可信设备分享邀请。");
+                    talkOnly = value.StartsWith("talk-only ", StringComparison.Ordinal);
+                    if (talkOnly) toolsOpen = false;
+                    notice.Text = talkOnly ? T("仅语音 · 未开启桌面、键鼠或文件传输。") : DirectConnection.RouteNotice(value) ?? T("设备已连接。请只向可信设备分享邀请。");
                     break;
                 case "waitingNetwork":
                     ResetClipboard();
@@ -785,7 +792,7 @@ internal sealed partial class MainWindow
             invitationSettings = latest;
         }
 
-        async Task StartAsync(bool host, bool watch = false, InvitationStart start = InvitationStart.Create)
+        async Task StartAsync(bool host, bool watch = false, InvitationStart start = InvitationStart.Create, bool call = false)
         {
             if (Exiting || lifetimeToken.IsCancellationRequested || (host && sessions.Stopping) ||
                 session is not null || startingHost) return;
@@ -803,7 +810,19 @@ internal sealed partial class MainWindow
             // a viewer or resume the previous session's transfer queue.
             viewOnly = !host && watch;
             retryAsViewer = viewOnly;
-            if (viewOnly) fileQueue = null;
+            talkOnly = retryAsCall = !host && call;
+            if (talkOnly)
+            {
+                openDesktopAfterConnect = false;
+                if (watch || !input.Text.Trim().StartsWith("LD-F-", StringComparison.Ordinal))
+                {
+                    requested = null;
+                    notice.Text = T("仅语音需要两台新版电脑和普通固定连接码。");
+                    refreshButtons();
+                    return;
+                }
+            }
+            if (viewOnly || talkOnly) fileQueue = null;
             try
             {
                 if (host) CheckInvitationSettings(resumeSaved);
@@ -820,9 +839,9 @@ internal sealed partial class MainWindow
                 savingInvitation = host && (resumeSaved || keepInvitation.Checked);
                 if (host && !resumeSaved)
                     DirectConnection.Invitations.PrepareNew(invitationSettings, keepInvitation.Checked);
-                notice.Text = T(host ? "正在准备邀请…" : viewOnly ? "正在建立仅观看连接…" : "正在连接…");
+                notice.Text = T(host ? "正在准备邀请…" : talkOnly ? "正在建立仅语音连接…" : viewOnly ? "正在建立仅观看连接…" : "正在连接…");
                 session = DirectConnection.Open(host, sharedFile, uploadDestination, savingInvitation,
-                    useIroh: !host && DirectConnection.IsIrohCode(input.Text.Trim()));
+                    useIroh: !host && DirectConnection.IsIrohCode(input.Text.Trim()), talkOnly: talkOnly);
                 if (host) pausedByUser = false;
                 if (!viewOnly) voice?.Attach(session);
             }
@@ -872,7 +891,7 @@ internal sealed partial class MainWindow
                 if (!DirectConnection.IsSignaledCode(codeToSend))
                     throw new InvalidOperationException(T("请粘贴完整的 LinkDesk 连接码。"));
                 fixedCode = DirectConnection.IsFixedCode(codeToSend) ? codeToSend : "";
-                connectingQueueKey = current.IsIroh || viewOnly ? null : DirectTransferQueue.InvitationKey(codeToSend);
+                connectingQueueKey = current.IsIroh || viewOnly || talkOnly ? null : DirectTransferQueue.InvitationKey(codeToSend);
                 await current.SendAsync(codeToSend);
                 await FinishAsync(current);
             });
@@ -880,8 +899,36 @@ internal sealed partial class MainWindow
 
         async Task FinishAsync(DirectConnection current)
         {
-            await current.WaitForAsync("connected", lifetimeToken);
+            var route = await current.WaitForAsync("connected", lifetimeToken, () =>
+            {
+                if (ReferenceEquals(current, session))
+                    notice.Text = T("直连未成功，正在尝试 iroh 备用连接…");
+            });
             if (!ReferenceEquals(current, session)) return;
+            if (talkOnly)
+            {
+                if (!route.StartsWith("talk-only ", StringComparison.Ordinal) || voice is null)
+                    throw new InvalidOperationException(T("仅语音需要两台新版电脑和普通固定连接码。"));
+                input.Clear();
+                connected = true;
+                voice.Connected(true);
+                notice.Text = T("仅语音 · 未开启桌面、键鼠或文件传输。") + " " + DirectConnection.RouteNotice(route[10..]);
+                voice.DialTalkOnly(message =>
+                {
+                    if (!ReferenceEquals(session, current) || dialog.IsDisposed) return;
+                    Stop();
+                    notice.Text = message;
+                    refreshButtons();
+                });
+                refreshButtons();
+                while (ReferenceEquals(current, session))
+                {
+                    var (state, value) = await current.ReadAsync(lifetimeToken);
+                    if (!ReferenceEquals(current, session)) return;
+                    if (!voice.Handle(state, value)) throw new InvalidOperationException(T("语音已结束。"));
+                }
+                return;
+            }
             (string Directory, Guid Id, string Name)? hostInfo = null;
             try { hostInfo = await DirectConnection.GetProfileAsync(lifetimeToken); }
             catch (Exception error) when (error is HttpRequestException or System.Xml.XmlException or
@@ -914,6 +961,7 @@ internal sealed partial class MainWindow
             voice?.Connected(true);
             notice.Text = viewOnly ? T("仅观看 · 不发送键鼠输入。按 Esc 退出画面，按 F11 切换全屏。") :
                 current.IsIroh ? T("iroh 已直连，可以进入桌面。") :
+                DirectConnection.RouteNotice(route) is { } pathNotice ? pathNotice :
                 profile is not null ? T("已连接，可以进入桌面。") : T("已连接，可以传输文件。");
             refreshButtons();
             if ((requested is not null || openDesktopAfterConnect) && profile is not null) Execute(StartDesktop);
@@ -1131,7 +1179,8 @@ internal sealed partial class MainWindow
         }
         var connectDesktop = DirectAction(T("连接并进入桌面"), async () => await ConnectDesktopAsync(false), primary: true);
         var watchDesktop = DirectAction(T("仅观看"), async () => await ConnectDesktopAsync(true));
-        var inputActions = Row(connectDesktop, watchDesktop, filesOnly);
+        var callButton = DirectAction(T("仅语音"), async () => await StartAsync(host: false, call: true));
+        var inputActions = Row(connectDesktop, callButton, watchDesktop, filesOnly);
         inputActions.WrapContents = true;
         var sessionActions = Row(stream, receiveFile, uploadFile, cancelFile, hideInvitation, disconnect);
         foreach (var group in new[] { sessionActions, folderHostSettings, clipboardActions, clipboardReceiveActions })
@@ -1250,7 +1299,7 @@ internal sealed partial class MainWindow
             bool hasOutput = incoming && session is not null && DirectConnection.IsSignaledCode(output.Text);
             copyActions.Visible = hasOutput;
             secondary.Visible = incoming || (connected && !viewOnly && session is { IsIroh: false });
-            tools.Visible = incoming;
+            tools.Visible = incoming && !talkOnly;
             voice.Refresh(connected);
             output.Visible = hasOutput && revealCode;
             reveal.Visible = hasOutput;
@@ -1260,7 +1309,8 @@ internal sealed partial class MainWindow
             bool oneCode = DirectConnection.IsSignaledCode(input.Text.Trim());
             connectDesktop.Enabled = watchDesktop.Enabled = oneCode && session is null && !startingHost;
             // Retrying with Enter must never promote a failed viewer to control.
-            if (!incoming) dialog.AcceptButton = session is null ? retryAsViewer ? watchDesktop : connectDesktop : null;
+            callButton.Enabled = connectDesktop.Enabled && input.Text.Trim().StartsWith("LD-F-", StringComparison.Ordinal);
+            if (!incoming) dialog.AcceptButton = session is null ? retryAsCall ? callButton : retryAsViewer ? watchDesktop : connectDesktop : null;
             filesOnly.Visible = !DirectConnection.IsIrohCode(input.Text.Trim());
             filesOnly.Enabled = connectDesktop.Enabled && !DirectConnection.IsIrohCode(input.Text.Trim());
             generate.Enabled = canGenerate && !startingHost;
@@ -1356,7 +1406,7 @@ internal sealed partial class MainWindow
             // A guest can be sending just files without starting a desktop,
             // saving a device ID, or even receiving the host metadata.
             directClientInUse = () => session is not null;
-            connectByCode = async (code, watch) =>
+            connectByCode = async (code, watch, call) =>
             {
                 if (session is not null)
                 {
@@ -1364,22 +1414,23 @@ internal sealed partial class MainWindow
                     return;
                 }
                 input.Text = code;
-                openDesktopAfterConnect = true;
-                await StartAsync(host: false, watch: watch);
+                openDesktopAfterConnect = !call;
+                await StartAsync(host: false, watch: watch, call: call);
             };
-            reconnectDevice = async (device, watch) =>
+            reconnectDevice = async (device, watch, call) =>
             {
                 if (session is not null)
                 {
-                    if (viewOnly != watch) notice.Text = T("请先断开当前连接，再切换观看或控制模式。");
+                    if (talkOnly || call) notice.Text = T("请先结束当前连接再切换模式。");
+                    else if (viewOnly != watch) notice.Text = T("请先断开当前连接，再切换观看或控制模式。");
                     else if (connected && peerId == device.DirectId) Execute(StartDesktop);
                     else notice.Text = T("直连会话正在使用中。切换电脑前请先断开。");
                     return;
                 }
                 try { input.Text = DirectConnection.ReadInvitation(device); }
                 catch (InvalidOperationException error) { notice.Text = error.Message; return; }
-                requested = device;
-                await StartAsync(host: false, watch: watch);
+                requested = call ? null : device;
+                await StartAsync(host: false, watch: watch, call: call);
             };
         }
         refreshButtons();
@@ -1407,8 +1458,8 @@ internal sealed partial class MainWindow
         else
         {
             dialog.Show();
-            if (saved is not null) reconnectDevice?.Invoke(saved, watchOnly);
-            if (invitation is not null) connectByCode?.Invoke(invitation, watchOnly);
+            if (saved is not null) reconnectDevice?.Invoke(saved, watchOnly, callOnly);
+            if (invitation is not null) connectByCode?.Invoke(invitation, watchOnly, callOnly);
         }
     }
 }

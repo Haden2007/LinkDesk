@@ -534,3 +534,33 @@ AI 协作仅支持单个桌面鼠标控制窗口	AI requires one controllable st
 使用普通连接码时，请在连接前打开「邀请连接」里的「语音与麦克风」，允许一次通话或远程麦克风。授权仅对下一次连接有效，5 分钟后失效。	For a standard code, open Voice and microphone in Invite before connecting. Allow one call or remote microphone session. This applies to the next connection only and expires after 5 minutes.
 连接后，在控制端选择同一模式。远程麦克风需要被控电脑已有可用的虚拟音频设备。	Choose the same mode on the controller after connecting. Remote microphone requires a compatible virtual audio device on the host PC.
 请先结束连接或取消语音授权，再切换界面语言。	End the connection or cancel voice access before changing the language.
+通话设备	Call devices
+麦克风	Microphone
+扬声器	Speakers
+刷新设备	Refresh devices
+无法保存通话设备。	Could not save call devices.
+无法读取通话设备，请重新选择并保存。	Could not read call devices. Select and save them again.
+所选麦克风不可用，请重新选择通话设备。	The microphone is unavailable. Choose another call device.
+所选扬声器不可用，请重新选择通话设备。	The speakers are unavailable. Choose another call device.
+跟随系统默认通讯设备	Default communications device
+原设备已断开，请重新选择	Device disconnected. Choose another device.
+共享模式允许其他应用同时使用麦克风。仅影响 LinkDesk 语音，下次通话生效。	Shared mode lets other apps use the same microphone. These settings apply to your next LinkDesk call only.
+请在通话授权和被控连接结束后修改设备。	End voice access and incoming control before changing call devices.
+无法列出音频设备，请刷新后重试。	Could not list audio devices. Refresh and try again.
+无法启动音频设备。请检查麦克风权限、通话设备及其他应用的独占设置。	Could not start audio. Check microphone access, selected devices and exclusive use by other apps.
+音频设备不可用，请检查所选通话设备。	Audio unavailable. Check the selected call devices.
+已通过 iroh 加密中继建立连接。	Connected via encrypted iroh relay.
+已通过 iroh 备用直连建立连接。	Connected via a direct iroh path.
+直连未成功，iroh 备用连接也不可用。请稍后重试。	Direct and backup connections failed. Try again later.
+自动尝试 iroh 备用连接	Automatic iroh fallback
+备用连接设置已保存。重启 LinkDesk 后对已有邀请生效。	Saved. Restart LinkDesk to apply this to existing invitations.
+无法保存备用连接设置。	Could not save fallback settings.
+两台新版电脑直连失败时，可通过 iroh 公共中继传输加密数据。仅供测试，重启后对已有邀请生效。	If direct setup fails, two updated PCs can send encrypted data over public iroh relays. For testing only. Restart to update existing invitations.
+直连未成功，正在尝试 iroh 备用连接…	Direct connection failed. Trying iroh fallback…
+仅语音	Voice only
+仅语音需要两台新版电脑和普通固定连接码。	Voice only requires two updated PCs and a regular fixed invitation.
+正在建立仅语音连接…	Connecting voice only…
+仅语音 · 未开启桌面、键鼠或文件传输。	Voice only · Desktop, input and file transfers are off.
+请先结束当前连接再切换模式。	Disconnect before switching modes.
+两台电脑先在设置中选择通话设备。对方在邀请连接里允许一次语音通话后，点「仅语音」发起通话。	Select call devices in Settings on each PC. After the host allows one voice call in Invite, choose Voice only.
+本次通话不传输桌面，也不能操作键鼠或传文件。原连接码仍可用于以后的远控，请只分享给可信设备。	This call has no desktop, input or file transfers. The original invitation still allows future remote sessions. Share it only with trusted devices.

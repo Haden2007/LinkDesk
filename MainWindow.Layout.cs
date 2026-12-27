@@ -269,11 +269,12 @@ internal sealed partial class MainWindow
 
     private Panel DirectoryRow(string name, string detail, string button, Action callback, string glyph = "\uE7F4", RemoteDevice? device = null)
     {
-        var inside = Grid(5, 1);
+        var inside = Grid(6, 1);
+        inside.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 41));
         inside.BackColor = Color.White;
         inside.Padding = new Padding(8, 0, 8, 0);
-        inside.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 41));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        inside.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -295,9 +296,15 @@ internal sealed partial class MainWindow
         {
             var watch = Action(T("仅观看"), () => OpenDesktop(device, viewOnly: true));
             watch.Anchor = AnchorStyles.Right;
-            inside.Controls.Add(watch, 3, 0);
+            if (device.DirectId.HasValue)
+            {
+                var talk = Action(T("仅语音"), () => ShowDirect(saved: device, callOnly: true));
+                talk.Anchor = AnchorStyles.Right;
+                inside.Controls.Add(talk, 3, 0);
+            }
+            inside.Controls.Add(watch, 4, 0);
         }
-        inside.Controls.Add(action, 4, 0);
+        inside.Controls.Add(action, 5, 0);
         title.Cursor = Cursors.Hand;
         title.Click += (_, _) => Guard(callback);
         var card = Sheet(inside);
@@ -399,7 +406,7 @@ internal sealed partial class MainWindow
             Dock = DockStyle.Fill, MaxLength = DirectConnection.MaxCodeLength, BorderStyle = BorderStyle.None,
             BackColor = Canvas, ForeColor = Ink, UseSystemPasswordChar = true, Margin = Padding.Empty
         };
-        void JoinByCode(bool viewOnly)
+        void JoinByCode(bool viewOnly, bool call = false)
         {
             var code = partner.Text.Trim();
             if (!DirectConnection.IsSignaledCode(code))
@@ -408,7 +415,12 @@ internal sealed partial class MainWindow
                 partner.Focus();
                 return;
             }
-            ShowDirect(invitation: code, watchOnly: viewOnly);
+            if (call && !code.StartsWith("LD-F-", StringComparison.Ordinal))
+            {
+                state.Text = T("仅语音需要两台新版电脑和普通固定连接码。");
+                return;
+            }
+            ShowDirect(invitation: code, watchOnly: viewOnly, callOnly: call);
             partner.Clear();
         }
         var connect = Action(T("连接"), () => JoinByCode(false), primary: true);
@@ -439,7 +451,11 @@ internal sealed partial class MainWindow
         field.Controls.Add(hint);
         hint.Click += (_, _) => partner.Focus();
         field.Click += (_, _) => partner.Focus();
-        var entry = FullWidthRow(field, watch, connect);
+        var talk = Action(T("仅语音"), () => JoinByCode(false, true));
+        talk.Size = new Size(UiText.Language == UiText.English ? 106 : 88, 39);
+        talk.Anchor = AnchorStyles.Right;
+        talk.Margin = new Padding(8, 0, 0, 0);
+        var entry = FullWidthRow(field, talk, watch, connect);
         entry.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         field.Height = 40;
         field.Dock = DockStyle.Fill;
@@ -494,6 +510,22 @@ internal sealed partial class MainWindow
             ReopenForLanguage = true;
             Close();
         }, message => state.Text = message);
+        var fallback = new AssistanceSwitch { Text = T("自动尝试 iroh 备用连接"), Checked = DirectConnection.AllowFallback,
+            Enabled = !DirectConnection.DirectOnlyManaged, Size = new Size(305, 32) };
+        fallback.CheckedChanged += (_, _) =>
+        {
+            if (fallback.Checked == DirectConnection.AllowFallback) return;
+            try
+            {
+                DirectConnection.SetFallback(fallback.Checked);
+                state.Text = T("备用连接设置已保存。重启 LinkDesk 后对已有邀请生效。");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                fallback.Checked = DirectConnection.AllowFallback;
+                state.Text = T("无法保存备用连接设置。");
+            }
+        };
         var signalOrigin = new TextBox { Width = 240, UseSystemPasswordChar = true, PlaceholderText = "https://connect.example.com", MaxLength = 300 };
         try { signalOrigin.Text = DirectConnection.ReadSignalOrigin(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { state.Text = e.Message; }
@@ -507,8 +539,13 @@ internal sealed partial class MainWindow
         });
         return Page(T("设置"), SettingsCard(Heading(T("界面语言"), 12), Row(Editor(languages, 200))), Spacer(15),
             BuildQualityCard(),
+            Spacer(15), SettingsCard(Heading(T("语音与麦克风"), 12),
+                Note(T("共享模式允许其他应用同时使用麦克风。仅影响 LinkDesk 语音，下次通话生效。")),
+                Row(Action(T("通话设备"), () => ShowVoiceDevices(this)))),
             Spacer(15), SettingsCard(Heading(T("高级网络设置"), 12),
                 Note(T("已内置信令服务。留空保存可恢复默认地址，仅对新邀请生效。")), Row(Editor(signalOrigin, 220), saveSignal, showSignal),
+                Row(fallback),
+                Note(T("两台新版电脑直连失败时，可通过 iroh 公共中继传输加密数据。仅供测试，重启后对已有邀请生效。")),
                 Row(Action(T("自建中继"), ShowRelay))));
     }
 

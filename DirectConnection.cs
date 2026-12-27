@@ -54,6 +54,17 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
 
     public const string DefaultSignalOrigin = "https://linkdesk-fixed-haden2007.pages.dev";
 
+    private static string DirectOnlyFile => Path.Combine(Path.GetDirectoryName(LocalInvitationProfile)!, "direct-only.flag");
+    public static bool DirectOnlyManaged => Environment.GetEnvironmentVariable("LINKDESK_DIRECT_ONLY") == "1";
+    public static bool AllowFallback => !DirectOnlyManaged && !File.Exists(DirectOnlyFile);
+
+    public static void SetFallback(bool enabled)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(DirectOnlyFile)!);
+        if (enabled) File.Delete(DirectOnlyFile);
+        else File.WriteAllText(DirectOnlyFile, "1");
+    }
+
     public static string ReadSignalOrigin()
     {
         var configured = File.Exists(SignalFile) ? File.ReadAllText(SignalFile).Trim() : "";
@@ -103,8 +114,10 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
     }
 
     public static DirectConnection Open(bool host, string? sharedFile = null,
-        string? uploadDestination = null, bool keepInvitation = false, bool checkOnly = false, bool useIroh = false)
+        string? uploadDestination = null, bool keepInvitation = false, bool checkOnly = false, bool useIroh = false, bool talkOnly = false)
     {
+        if (talkOnly && (host || useIroh || keepInvitation || checkOnly || sharedFile != null || uploadDestination != null))
+            throw new InvalidOperationException(T("仅语音需要两台新版电脑和普通固定连接码。"));
         if (useIroh && (keepInvitation || checkOnly || sharedFile is not null || uploadDestination is not null))
             throw new InvalidOperationException(T("iroh 实验仅支持临时桌面连接。"));
         var executable = Path.Combine(AppContext.BaseDirectory, "direct", useIroh ? "LinkDeskIroh.exe" : "LinkDeskDirect.exe");
@@ -117,7 +130,8 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
             StandardInputEncoding = new UTF8Encoding(false)
         };
         // Fixed invitations negotiate either address family through the shared signal service.
-        var role = host ? (useIroh ? "host" : "host6-local") : "client";
+        var role = host ? (useIroh ? "host" : "host6-local") : talkOnly ? "talk-client" : "client";
+        if (!useIroh && !AllowFallback) start.Environment["LINKDESK_DIRECT_ONLY"] = "1";
         if (host && !useIroh) start.Environment["LINKDESK_SIGNAL_URL"] = ReadSignalOrigin();
         start.ArgumentList.Add(checkOnly ? "check-invitation" : role);
         if (host && keepInvitation)
@@ -159,9 +173,14 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
     public Task AllowClipboardReceiveAsync(string generation, bool allow) =>
         SendAsync("clipboard-receive " + generation + (allow ? ":allow" : ":deny"));
 
-    public async Task<string> WaitForAsync(string expected, CancellationToken token)
+    public async Task<string> WaitForAsync(string expected, CancellationToken token, Action? fallback = null)
     {
         var (state, value) = await ReadAsync(token);
+        if (expected == "connected" && state == "fallback" && value == "iroh")
+        {
+            fallback?.Invoke();
+            (state, value) = await ReadAsync(token);
+        }
         if (state == expected) return value;
         throw new InvalidOperationException(T("UDP 直连已断开。"));
     }
@@ -221,11 +240,20 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
             ? new Interrupted(message) : new InvalidOperationException(message);
     }
 
+    internal static string? RouteNotice(string path) => path.Split(' ')[0] switch
+    {
+        "iroh-relay" => T("已通过 iroh 加密中继建立连接。"),
+        "iroh-direct" => T("已通过 iroh 备用直连建立连接。"),
+        _ => null
+    };
+
     private static string Explain(string value) => value.Split(':')[0] switch
     {
         "invalidCode" => T("连接码格式无效，请重新复制完整内容。"),
         "irohBind" or "noRoute" => T("iroh 未找到可用网络，请检查网络或使用原邀请方式。"),
         "irohDirect" => T("iroh 直连失败。请检查实验码是否仍有效，或使用原邀请方式。"),
+        "talkUnavailable" => T("仅语音需要两台新版电脑和普通固定连接码。"),
+        "fallbackUnavailable" => T("直连未成功，iroh 备用连接也不可用。请稍后重试。"),
         "irohClosed" => T("iroh 实验连接已结束。"),
         "wrongOffer" => T("确认码与这次生成的邀请不匹配。"),
         "expired" => T("邀请已过期，请重新生成。"),

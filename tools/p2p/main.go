@@ -43,6 +43,8 @@ const (
 )
 
 type ticket struct {
+	TalkOnlyV1          bool   `json:",omitempty"`
+	IrohPacketV1        []byte `json:",omitempty"`
 	Ufrag               string
 	Password            string
 	Candidates          []string
@@ -112,10 +114,11 @@ func run() error {
 		return server.ListenAndServe()
 	}
 	if len(os.Args) < 2 || (os.Args[1] != "host" && os.Args[1] != "host6" &&
-		os.Args[1] != "host6-local" && os.Args[1] != "host4-local" && os.Args[1] != "client") {
+		os.Args[1] != "host6-local" && os.Args[1] != "host4-local" && os.Args[1] != "client" && os.Args[1] != "talk-client") {
 		return errors.New("invalidRole")
 	}
-	host := os.Args[1] != "client"
+	talkOnly := os.Args[1] == "talk-client"
+	host := os.Args[1] != "client" && !talkOnly
 	files := filePermissions{voice: &desktopVoice{host: host, emit: report}}
 	if host {
 		files.clipboard = &clipboardShare{}
@@ -213,7 +216,7 @@ func run() error {
 		return runLocalHost(parent, report, files, localProfile, os.Args[1] == "host4-local")
 	}
 	return runSession(parent, host, os.Args[1] == "host6", lines, report,
-		clientEndpoint{address: net.IPv4(127, 0, 0, 1), offset: portOffset, commands: lines, files: files})
+		clientEndpoint{talkOnly: talkOnly, address: net.IPv4(127, 0, 0, 1), offset: portOffset, commands: lines, files: files})
 }
 
 func runSession(parent context.Context, host, ipv6 bool, lines <-chan string, emit reporter, endpoint clientEndpoint) error {
@@ -268,6 +271,10 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 			return err
 		}
 	}
+	supportsTalk := signaling != nil && signaling.fixed && endpoint.files.voice != nil
+	if endpoint.talkOnly && (!supportsTalk || !remote.TalkOnlyV1) {
+		return errors.New("talkUnavailable")
+	}
 	preferred := network
 	// A fixed invitation survives network changes. Keep its preferred family
 	// in the offer and advertise the other family when it is available.
@@ -294,6 +301,8 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 		return err
 	}
 	local.Pin = pin
+	local.TalkOnlyV1 = (host && supportsTalk) || endpoint.talkOnly
+	fallback := offerFallback(&local, host, remote, signaling)
 	var scoped []scopedSocket
 	if signaling != nil && signaling.fixed && (host || len(remote.LinkLocal) != 0) {
 		scoped = openScopedSockets(media)
@@ -367,6 +376,10 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 		}
 	}
 
+	talkOnly := endpoint.talkOnly || (host && remote.TalkOnlyV1)
+	if talkOnly && !local.TalkOnlyV1 {
+		return errors.New("talkUnavailable")
+	}
 	checkContext := parent
 	if signaling != nil && !host {
 		check, cancel := context.WithTimeout(parent, 45*time.Second)
@@ -375,7 +388,13 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 	}
 	fixedController := !host && signaling != nil && signaling.fixed
 	settings := directQUICConfig(fixedController)
-	connection, path, err := connectSession(checkContext, agent, host, network, local, remote, cert, scoped, settings)
+	connection, path, err := withFallback(checkContext, fallback.enabled(local, remote), 10*time.Second,
+		func(direct context.Context) (*quic.Conn, string, error) {
+			return connectSession(direct, agent, host, network, local, remote, cert, scoped, settings)
+		}, func(retry context.Context) (*quic.Conn, string, error) {
+			emit("fallback", "iroh")
+			return fallback.dial(retry, host, remote, cert, settings.Clone(), false)
+		})
 	if err != nil {
 		return err
 	}
@@ -385,6 +404,9 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 	}
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
+	if talkOnly {
+		return serveTalkOnly(ctx, connection, path, endpoint.files.voice, emit)
+	}
 	if host {
 		return serveHost(ctx, connection, path, emit, endpoint.files)
 	}

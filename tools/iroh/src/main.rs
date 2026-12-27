@@ -1,4 +1,6 @@
 mod invite;
+#[cfg(target_os = "windows")]
+mod packets;
 mod tunnel;
 
 use anyhow::{Context, Result, ensure};
@@ -193,6 +195,13 @@ async fn app() -> Result<()> {
 #[cfg(not(target_env = "ohos"))]
 #[tokio::main(worker_threads = 3)]
 async fn main() {
+    #[cfg(target_os = "windows")]
+    if let Some(role @ ("packet-host" | "packet-client")) = std::env::args().nth(1).as_deref() {
+        if packets::app(role == "packet-host").await.is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(err) = app().await {
         let kind = err.to_string();
         let reason = match kind.as_str() {
