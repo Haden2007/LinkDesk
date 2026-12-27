@@ -12,7 +12,7 @@ import zipfile
 
 PROJECT = Path(__file__).resolve().parents[1]
 ABIS = {"arm64-v8a", "x86_64", "armeabi-v7a", "x86"}
-DIRECT_METHODS = {"Start", "ProbeFixedInvitation", "Poll", "Stop", "FileStart", "FilePoll", "FileCancel",
+DIRECT_METHODS = {"Start", "StartWithRelay", "TalkStart", "ProbeFixedInvitation", "Poll", "Stop", "FileStart", "FilePoll", "FileCancel",
                   "VoiceStart", "VoiceState", "VoiceStop", "VoiceWrite", "VoiceRead",
                   "ClipboardStart", "ClipboardPoll", "ClipboardCancel"}
 
@@ -66,13 +66,17 @@ def check_libraries(apk, nm):
         check({n.split("/")[1] for n in names if n.startswith("lib/")} == ABIS, "Unexpected ABI set")
         for abi in sorted(ABIS):
             is64 = abi in {"arm64-v8a", "x86_64"}
-            libraries = ["linkdesk_direct", "moonlight-core"]
+            libraries = ["linkdesk_direct", "moonlight-core", "linkdesk_iroh"]
             if is64:
                 libraries.append("linkdesk_relay")
             for lib in libraries:
                 path = f"lib/{abi}/lib{lib}.so"
                 elf = archive.read(path)
                 check_loads(elf, is64, path)
+                if lib == "linkdesk_iroh":
+                    check(struct.unpack_from("<H", elf, 16)[0] == 3 and
+                          struct.unpack_from("<Q" if is64 else "<I", elf, 24)[0] != 0,
+                          f"Expected a position independent executable in {abi}")
                 if lib == "linkdesk_direct":
                     output = run(nm, "-D", "--defined-only", "-", data=elf)
                     exports = {s.split()[-1] for s in output.splitlines() if s.strip()}

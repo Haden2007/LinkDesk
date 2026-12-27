@@ -234,6 +234,11 @@
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_advanced_settings"
         android:key="category_advanced_settings">
+        <SwitchPreference
+            android:key="linkdesk_enable_fallback"
+            android:title="@string/linkdesk_fallback_title"
+            android:summary="@string/linkdesk_fallback_summary"
+            android:defaultValue="true" />
         <CheckBoxPreference
             android:key="checkbox_unlock_fps"
             android:title="@string/title_unlock_fps"

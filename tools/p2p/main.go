@@ -235,6 +235,7 @@ func runSession(parent context.Context, host, ipv6 bool, lines <-chan string, em
 }
 
 var errAnswerReceiptUnknown = errors.New("answerReceiptUnknown")
+var errTalkUnavailable = errors.New("talkUnavailable")
 
 func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan string, emit reporter, endpoint clientEndpoint, invitation string, signaling *signalClient) error {
 	receiptPending := false
@@ -271,9 +272,9 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 			return err
 		}
 	}
-	supportsTalk := signaling != nil && signaling.fixed && endpoint.files.voice != nil
+	supportsTalk := signaling != nil && signaling.fixed && (endpoint.files.voice != nil || (!host && endpoint.dialTalk != nil))
 	if endpoint.talkOnly && (!supportsTalk || !remote.TalkOnlyV1) {
-		return errors.New("talkUnavailable")
+		return errTalkUnavailable
 	}
 	preferred := network
 	// A fixed invitation survives network changes. Keep its preferred family
@@ -302,7 +303,7 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 	}
 	local.Pin = pin
 	local.TalkOnlyV1 = (host && supportsTalk) || endpoint.talkOnly
-	fallback := offerFallback(&local, host, remote, signaling)
+	fallback := offerFallback(&local, host, remote, signaling, endpoint.irohPath)
 	var scoped []scopedSocket
 	if signaling != nil && signaling.fixed && (host || len(remote.LinkLocal) != 0) {
 		scoped = openScopedSockets(media)
@@ -378,7 +379,7 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 
 	talkOnly := endpoint.talkOnly || (host && remote.TalkOnlyV1)
 	if talkOnly && !local.TalkOnlyV1 {
-		return errors.New("talkUnavailable")
+		return errTalkUnavailable
 	}
 	checkContext := parent
 	if signaling != nil && !host {
@@ -405,6 +406,12 @@ func exchangeSession(parent context.Context, host, ipv6 bool, lines <-chan strin
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	if talkOnly {
+		if !host && endpoint.dialTalk != nil {
+			// The mobile caller owns exactly one voice stream. Never expose
+			// this connection to the desktop, file or clipboard bridges.
+			endpoint.dialTalk(connection)
+			return nil
+		}
 		return serveTalkOnly(ctx, connection, path, endpoint.files.voice, emit)
 	}
 	if host {

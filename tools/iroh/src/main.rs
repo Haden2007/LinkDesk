@@ -1,5 +1,5 @@
 mod invite;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "android"))]
 mod packets;
 mod tunnel;
 
@@ -195,7 +195,7 @@ async fn app() -> Result<()> {
 #[cfg(not(target_env = "ohos"))]
 #[tokio::main(worker_threads = 3)]
 async fn main() {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     if let Some(role @ ("packet-host" | "packet-client")) = std::env::args().nth(1).as_deref() {
         if packets::app(role == "packet-host").await.is_err() {
             std::process::exit(1);

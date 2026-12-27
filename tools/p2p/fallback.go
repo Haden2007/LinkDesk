@@ -29,15 +29,32 @@ type fallbackIdentity struct {
 	seed    []byte
 }
 
-func offerFallback(local *ticket, host bool, remote ticket, signal *signalClient) fallbackIdentity {
-	if runtime.GOOS != "windows" || signal == nil || !signal.fixed || (!host && len(remote.IrohPacketV1) != ed25519.PublicKeySize) || os.Getenv("LINKDESK_DIRECT_ONLY") == "1" {
+func offerFallback(local *ticket, host bool, remote ticket, signal *signalClient, programs ...string) fallbackIdentity {
+	if signal == nil || !signal.fixed || (!host && len(remote.IrohPacketV1) != ed25519.PublicKeySize) || os.Getenv("LINKDESK_DIRECT_ONLY") == "1" {
 		return fallbackIdentity{}
 	}
-	self, err := os.Executable()
-	if err != nil {
+	var file string
+	switch runtime.GOOS {
+	case "windows":
+		self, err := os.Executable()
+		if err != nil {
+			return fallbackIdentity{}
+		}
+		file = filepath.Join(filepath.Dir(self), "LinkDeskIroh.exe")
+	case "android":
+		// Only the APK's extracted executable. This local path comes from
+		// ApplicationInfo.nativeLibraryDir, never from the invitation.
+		if host || len(programs) != 1 || !filepath.IsAbs(programs[0]) ||
+			filepath.Clean(programs[0]) != programs[0] || filepath.Base(programs[0]) != "liblinkdesk_iroh.so" {
+			return fallbackIdentity{}
+		}
+		file = programs[0]
+		if stat, err := os.Lstat(file); err != nil || !stat.Mode().IsRegular() || stat.Mode()&0111 == 0 {
+			return fallbackIdentity{}
+		}
+	default:
 		return fallbackIdentity{}
 	}
-	file := filepath.Join(filepath.Dir(self), "LinkDeskIroh.exe")
 	if stat, err := os.Stat(file); err != nil || !stat.Mode().IsRegular() {
 		return fallbackIdentity{}
 	}

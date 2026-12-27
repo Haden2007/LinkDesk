@@ -135,7 +135,11 @@
     <string name="linkdesk_stream_send_device_clipboard_denied">On the PC, open Invite → Files and clipboard and allow one text transfer.</string>
     <string name="linkdesk_stream_send_device_clipboard_failed">Could not send clipboard text to the PC.</string>
     <string name="linkdesk_direct_failed">The direct connection is unavailable. Check that the host invitation is still active.</string>
-    <string name="linkdesk_direct_udp_failed">The host invitation was found, but your network could not establish a direct UDP connection.</string>
+    <string name="linkdesk_direct_udp_failed">Host found, but the connection failed. Check both networks and try again.</string>
+    <string name="linkdesk_talk_fixed_required">Paste a fixed invitation from LinkDesk for Windows 0.6.83 or later.</string>
+    <string name="linkdesk_fallback_title">Try iroh if direct connection fails</string>
+    <string name="linkdesk_fallback_summary">Fixed codes only. Public test relays may see connection metadata. Content stays encrypted. Applies to new connections.</string>
+    <string name="linkdesk_fallback_connecting">Direct connection failed. Trying iroh…</string>
     <string name="linkdesk_direct_secure_failed">The direct path reached the host, but the security handshake failed.</string>
     <string name="linkdesk_file_transfer">File transfer</string>
     <string name="linkdesk_file_download">Download shared file</string>

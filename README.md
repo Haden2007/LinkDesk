@@ -4,11 +4,11 @@ LinkDesk 是基于 Sunshine 和 Moonlight 的双角色 Windows 应用。同一�
 
 ## [下载 Windows x64 0.6.83 预览版](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.83)
 
-[Android 测试包和鸿蒙附件](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.81)沿用上次发布的版本。鸿蒙附件需自行签名。安装前请核对对应发布页中的 SHA-256。
+[下载 Android 0.6.46 APK](https://github.com/Haden2007/LinkDesk/releases/download/android-v0.6.46/LinkDesk-Android-0.6.46-debug.apk) · [仅语音通话与备用连接](docs/Android-0.6.46.md) · [鸿蒙附件（需自行签名）](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.81)。安装前请核对发布页中的 SHA-256。
 
 ## 当前源码
 
-Windows 0.6.83 · Android 0.6.45 · 原生鸿蒙 0.1.59 · 鸿蒙内测 0.1.100
+Windows 0.6.83 · Android 0.6.46 · 原生鸿蒙 0.1.59 · 鸿蒙内测 0.1.100
 
 日常连接两台电脑时，在被控端点「邀请连接」，将连接码粘贴到控制端的「连接其他电脑」。双方通过信令服务交换加密的连接参数，优先用 ICE 探测 IPv4 和 IPv6 的 UDP 路径，通过 QUIC 加密传输。两端均为 Windows 0.6.82 或更高版本时，普通固定码在直连建连失败后可自动尝试 iroh 备用连接。公共测试中继可能看到连接元数据，可在「设置 → 高级网络设置」关闭备用连接。[手动 iroh 实验](tools/iroh/README.md)仍使用单独的临时码。
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"sync"
 
 	"github.com/quic-go/quic-go"
@@ -18,16 +19,29 @@ func (c *voiceClient) start(conn *quic.Conn, mode int) int {
 	if conn == nil || conn.Context().Err() != nil || (mode != voiceTalk && mode != voiceMic) {
 		return 0
 	}
+	call := c.reserve(conn.Context(), mode)
+	if call == nil {
+		return 0
+	}
+	go func() { call.finish(call.dial(conn)) }()
+	return call.id
+}
+
+func (c *voiceClient) reserve(parent context.Context, mode int) *voiceCall {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.call != nil && c.call.ctx.Err() == nil {
-		return 0
+		return nil
 	}
 	c.next = c.next%2147483647 + 1
-	call := newVoiceCall(conn.Context(), c.next, mode, false)
-	c.call = call
-	go func() { call.finish(call.dial(conn)) }()
-	return call.id
+	c.call = newVoiceCall(parent, c.next, mode, false)
+	return c.call
+}
+
+func (c *voiceClient) busy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.call != nil && c.call.ctx.Err() == nil
 }
 
 func (c *voiceClient) get(id int) *voiceCall {

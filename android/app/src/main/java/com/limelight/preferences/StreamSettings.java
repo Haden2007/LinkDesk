@@ -254,6 +254,10 @@ public class StreamSettings extends Activity {
             super.onCreate(savedInstanceState);
 
             addPreferencesFromResource(R.xml.preferences);
+            if (!com.limelight.utils.LinkDeskDirect.hasFallback(getActivity())) {
+                ((PreferenceCategory) findPreference("category_advanced_settings"))
+                        .removePreference(findPreference("linkdesk_enable_fallback"));
+            }
             PreferenceScreen screen = getPreferenceScreen();
 
             // hide on-screen controls category on non touch screen devices

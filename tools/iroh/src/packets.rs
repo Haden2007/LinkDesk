@@ -13,6 +13,72 @@ use tokio::{
 // capability. The bytes on this pipe are already encrypted LinkDesk QUIC packets.
 const ALPN: &[u8] = b"linkdesk/packet/1";
 
+// Android runs the packet executable without a JVM. Use the device's native
+// getaddrinfo (including VPN/private DNS) instead of JNI or public DNS
+// fallback servers. iroh keeps its normal embedded WebPKI relay verifier.
+#[cfg(any(target_os = "android", test))]
+mod android_dns {
+    use iroh::dns::{BoxIter, DnsError, Resolver, TxtRecordData};
+    use std::{
+        future::Future,
+        net::{IpAddr, Ipv4Addr, Ipv6Addr},
+        pin::Pin,
+    };
+
+    type Lookup<T> = Pin<Box<dyn Future<Output = Result<BoxIter<T>, DnsError>> + Send>>;
+
+    #[derive(Debug)]
+    pub struct System;
+
+    fn addresses<T: Send + 'static>(host: String, select: fn(IpAddr) -> Option<T>) -> Lookup<T> {
+        Box::pin(async move {
+            let ips = tokio::net::lookup_host((host.as_str(), 443))
+                .await
+                .into_iter()
+                .flatten()
+                .filter_map(|addr| select(addr.ip()))
+                .collect::<Vec<_>>();
+            Ok(Box::new(ips.into_iter()) as BoxIter<T>)
+        })
+    }
+
+    impl Resolver for System {
+        fn lookup_ipv4(&self, host: String) -> Lookup<Ipv4Addr> {
+            addresses(host, |ip| match ip {
+                IpAddr::V4(v4) => Some(v4),
+                _ => None,
+            })
+        }
+        fn lookup_ipv6(&self, host: String) -> Lookup<Ipv6Addr> {
+            addresses(host, |ip| match ip {
+                IpAddr::V6(v6) => Some(v6),
+                _ => None,
+            })
+        }
+        fn lookup_txt(&self, _: String) -> Lookup<TxtRecordData> {
+            // Relay URLs are compiled in. No DNS-based peer discovery.
+            Box::pin(async { Ok(Box::new(std::iter::empty()) as BoxIter<TxtRecordData>) })
+        }
+        fn clear_cache(&self) {}
+        fn reset(&self) -> Box<dyn Resolver> {
+            Box::new(Self)
+        }
+    }
+
+    #[tokio::test]
+    async fn native_resolver_keeps_families_and_avoids_discovery() {
+        let dns = System.reset();
+        let mut v4 = dns.lookup_ipv4("127.0.0.1".into()).await.unwrap();
+        assert_eq!(v4.next(), Some(Ipv4Addr::LOCALHOST));
+        let mut v6 = dns.lookup_ipv6("::1".into()).await.unwrap();
+        assert_eq!(v6.next(), Some(Ipv6Addr::LOCALHOST));
+        let mut empty = dns.lookup_ipv4("::1".into()).await.unwrap();
+        assert!(empty.next().is_none());
+        let mut txt = dns.lookup_txt("_iroh.invalid".into()).await.unwrap();
+        assert!(txt.next().is_none());
+    }
+}
+
 async fn open(
     ep: &Endpoint,
     host: bool,
@@ -53,6 +119,10 @@ async fn run(
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(SecretKey::from_bytes(&seed))
             .relay_mode(RelayMode::custom([url.clone()]));
+        #[cfg(target_os = "android")]
+        {
+            builder = builder.dns_resolver(iroh::dns::DnsResolver::custom(android_dns::System));
+        }
         if relay_only {
             builder = builder.clear_ip_transports();
         }

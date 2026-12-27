@@ -256,6 +256,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         findViewById(R.id.linkdeskDetailBack).setOnClickListener(v -> closeDeviceDetails());
         findViewById(R.id.linkdeskHeroAction).setOnClickListener(v -> requestDesktop(false));
         findViewById(R.id.linkdeskDetailViewOnly).setOnClickListener(v -> requestDesktop(true));
+        findViewById(R.id.linkdeskDetailTalk).setOnClickListener(v -> {
+            ComputerDetails pc = detailComputer;
+            if (pc != null) openTalk(savedDirectInvitation(pc), pc.name);
+        });
         findViewById(R.id.linkdeskDetailApps).setOnClickListener(v -> {
             ComputerDetails selected = detailComputer;
             if (selected == null || selected.pairState != PairState.PAIRED) return;
@@ -320,7 +324,32 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         findViewById(R.id.linkdeskRecentConnections).setOnClickListener(v -> showComputerPicker(true));
         findViewById(R.id.linkdeskAssistanceFiles).setOnClickListener(v -> showComputerPicker(false));
         findViewById(R.id.linkdeskAssistanceScan).setOnClickListener(v -> scanInvitation());
+        findViewById(R.id.linkdeskAssistanceTalk).setOnClickListener(v -> {
+            String fixed = InvitationScanner.invitation(code.getText().toString().trim());
+            if (!LinkDeskDirect.isPersistentInvitation(fixed)) {
+                code.setError(getString(R.string.linkdesk_talk_fixed_required));
+                return;
+            }
+            hideConnectionKeyboard(code);
+            code.clearFocus();
+            if (openTalk(fixed, null)) code.getText().clear();
+        });
         bindConnectionInput(code, connect, () -> { });
+    }
+
+    private boolean openTalk(String fixed, String name) {
+        if (!LinkDeskDirect.isAvailable() || !LinkDeskDirect.isPersistentInvitation(fixed)
+                || !LinkDeskDirect.isInvitation(fixed)) {
+            Toast.makeText(this, R.string.linkdesk_talk_fixed_required, Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        if (!inForeground || openingDirect || openingRelay || pairingInProgress || openingDesktop ||
+                (directFiles != null && directFiles.isBusy()) || Game.hasActiveFixedStream()) {
+            Toast.makeText(this, R.string.linkdesk_scan_busy, Toast.LENGTH_SHORT).show();
+            return false;
+        }
+        VoiceCallActivity.open(this, fixed, name);
+        return true;
     }
 
     private void bindConnectionInput(EditText code, View connect, Runnable onSubmit) {
@@ -761,7 +790,14 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                                 setDirectStatus(expected.uuid, R.string.linkdesk_direct_checking_udp);
                             }
                         });
-                    });
+                    }, () -> runOnUiThread(() -> {
+                        if (!inForeground || directNetworkRevision != networkRevision) return;
+                        if (request != null && userInvitation == request && invitationProgress != null) {
+                            invitationProgress.setMessage(getString(R.string.linkdesk_fallback_connecting));
+                        } else if (expected != null && expected.uuid.equals(restoringDirectUuid)) {
+                            setDirectStatus(expected.uuid, R.string.linkdesk_fallback_connecting);
+                        }
+                    }));
                 }
                 errorMessage = R.string.linkdesk_direct_secure_failed;
                 connectedTunnel = LinkDeskDirect.tunnel(invitation);
@@ -1119,16 +1155,27 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                                 if (LinkDeskDirect.isConnected()) break;
                                 LinkDeskDirect.connect(invitation, () -> generation == resumeGeneration &&
                                         SystemClock.elapsedRealtime() < until.get(), () -> {
-                                    // Only extend a late, already exchanged round. A missing host
-                                    // or an earlier cancellation must not keep the dialog alive.
+                                    // Extend only an authenticated live offer. Keep the short
+                                    // discovery timeout for offline devices.
                                     long now = SystemClock.elapsedRealtime();
-                                    if (now >= discoveryDeadline || now + 3500 <= discoveryDeadline ||
-                                            !until.compareAndSet(discoveryDeadline, now + 3500)) return;
+                                    long wait = LinkDeskDirect.fallbackEnabled(this) ? 16_000 : 3500;
+                                    if (now >= discoveryDeadline || now + wait <= discoveryDeadline ||
+                                            !until.compareAndSet(discoveryDeadline, now + wait)) return;
                                     directHandler.post(() -> {
                                         if (generation != resumeGeneration || resumeProgress == null) return;
                                         directHandler.removeCallbacks(resumeTimeout);
                                         directHandler.postDelayed(resumeTimeout,
                                                 Math.max(0L, until.get() - SystemClock.elapsedRealtime()));
+                                    });
+                                }, () -> {
+                                    long now = SystemClock.elapsedRealtime();
+                                    if (generation != resumeGeneration || now >= until.get()) return;
+                                    until.set(now + 30_000);
+                                    directHandler.post(() -> {
+                                        if (generation != resumeGeneration || resumeProgress == null) return;
+                                        resumeProgress.setMessage(getString(R.string.linkdesk_fallback_connecting));
+                                        directHandler.removeCallbacks(resumeTimeout);
+                                        directHandler.postDelayed(resumeTimeout, Math.max(0L, until.get() - SystemClock.elapsedRealtime()));
                                     });
                                 });
                             }
@@ -1208,6 +1255,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         View watch = findViewById(R.id.linkdeskDetailViewOnly);
         watch.setVisibility(paired || reconnect ? View.VISIBLE : View.GONE);
         watch.setEnabled(idle && ((online && paired) || reconnect));
+        View talk = findViewById(R.id.linkdeskDetailTalk);
+        talk.setVisibility(LinkDeskDirect.isPersistentInvitation(savedInvitation) ? View.VISIBLE : View.GONE);
+        talk.setEnabled(idle && !openingDirect && !openingRelay);
         findViewById(R.id.linkdeskDetailApps).setEnabled(idle && paired && (online || reconnect));
         findViewById(R.id.linkdeskDetailWake).setEnabled(canWake);
         View files = findViewById(R.id.linkdeskDetailFiles);
@@ -1281,6 +1331,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        LinkDeskDirect.initialize(this);
         if (savedInstanceState != null) {
             selectedDirectoryTab = savedInstanceState.getInt("directoryTab", 0);
             fixedChildActive = savedInstanceState.getBoolean("fixedChildActive");

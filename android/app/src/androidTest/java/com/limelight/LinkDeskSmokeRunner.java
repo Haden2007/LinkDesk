@@ -45,8 +45,10 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Offline test APK only. No real host, camera, microphone, audio output or production account. */
 public final class LinkDeskSmokeRunner extends Instrumentation {
+    private String synthetic;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        synthetic = args == null ? null : args.getString("synthetic");
         start();
     }
 
@@ -59,6 +61,20 @@ public final class LinkDeskSmokeRunner extends Instrumentation {
                     == PackageManager.PERMISSION_DENIED, "Use an emulator without microphone permission");
             check(app.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_DENIED, "Camera permission");
             check(LinkDeskDirect.isAvailable() && !LinkDeskDirect.isConnected(), "Expected idle direct library");
+            LinkDeskDirect.initialize(app);
+            check(LinkDeskDirect.hasFallback(app), "Missing executable iroh helper");
+            if (synthetic != null) {
+                testSyntheticCall(app, synthetic);
+                result.putString("stream", "PASS synthetic voice " + synthetic);
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            try {
+                LinkDeskDirect.startTalkOnly("LD-I1-invalid", () -> true);
+                throw new AssertionError("Unsupported code accepted");
+            } catch (LinkDeskDirect.TalkException expected) {
+                check(expected.state == 4 && !LinkDeskDirect.isConnected(), "Unexpected voice state");
+            }
             try {
                 new NvHTTP(new ComputerDetails.AddressTuple(LinkDeskDirect.ADDRESS, NvHTTP.DEFAULT_HTTP_PORT),
                         0, "synthetic", null, null);
@@ -106,6 +122,58 @@ public final class LinkDeskSmokeRunner extends Instrumentation {
         }
     }
 
+    // Explicit opt-in on a disposable emulator. The fixture sends no audio and
+    // consumes a short-lived test invitation from the app sandbox, never argv.
+    private static void testSyntheticCall(Context app, String mode) throws Exception {
+        check(Arrays.asList("direct", "relay", "deny").contains(mode), "Unknown fixture");
+        File source = new File(app.getFilesDir(), "test-voice.invite");
+        byte[] bytes = new byte[513];
+        int count;
+        try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.FileInputStream(source))) {
+            count = (int) source.length();
+            check(count > 0 && count <= 512, "Unexpected invitation length");
+            in.readFully(bytes, 0, count);
+        } finally {
+            source.delete();
+        }
+        boolean[] fallback = {false};
+        long generation;
+        try {
+            generation = LinkDeskDirect.startTalkOnly(new String(bytes, 0, count, StandardCharsets.US_ASCII),
+                    () -> true, () -> fallback[0] = true);
+        } catch (LinkDeskDirect.TalkException refused) {
+            check("deny".equals(mode) && refused.state == 3, "Unexpected voice result " + refused.state +
+                    ", fallback=" + fallback[0]);
+            return;
+        } finally {
+            Arrays.fill(bytes, (byte) 0);
+        }
+        int id = LinkDeskDirect.startTalkVoice(generation);
+        try {
+            check(id > 0 && !"deny".equals(mode), "Unexpected voice acceptance");
+            check(!LinkDeskDirect.isConnected() && LinkDeskDirect.activeTunnel() == 0, "Unexpected desktop tunnel");
+            check(LinkDeskDirect.nativeClipboardStart(false, null) == 0, "Clipboard exposed");
+            check(!"relay".equals(mode) || fallback[0], "Missing fallback");
+            byte[] send = new byte[640], read = new byte[640], expected = new byte[640];
+            Arrays.fill(send, (byte) 0x21);
+            Arrays.fill(expected, (byte) 0x32);
+            int received = 0;
+            for (int i = 0; i < 200 && received < 3; i++) {
+                check(LinkDeskDirect.nativeVoiceWrite(id, send), "Send failed");
+                Thread.sleep(20);
+                if (LinkDeskDirect.nativeVoiceRead(id, read)) {
+                    check(Arrays.equals(read, expected), "Unexpected frame");
+                    received++;
+                }
+            }
+            check(received == 3, "Missing synthetic echo");
+        } finally {
+            LinkDeskDirect.stopTalkOnly(generation);
+        }
+        check(LinkDeskDirect.startTalkVoice(generation) == 0 &&
+                !LinkDeskDirect.nativeVoiceWrite(id, new byte[640]), "Stale call survived");
+    }
+
     private static void testQr(Context context) throws Exception {
         String endpoint = Base64.encodeToString("https://example.invalid".getBytes(StandardCharsets.UTF_8),
                 Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
@@ -142,6 +210,7 @@ public final class LinkDeskSmokeRunner extends Instrumentation {
         config.setLocale(locale);
         config.densityDpi = 240;
         Context context = new ContextThemeWrapper(app.createConfigurationContext(config), R.style.AppTheme);
+        VoiceCallUiTest.run(context);
         LayoutInflater inflater = LayoutInflater.from(context);
         for (boolean addSheet : new boolean[]{true, false}) {
             View invitation = inflater.inflate(addSheet ? R.layout.linkdesk_connection_sheet :

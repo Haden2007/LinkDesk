@@ -67,6 +67,10 @@
         <activity android:name=".InvitationScanner" android:exported="false"
             android:theme="@android:style/Theme.Material.NoActionBar"
             android:resizeableActivity="true" />
+        <activity android:name=".VoiceCallActivity" android:exported="false"
+            android:theme="@style/LinkDeskTheme"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboard|keyboardHidden|screenLayout|uiMode" />
 
         <provider
             android:name=".PosterContentProvider"

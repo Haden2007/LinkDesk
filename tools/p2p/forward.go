@@ -36,6 +36,8 @@ var udpPorts = [...]int{videoPort, 47999, 48000, 48002}
 
 type clientEndpoint struct {
 	talkOnly   bool
+	dialTalk   func(*quic.Conn)
+	irohPath   string
 	video      *videoDelivery
 	review     func(context.Context, hapManifest) bool
 	address    net.IP

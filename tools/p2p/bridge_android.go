@@ -55,6 +55,46 @@ func Java_com_limelight_utils_LinkDeskDirect_nativeStart(env *C.JNIEnv, _ C.jcla
 	return C.jint(startMobileDirect(invitation))
 }
 
+func androidConnectionArgs(env *C.JNIEnv, code, path C.jstring) (string, string, bool) {
+	if code == 0 || path == 0 {
+		return "", "", false
+	}
+	chars := C.DirectGetString(env, code)
+	if chars == nil {
+		return "", "", false
+	}
+	defer C.DirectReleaseString(env, code, chars)
+	program := C.DirectGetString(env, path)
+	if program == nil {
+		return "", "", false
+	}
+	defer C.DirectReleaseString(env, path, program)
+	return C.GoString(chars), C.GoString(program), true
+}
+
+//export Java_com_limelight_utils_LinkDeskDirect_nativeStartWithRelay
+func Java_com_limelight_utils_LinkDeskDirect_nativeStartWithRelay(env *C.JNIEnv, _ C.jclass, code, path C.jstring) C.jint {
+	invitation, program, ok := androidConnectionArgs(env, code, path)
+	if !ok {
+		return 1
+	}
+	return C.jint(startMobileDirectWithRelay(invitation, program))
+}
+
+//export Java_com_limelight_utils_LinkDeskDirect_nativeTalkStart
+func Java_com_limelight_utils_LinkDeskDirect_nativeTalkStart(env *C.JNIEnv, _ C.jclass, code, path C.jstring) C.jint {
+	invitation, program, ok := androidConnectionArgs(env, code, path)
+	if !ok {
+		return 0
+	}
+	mobile.Lock()
+	defer mobile.Unlock()
+	if mobile.cancel != nil {
+		return 0
+	}
+	return C.jint(mobileVoice.startTalk(invitation, program))
+}
+
 //export Java_com_limelight_utils_LinkDeskDirect_nativePoll
 func Java_com_limelight_utils_LinkDeskDirect_nativePoll(env *C.JNIEnv, _ C.jclass) C.jstring {
 	state := C.CString(pollMobileDirect())

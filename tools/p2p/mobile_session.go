@@ -114,6 +114,10 @@ var mobile struct {
 }
 
 func startMobileDirect(code string) int {
+	return startMobileDirectWithRelay(code, "")
+}
+
+func startMobileDirectWithRelay(code, irohPath string) int {
 	invitation := strings.TrimSpace(code)
 	prefix := offer
 	if strings.HasPrefix(invitation, offer6) {
@@ -130,7 +134,7 @@ func startMobileDirect(code string) int {
 	}
 	mobile.Lock()
 	defer mobile.Unlock()
-	if mobile.cancel != nil {
+	if mobile.cancel != nil || mobileVoice.busy() {
 		return 2
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -155,6 +159,7 @@ func startMobileDirect(code string) int {
 		}
 		// The existing mobile streaming engine uses its standard local ports.
 		endpoint := clientEndpoint{
+			irohPath:   irohPath,
 			video:      video,
 			address:    net.IPv4(127, 0, 0, 2),
 			onChecking: func() { emit("checking", "") },
@@ -235,8 +240,8 @@ func pollMobileDirect() string {
 func stopMobileDirect() {
 	mobile.Lock()
 	defer mobile.Unlock()
-	mobileVoice.stop(0)
 	if mobile.cancel != nil {
+		mobileVoice.stop(0)
 		mobile.cancel()
 	}
 }

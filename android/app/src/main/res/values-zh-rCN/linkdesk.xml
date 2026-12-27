@@ -96,7 +96,11 @@
     <string name="linkdesk_stream_send_device_clipboard_denied">请在电脑「邀请连接 → 文件与剪贴板」中点「允许接收一段文字」。</string>
     <string name="linkdesk_stream_send_device_clipboard_failed">未能发送剪贴板文字到电脑。</string>
     <string name="linkdesk_direct_failed">暂时无法直连，请确认被控电脑的邀请仍在运行。</string>
-    <string name="linkdesk_direct_udp_failed">已找到电脑的邀请，但当前网络未能建立 UDP 直连。</string>
+    <string name="linkdesk_direct_udp_failed">已找到电脑，但未能建立连接。请检查两端网络后重试。</string>
+    <string name="linkdesk_talk_fixed_required">请粘贴 Windows 0.6.83 或更高版本的固定连接码。</string>
+    <string name="linkdesk_fallback_title">直连失败时自动尝试 iroh</string>
+    <string name="linkdesk_fallback_summary">仅用于固定连接码。公共测试中继可能看到连接信息，传输内容保持加密。下次连接时生效。</string>
+    <string name="linkdesk_fallback_connecting">直连未成功，正在尝试 iroh 备用连接…</string>
     <string name="linkdesk_direct_secure_failed">已打通直连路径，但安全握手失败。</string>
     <string name="linkdesk_file_transfer">文件传输</string>
     <string name="linkdesk_file_download">下载共享文件</string>

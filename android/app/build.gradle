@@ -13,13 +13,16 @@ android {
     if (providers.gradleProperty("linkdeskDirectLibs").isPresent()) {
         sourceSets.main.jniLibs.srcDir(providers.gradleProperty("linkdeskDirectLibs").get())
     }
+    if (providers.gradleProperty("linkdeskIrohLibs").isPresent()) {
+        sourceSets.main.jniLibs.srcDir(providers.gradleProperty("linkdeskIrohLibs").get())
+    }
 
     defaultConfig {
         minSdk 21
         targetSdk 36
 
-        versionName "0.6.45"
-        versionCode = 362
+        versionName "0.6.46"
+        versionCode = 363
         testInstrumentationRunner "com.limelight.LinkDeskSmokeRunner"
         resourceConfigurations += ["en", "zh-rCN"]
 
@@ -145,6 +148,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += ['**/liblinkdesk_iroh.so']
         }
         resources {
             // BouncyCastle includes duplicate LICENSE.md files

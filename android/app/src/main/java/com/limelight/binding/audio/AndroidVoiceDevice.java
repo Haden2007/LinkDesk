@@ -23,6 +23,18 @@ public final class AndroidVoiceDevice implements VoiceSession.AudioDevice {
     private AcousticEchoCanceler echo;
     private boolean started, stopped;
 
+    /** Apply routing to this pair of streams only. Never change the system audio route. */
+    public interface Routing {
+        void apply(AudioRecord recorder, AudioTrack player);
+        void verify(AudioRecord recorder, AudioTrack player);
+    }
+    private final Routing routing;
+    private int frames;
+
+    public AndroidVoiceDevice() { this(null); }
+
+    public AndroidVoiceDevice(Routing routing) { this.routing = routing; }
+
     @Override
     @SuppressLint("MissingPermission") // The foreground UI checks RECORD_AUDIO before requesting an authenticated call.
     public void prepare(boolean duplex) {
@@ -51,6 +63,7 @@ public final class AndroidVoiceDevice implements VoiceSession.AudioDevice {
         player = new AudioTrack(attributes, format, Math.max(outputSize, VoiceSession.FRAME_BYTES * 3),
                 AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE);
         if (player.getState() != AudioTrack.STATE_INITIALIZED) throw new IllegalStateException("Output unavailable");
+        if (routing != null) routing.apply(recorder, player);
         playback = ByteBuffer.allocateDirect(VoiceSession.FRAME_BYTES);
     }
 
@@ -76,6 +89,7 @@ public final class AndroidVoiceDevice implements VoiceSession.AudioDevice {
     @Override
     public synchronized void play(byte[] pcm) {
         if (stopped) return;
+        if (routing != null && frames++ % 10 == 0) routing.verify(recorder, player);
         playback.clear();
         playback.put(pcm);
         playback.flip();
