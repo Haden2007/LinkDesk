@@ -15,6 +15,9 @@ use tokio::{
     time::timeout,
 };
 
+#[cfg(windows)]
+mod host_ports;
+
 #[cfg(not(target_env = "ohos"))]
 const LOCAL: Ipv4Addr = Ipv4Addr::LOCALHOST;
 #[cfg(target_env = "ohos")]
@@ -27,9 +30,40 @@ const TCP: [u16; 3] = [47989, 47984, 48010];
 const UDP: [u16; 4] = [47998, 47999, 48000, 48002];
 const FRAGMENT: usize = 1000;
 
+// The wire carries channel numbers, never port numbers. Only an authenticated
+// Windows host can select an alternate local service group. Snapshot it once
+// so that all TCP connections and datagrams stay on the same service.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Services {
+    tcp: [u16; 3],
+    udp: [u16; 4],
+}
+impl Services {
+    const STANDARD: Self = Self { tcp: TCP, udp: UDP };
+
+    fn for_session(host: bool) -> Result<Self> {
+        #[cfg(windows)]
+        if host {
+            return host_ports::load().context("hostUnavailable");
+        }
+        #[cfg(not(windows))]
+        let _ = host;
+        Ok(Self::STANDARD)
+    }
+
+    async fn connect_tcp(self, id: u8) -> Result<TcpStream> {
+        let port = self.tcp.get(id as usize).context("port")?;
+        Ok(TcpStream::connect((LOCAL, *port)).await?)
+    }
+}
+
 enum Side {
     Dial(Connection, u8, TcpStream),
-    Accept(iroh::endpoint::SendStream, iroh::endpoint::RecvStream),
+    Accept(
+        iroh::endpoint::SendStream,
+        iroh::endpoint::RecvStream,
+        Services,
+    ),
 }
 async fn bridge(side: Side) -> Result<()> {
     let (mut tx, mut rx, mut tcp) = timeout(Duration::from_secs(8), async {
@@ -42,11 +76,10 @@ async fn bridge(side: Side) -> Result<()> {
                 ensure!(ack == [1]);
                 (tx, rx, tcp)
             }
-            Side::Accept(mut tx, mut rx) => {
+            Side::Accept(mut tx, mut rx, services) => {
                 let mut id = [0];
                 rx.read_exact(&mut id).await?;
-                let port = TCP.get(id[0] as usize).context("port")?;
-                let tcp = TcpStream::connect((LOCAL, *port)).await?;
+                let tcp = services.connect_tcp(id[0]).await?;
                 tx.write_all(&[1]).await?;
                 (tx, rx, tcp)
             }
@@ -76,10 +109,10 @@ struct Channel {
     socket: UdpSocket,
     peer: Mutex<Option<SocketAddr>>,
 }
-async fn sockets(host: bool) -> Result<(u16, Vec<Arc<Channel>>)> {
+async fn sockets(host: bool, services: Services) -> Result<(u16, Vec<Arc<Channel>>)> {
     'group: for &base in BASES {
         let mut channels = Vec::new();
-        for port in UDP {
+        for port in if host { services.udp } else { UDP } {
             let local = if host { 0 } else { base + (port - UDP[0]) };
             let Ok(socket) = UdpSocket::bind((LOCAL, local)).await else {
                 continue 'group;
@@ -181,7 +214,8 @@ async fn receive(c: Connection, channels: Vec<Arc<Channel>>, host: bool) -> Resu
 }
 
 pub async fn serve(c: &Connection, host: bool) -> Result<()> {
-    let (base, channels) = sockets(host).await?;
+    let services = Services::for_session(host)?;
+    let (base, channels) = sockets(host, services).await?;
     let mut workers = JoinSet::new();
     for (id, ch) in channels.iter().enumerate() {
         workers.spawn(send(c.clone(), ch.clone(), host, id as u8));
@@ -205,7 +239,7 @@ pub async fn serve(c: &Connection, host: bool) -> Result<()> {
                     continue;
                 }
                 let (tx, rx) = conn.accept_bi().await?;
-                active.spawn(bridge(Side::Accept(tx, rx)));
+                active.spawn(bridge(Side::Accept(tx, rx, services)));
             }
         });
     } else {

@@ -56,7 +56,14 @@ func serveHost(parent context.Context, connection *quic.Conn, path string, emit 
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	udp, err := openMedia(ctx, connection, true, clientEndpoint{})
+	// Pin one local port group for all streams of this authenticated session.
+	// The control protocol and the visitor's ports do not change.
+	offset, err := hostRouteOffset()
+	if err != nil {
+		return fmt.Errorf("hostUnavailable: %w", err)
+	}
+	files.hostOffset = offset
+	udp, err := openMedia(ctx, connection, true, clientEndpoint{offset: offset})
 	if err != nil {
 		return fmt.Errorf("hostUnavailable: %w", err)
 	}
@@ -64,6 +71,10 @@ func serveHost(parent context.Context, connection *quic.Conn, path string, emit 
 	if files.clipboard != nil {
 		files.clipboardGeneration = files.clipboard.begin()
 		defer files.clipboard.end(files.clipboardGeneration)
+	}
+	if files.voice != nil {
+		files.voiceSession = files.voice.attach(ctx, connection)
+		defer files.voice.detach(files.voiceSession)
 	}
 	emit("connected", path)
 	if files.clipboard != nil {
@@ -84,6 +95,10 @@ func handleHostStream(ctx context.Context, stream *quic.Stream, files filePermis
 	_ = stream.SetDeadline(time.Now().Add(8 * time.Second))
 	var portIndex [1]byte
 	if _, err := io.ReadFull(stream, portIndex[:]); err != nil {
+		return
+	}
+	if portIndex[0] == voiceRequest {
+		acceptVoice(ctx, stream, files.voiceSession)
 		return
 	}
 	if portIndex[0] == fileRequest {
@@ -131,7 +146,7 @@ func handleHostStream(ctx context.Context, stream *quic.Stream, files filePermis
 		return
 	}
 	// Only proxy the built-in stream services. The web admin port is never exposed.
-	target := loopback(tcpPorts[portIndex[0]])
+	target := loopback(tcpPorts[portIndex[0]] + files.hostOffset)
 	dialer := net.Dialer{Timeout: 4 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp4", target.String())
 	if err != nil {
@@ -189,6 +204,10 @@ func serveClient(parent context.Context, connection *quic.Conn, path string, emi
 	}
 	if endpoint.onConnect != nil {
 		endpoint.onConnect(connection)
+	}
+	if voice := endpoint.files.voice; voice != nil {
+		session := voice.attach(ctx, connection)
+		defer voice.detach(session)
 	}
 	emit("connected", path)
 	if endpoint.commands != nil {
@@ -262,7 +281,7 @@ func openMedia(ctx context.Context, connection *quic.Conn, host bool, endpoint c
 		var socket *net.UDPConn
 		var err error
 		if host {
-			socket, err = net.DialUDP("udp4", local, &net.UDPAddr{IP: local.IP, Port: port})
+			socket, err = net.DialUDP("udp4", local, &net.UDPAddr{IP: local.IP, Port: port + endpoint.offset})
 		} else {
 			local.IP = endpoint.address
 			local.Port = port + endpoint.offset

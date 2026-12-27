@@ -1,0 +1,112 @@
+using System.Diagnostics;
+
+namespace LinkDesk;
+
+internal static class LaunchChecks
+{
+    private static int assertions;
+
+    private static void Check(bool condition, string label)
+    {
+        if (!condition) throw new InvalidOperationException("FAILED: " + label);
+        assertions++;
+    }
+
+    private static ProcessStartInfo StartInfo(string path, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(path) { UseShellExecute = false };
+        start.Environment.Remove("LINKDESK_REQUIRE_VIEW_ONLY");
+        foreach (string argument in arguments) start.ArgumentList.Add(argument);
+        return start;
+    }
+
+    private static void MustReject(ProcessStartInfo start, string expected)
+    {
+        try { DesktopStreams.PrepareLaunch(start, expected); }
+        catch (InvalidOperationException) { assertions++; return; }
+        throw new InvalidOperationException("FAILED: incompatible viewer accepted");
+    }
+
+    // Exercise production argument construction and process policy without
+    // starting the app, its tray icon, a service, or a connection.
+    private static void Main(string[] args)
+    {
+        string engine = Path.GetFullPath(args[0]);
+        string legacy = Path.GetFullPath(args[1]);
+        var preset = new StreamPreset("test", "test", "2560x1600", "120", "30000");
+        bool[] bits = [false, true];
+        foreach (string address in new[] { DirectConnection.Address, RelayConnections.VisitorAddress, "192.0.2.1", "2001:db8::1" })
+        foreach (bool desktopMouse in bits)
+        foreach (bool playAudio in bits)
+        foreach (bool adaptive in bits)
+        {
+            var device = new RemoteDevice("test", address, "Desktop", "", "");
+            var view = RemoteConnections.StreamArguments(device, preset, desktopMouse, playAudio, adaptive, true);
+            Check(view.Count(value => value == "--view-only") == 1, "viewer flag");
+            Check(!view.Contains("--absolute-mouse"), "viewer must not request input");
+            Check(view.Contains("--audio-on-host"), "viewer preserves host playback");
+            Check(view.Contains(adaptive ? "--adaptive-rate" : "--no-adaptive-rate"), "rate selection");
+            Check(view[^3] == "--" && view[^2] == address && view[^1] == "Desktop", "host and app");
+            var viewer = StartInfo(engine, view);
+            Check(!DesktopStreams.PrepareLaunch(viewer, engine), "no AI control");
+            Check(viewer.Environment["LINKDESK_REQUIRE_VIEW_ONLY"] == "1", "native guard");
+            Check(viewer.Environment["LINKDESK_VIEW_LANGUAGE"] == UiText.Language, "viewer uses app language");
+            MustReject(StartInfo(legacy, view), legacy);
+            MustReject(StartInfo(engine, view), legacy);
+            var control = RemoteConnections.StreamArguments(device, preset, desktopMouse, playAudio, adaptive);
+            Check(!control.Contains("--view-only"), "view flag must not persist");
+            Check(control.Contains(playAudio ? "--audio-on-host" : "--no-audio-on-host"), "controller playback preference");
+            var controller = StartInfo(engine, control);
+            Check(DesktopStreams.PrepareLaunch(controller, engine) == desktopMouse, "AI requires desktop mouse");
+            Check(!controller.Environment.ContainsKey("LINKDESK_REQUIRE_VIEW_ONLY"), "no leaked guard");
+            Check(DesktopStreams.PrepareLaunch(StartInfo(legacy, control), legacy) == desktopMouse, "legacy control retained");
+        }
+        MustReject(StartInfo(engine, "stream", "--view-only", "--", "localhost", "AnotherApp"), engine);
+        MustReject(StartInfo(engine, "stream", "--view-only", "localhost", "Desktop"), engine);
+        MustReject(StartInfo(engine, "pair", "--view-only", "--", "localhost", "Desktop"), engine);
+        var dropped = StartInfo(legacy, "stream", "--absolute-mouse", "--", "localhost", "Desktop");
+        dropped.Environment["LINKDESK_REQUIRE_VIEW_ONLY"] = "1";
+        MustReject(dropped, legacy);
+        Check(!DesktopStreams.PrepareLaunch(StartInfo(engine, "stream", "--", "localhost", "--absolute-mouse"), engine), "positional argument is not an option");
+        Check(!DesktopStreams.PrepareLaunch(StartInfo(engine, "stream", "--absolute-mouse", "--view-only", "--", "localhost", "Desktop"), engine), "viewer always overrides agent permission");
+        Check(!DesktopStreams.PrepareLaunch(StartInfo(engine, "pair", "--", "localhost"), engine), "no AI during pairing");
+        string folder = Path.Combine(Path.GetDirectoryName(legacy)!, "incomplete-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(folder, "platforms"));
+        Directory.CreateDirectory(Path.Combine(folder, "tls"));
+        foreach (string name in new[] { "Qt6Core.dll", "SDL2.dll", "SDL3.dll", @"platforms\qwindows.dll", @"tls\qschannelbackend.dll" })
+        {
+            bool refused = false;
+            try { DesktopStreams.ValidateRuntime(folder); }
+            catch (InvalidOperationException) { refused = true; }
+            Check(refused, "incomplete runtime refused before process start");
+            File.WriteAllText(Path.Combine(folder, name), "dummy");
+            Check(StreamingRuntime.Read(Path.Combine(folder, name)) == null, "malformed PE " + name);
+        }
+        var files = StreamingRuntime.Requirements.SelectMany(line => line.Split('|')).ToDictionary(
+            name => name, name => name.StartsWith("SDL2") ? (2, 32) : name.StartsWith("SDL3") ? (3, 4) : (6, 12));
+        static bool IsQt(string name) => name.StartsWith("Qt6") || name.StartsWith(@"platforms\") || name.StartsWith(@"tls\");
+        (int, int)? Read(string name) => files.TryGetValue(name, out var version) ? version : null;
+        Check(StreamingRuntime.FirstIssue(Read) == null, "complete runtime");
+        foreach (string entry in StreamingRuntime.Requirements)
+        {
+            string[] names = entry.Split('|');
+            var previous = names.ToDictionary(name => name, name => files[name]);
+            foreach (string name in names) files.Remove(name);
+            Check(StreamingRuntime.FirstIssue(Read) == entry, "missing " + entry);
+            foreach (string name in names)
+            {
+                files[name] = previous[name];
+                Check(StreamingRuntime.FirstIssue(Read) == null, "compatible " + name);
+                files.Remove(name);
+            }
+            if (IsQt(names[0]) || entry.StartsWith("SDL"))
+            {
+                foreach (string name in names) files[name] = name.StartsWith("SDL") ? (1, 0) : (6, 7);
+                Check(StreamingRuntime.FirstIssue(Read) != null, "version mismatch " + entry);
+            }
+            foreach (string name in names) files[name] = previous[name];
+        }
+        if (args.Length > 2 && !string.IsNullOrEmpty(args[2])) DesktopStreams.ValidateRuntime(args[2]);
+        Console.WriteLine($"PASS: {assertions} viewer and controller launch assertions");
+    }
+}

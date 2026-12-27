@@ -48,12 +48,7 @@ public class AbsoluteTouchContext implements TouchContext {
     private final View targetView;
     private final Handler handler;
 
-    private final Runnable leftButtonUpRunnable = new Runnable() {
-        @Override
-        public void run() {
-            conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
-        }
-    };
+    private final TapRelease tapRelease;
 
     private static final int SCROLL_SPEED_FACTOR = 3;
 
@@ -72,6 +67,7 @@ public class AbsoluteTouchContext implements TouchContext {
         this.actionIndex = actionIndex;
         this.targetView = view;
         this.handler = new Handler(Looper.getMainLooper());
+        this.tapRelease = new TapRelease(handler, conn, MouseButtonPacket.BUTTON_LEFT);
     }
 
     @Override
@@ -88,6 +84,7 @@ public class AbsoluteTouchContext implements TouchContext {
             return true;
         }
 
+        tapRelease.finish();
         lastTouchLocationX = lastTouchDownX = eventX;
         lastTouchLocationY = lastTouchDownY = eventY;
         lastTouchDownTime = eventTime;
@@ -142,11 +139,9 @@ public class AbsoluteTouchContext implements TouchContext {
                 // original touch down position.
                 tapConfirmed();
 
-                // Release the left mouse button in 100ms to allow for apps that use polling
-                // to detect mouse button presses.
-                handler.removeCallbacks(leftButtonUpRunnable);
-                handler.postDelayed(leftButtonUpRunnable, 100);
+                tapRelease.schedule();
             }
+            confirmedLongPress = confirmedTap = false;
         }
 
         lastTouchLocationX = lastTouchUpX = eventX;
@@ -221,6 +216,7 @@ public class AbsoluteTouchContext implements TouchContext {
     @Override
     public void cancelTouch() {
         cancelled = true;
+        tapRelease.finish();
 
         // Cancel the timers
         cancelLongPressTimer();
@@ -233,6 +229,7 @@ public class AbsoluteTouchContext implements TouchContext {
         else if (confirmedTap) {
             conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
         }
+        confirmedLongPress = confirmedTap = false;
     }
 
     @Override

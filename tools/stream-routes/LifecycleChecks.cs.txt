@@ -1,0 +1,550 @@
+// Exercise the real DirectConnection with a disposable child over OS pipes.
+// Child stubs emit malformed/late events or deliberately stop reading.
+using System.Diagnostics;
+using System.ServiceProcess;
+using System.Text;
+using System.Text.Json;
+namespace LinkDesk;
+
+internal static class LifecycleChecks
+{
+    static int checks;
+    static void Require(bool ok, string label)
+    {
+        if (!ok) throw new Exception("Check failed: " + label);
+        checks++;
+    }
+
+    static async Task<int> Main(string[] args)
+    {
+        try { return await Run(args); }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        public override long TimestampFrequency => 1000;
+        public long Milliseconds;
+        public override long GetTimestamp() => Milliseconds;
+    }
+
+    static void LocalChecks()
+    {
+        (int Major, int Minor)? Read(string file) =>
+            Path.GetFileName(file).StartsWith("SDL3") ? (3, 0) :
+            Path.GetFileName(file).StartsWith("SDL2") ? (2, 0) : (6, 7);
+        var readyText = UiText.T("被控服务已就绪。");
+        var running = ServiceControllerStatus.Running;
+        Require(LocalDiagnostics.Inspect(Read, () => running, () => true).EndsWith(readyText),
+            "all three sockets and running service");
+        Require(!LocalDiagnostics.Inspect(Read, () => running, () => false).Contains(readyText),
+            "wrapper alone is not a healthy host");
+        foreach (var state in Enum.GetValues<ServiceControllerStatus>().Cast<ServiceControllerStatus?>().Append(null))
+        {
+            if (state == running) continue;
+            var result = LocalDiagnostics.Inspect(Read, () => state, () => throw new Exception("unused port probe"));
+            Require(!result.Contains(readyText), "inactive host must not use stray ports");
+        }
+        foreach (var name in new[] { "sunshine.exe", "LinkDeskHostService.exe", "LinkDeskStream.exe",
+            "LinkDeskDirect.exe", "LinkDeskIroh.exe", "SDL3.dll", "qwindows.dll" })
+        {
+            var result = LocalDiagnostics.Inspect(file => Path.GetFileName(file) == name ? null : Read(file),
+                () => running, () => true);
+            Require(result.Contains(name) && result.EndsWith(readyText), "report missing component and host independently");
+        }
+        var denied = LocalDiagnostics.Inspect(Read, () => throw new UnauthorizedAccessException("profile-path"),
+            () => throw new Exception("unused port probe"));
+        Require(!denied.Contains("profile-path") && denied.Contains(UiText.T("无法读取被控服务状态。")),
+            "access error doesn't expose machine data");
+        RelayRoutes();
+    }
+
+    static void RelayRoutes()
+    {
+        // Only a private temporary marker. Never load relay.json, create a
+        // relay secret, launch a service or open any network sockets.
+        var marker = Path.GetTempFileName();
+        int Read() => HostRoute.ReadBase(marker);
+        void Refused(Func<int> read, Type underlying)
+        {
+            try { _ = RelayConnections.LocalPortOffset(true, read); }
+            catch (InvalidOperationException error)
+            {
+                Require(underlying.IsInstanceOfType(error.InnerException) &&
+                    error.Message == UiText.T("服务已启动，串流端口尚未就绪。稍后再检查，若仍失败请修复安装。"),
+                    "relay reports route failure without exposing paths");
+                return;
+            }
+            Require(false, "unreadable relay route must not silently use standard ports");
+        }
+        try
+        {
+            foreach (string invalid in new[] { "", "42989\n", "49989", "01234" })
+            {
+                File.WriteAllText(marker, invalid);
+                Refused(Read, typeof(InvalidDataException));
+            }
+            Require(RelayConnections.LocalPortOffset(false, () => throw new Exception("unexpected lookup")) == 0,
+                "visitor does not depend on the local host route");
+            Refused(() => throw new UnauthorizedAccessException(marker), typeof(UnauthorizedAccessException));
+            using (File.Open(marker, FileMode.Open, FileAccess.Read, FileShare.None))
+                Refused(Read, typeof(IOException));
+            File.WriteAllText(marker, "42989");
+            Require(RelayConnections.LocalPortOffset(true, Read) == -5000, "relay recovers with valid marker");
+            File.Delete(marker);
+            Require(RelayConnections.LocalPortOffset(true, Read) == 0, "legacy host without marker");
+        }
+        finally { File.Delete(marker); }
+    }
+
+    static async Task Recovery()
+    {
+        foreach (var start in Enum.GetValues<MainWindow.InvitationStart>())
+        {
+            bool? allowElevation = null;
+            Task FakeService(bool elevation)
+            {
+                Require(allowElevation == null, "no simultaneous host start");
+                allowElevation = elevation;
+                return Task.CompletedTask;
+            }
+            bool blocked = false;
+            try { await MainWindow.StartInvitationService(start, FakeService); }
+            catch (InvalidOperationException) { blocked = true; }
+            switch (start)
+            {
+                case MainWindow.InvitationStart.Retry:
+                    Require(blocked && allowElevation == null, "retry leaves an externally stopped service alone");
+                    break;
+                case MainWindow.InvitationStart.BackgroundRestore:
+                    Require(!blocked && allowElevation == false, "startup never requests administrator approval");
+                    break;
+                default:
+                    Require(!blocked && allowElevation == true, "manual invite retains the explicit approval path");
+                    break;
+            }
+        }
+        var clock = new TestClock();
+        var receiver = new InvitationRecovery(clock);
+        var lost = new DirectConnection.Interrupted("raw detail must not appear");
+        Require(!receiver.Describe(null, true).Ready, "local ports alone do not advertise an invitation");
+        receiver.Begin();
+        Require(!receiver.Describe(null, true).Ready, "pending profile is not published");
+        receiver.Observe("offer", "LD-F-test-only");
+        Require(receiver.Describe(null, true).Ready, "published and streaming");
+        Require(!receiver.Describe(null, false).Ready && !receiver.Describe(null, null).Ready,
+            "unconfirmed or missing streamer");
+        Require(!receiver.Describe("stopped", true).Ready, "stopped service");
+        receiver.Observe("connected", "");
+        Require(receiver.Describe(null, true).Ready && receiver.Phase == InvitationPhase.Connected,
+            "active host");
+        foreach (string reason in new[] {"denied", "busy", "coordinator", ""})
+        {
+            receiver.Begin();
+            receiver.Observe("offer", "LD-F-test-only");
+            receiver.Observe("waitingNetwork", reason);
+            receiver.Observe("waitingNetwork", reason);
+            var status = receiver.Describe(null, true);
+            Require(!status.Ready && status.Text == receiver.Notice, "network status overrides ready ports");
+            Require(receiver.RegistrationBlocked == (reason is "denied" or "busy"),
+                "clear stale credentials on rejected registration without flickering on a transient network wait");
+            Require(!await receiver.WaitAsync(default, (_,_) => throw new Exception("duplicate helper")),
+                "live helper handles its own network failures");
+            Require(receiver.Failed(lost, true) == (reason is not ("denied" or "busy")),
+                "do not bypass host registration rejection or throttling");
+            if (reason is "denied" or "busy")
+            {
+                Require(receiver.NeedsAttention && receiver.RejectionNotice == receiver.Notice &&
+                    !receiver.Notice!.Contains("raw detail"), "keep request failure after helper exit");
+                if (reason == "busy") Require(receiver.Notice != status.Text, "stopped helper cannot promise a retry");
+                receiver.Begin();
+                Require(receiver.RejectionNotice == null && !receiver.RegistrationBlocked,
+                    "clear prior rejection on manual restart");
+            }
+        }
+
+        receiver.Begin();
+        foreach (var seconds in new[] {2, 8, 30})
+        {
+            receiver.Observe("offer", "LD-F-test-only");
+            clock.Milliseconds += 1000;
+            Require(receiver.Failed(lost, true) && receiver.RetrySeconds == seconds, "bounded restart sequence");
+            Require(!receiver.Describe(null, true).Ready && receiver.Notice!.Contains(seconds.ToString()),
+                "countdown cannot claim readiness");
+            var hold = new TaskCompletionSource();
+            var waiter = receiver.WaitAsync(default, (delay, _) =>
+            {
+                Require(delay == TimeSpan.FromSeconds(seconds), "retry delay");
+                return hold.Task;
+            });
+            Require(!await receiver.WaitAsync(default), "one pending timer");
+            hold.SetResult();
+            Require(await waiter && !await receiver.WaitAsync(default), "one restart per failure");
+            receiver.Begin(retry: true);
+        }
+        Require(!receiver.Failed(lost, true) && receiver.Phase == InvitationPhase.Failed,
+            "quick launches cannot reset the budget");
+        Require(!receiver.Notice!.Contains("raw detail"), "safe status");
+        receiver.Begin();
+        Require(receiver.Failed(lost, true), "manual retry starts a new budget");
+        receiver.Begin(retry: true);
+        receiver.Observe("connected", "");
+        clock.Milliseconds += 60000;
+        Require(receiver.Failed(lost, true) && receiver.RetrySeconds == 2, "stable connection resets the budget");
+
+        foreach (var cancel in new[] {"revoke", "stop", "manual", "dispose"})
+        {
+            receiver.Begin();
+            Require(receiver.Failed(lost, true), "schedule before cancellation");
+            using var lifetime = new CancellationTokenSource();
+            var hold = new TaskCompletionSource();
+            CancellationToken pending = default;
+            var stale = receiver.WaitAsync(lifetime.Token, (_, token) =>
+            {
+                pending = token;
+                return hold.Task;
+            });
+            if (cancel == "manual") receiver.Begin();
+            else if (cancel == "dispose") lifetime.Cancel();
+            else receiver.Stop(revoked: cancel == "revoke");
+            Require(pending.IsCancellationRequested, "cancel stale recovery");
+            hold.SetResult();
+            Require(!await stale, "late timer cannot restart or replace a session");
+            if (cancel is "revoke" or "stop")
+            {
+                receiver.Observe("connected", "");
+                Require(!receiver.Describe(null, true).Ready, "late event after revoke");
+            }
+        }
+        receiver.Begin();
+        Require(!receiver.Failed(lost, false), "no retry without a saved enabled invitation");
+        receiver.Begin();
+        Require(!receiver.Failed(new RemoteConnections.HostApprovalRequired(), true) &&
+            receiver.Phase == InvitationPhase.NeedsApproval &&
+            receiver.Describe("stopped", false).Text == receiver.Notice, "manual permission required");
+        receiver.Begin();
+        Require(receiver.Failed(lost, true), "pending recovery before settings error");
+        var wait = receiver.WaitAsync(default);
+        Require(!receiver.Failed(new InvitationStore.Unavailable(), true) && !await wait,
+            "unreadable preference cancels even a queued restart");
+        receiver.Observe("offer", "LD-F-test-only");
+        Require(receiver.NeedsAttention && receiver.Phase == InvitationPhase.SettingsUnavailable &&
+            receiver.Describe("stopped", true).Text == receiver.Notice && !receiver.Describe(null, true).Ready,
+            "late offer cannot obscure a blocked invitation");
+        receiver.Stop();
+        Require(!receiver.NeedsAttention, "manual stop clears stale warning");
+        receiver.RevokeFailed(new InvitationStore.Unavailable());
+        Require(receiver.RevocationPending && receiver.NeedsAttention &&
+            receiver.ReconcileRevocation(default)!.Contains(UiText.T("重新读取")),
+            "blocked revoke offers to check access again");
+        foreach (var choice in new[] {InvitationPreference.Enabled, InvitationPreference.Disabled, InvitationPreference.Missing})
+        {
+            string hint = receiver.ReconcileRevocation(new(choice, true))!;
+            Require(receiver.RevocationPending && !receiver.Describe(null, true).Ready &&
+                hint.Contains(UiText.T("撤销邀请")) && !hint.Contains(UiText.T("恢复邀请")),
+                "re-read after failed revoke must not suggest restoring access");
+        }
+        Require(receiver.ReconcileRevocation(new(InvitationPreference.Disabled, false)) == receiver.Notice &&
+            receiver.Phase == InvitationPhase.Revoked && !receiver.RevocationPending,
+            "a confirmed missing profile completes revocation");
+        receiver.RevokeFailed(new IOException("private path"));
+        Require(!receiver.Notice!.Contains("private path"), "incomplete revoke never displays a file path");
+        receiver.Begin();
+        Require(!receiver.RevocationPending, "manual restart clears the old warning");
+    }
+
+    static void InvitationFiles()
+    {
+        var directory = Directory.CreateTempSubdirectory("linkdesk-lifecycle-").FullName;
+        var preference = Path.Combine(directory, "preference");
+        var profile = Path.Combine(directory, "profile");
+        const string fixture = "not a live invitation";
+        var store = new InvitationStore(profile, preference);
+        var enabled = new InvitationSettings(InvitationPreference.Enabled, true);
+        void Blocked(string label)
+        {
+            var current = store.Read();
+            Require(!current.Available && !current.KeepByDefault && !current.CanRestore, label);
+            foreach (Action change in new Action[] { store.Revoke, () => store.PrepareNew(enabled, true),
+                () => store.PrepareNew(enabled, false) })
+            {
+                bool refused = false;
+                try { change(); } catch (InvitationStore.Unavailable) { refused = true; }
+                Require(refused, label + " blocks changes");
+            }
+        }
+        try
+        {
+            var fresh = store.Read();
+            Require(fresh.Preference == InvitationPreference.Missing && fresh.KeepByDefault &&
+                !fresh.CanRestore, "new installation");
+            File.WriteAllText(profile, fixture);
+            Require(store.Read().CanRestore && !File.Exists(preference), "pre-toggle invitation stays read-only");
+            bool changed = false;
+            try { store.PrepareNew(fresh, false); } catch (InvalidOperationException) { changed = true; }
+            Require(changed && !File.Exists(preference) && File.ReadAllText(profile) == fixture,
+                "stale generate cannot overwrite a newly available invitation");
+            File.WriteAllText(preference, "0");
+            var disabled = store.Read();
+            Require(disabled.HasProfile && !disabled.KeepByDefault && !disabled.CanRestore, "explicit opt-out");
+            store.PrepareNew(disabled, false);
+            Require(store.Read() == disabled && File.ReadAllText(profile) == fixture,
+                "temporary invite never reactivates a disabled invitation");
+            using (File.Open(preference, FileMode.Open, FileAccess.Read, FileShare.None))
+                Blocked("locked opt-out is not missing");
+            Require(store.Read() == disabled && File.ReadAllText(profile) == fixture, "opt-out unchanged");
+            File.WriteAllText(preference, "1\r\n", new UTF8Encoding(true));
+            Require(store.Read() == enabled, "legacy BOM option");
+            using (File.Open(profile, FileMode.Open, FileAccess.Read, FileShare.None))
+                Blocked("locked profile is not a first-run invitation");
+            Require(store.Read() == enabled && File.ReadAllText(profile) == fixture, "profile untouched after lock");
+            using (File.Open(preference, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                bool denied = false;
+                try { store.Revoke(); }
+                catch (Exception error) when (error is UnauthorizedAccessException or IOException) { denied = true; }
+                Require(denied && store.Read() == enabled && File.ReadAllText(profile) == fixture,
+                    "preference write failure preserves both files");
+            }
+            foreach (byte[] corrupt in new byte[][] { [], [0xff], [0], "01"u8.ToArray(), "true"u8.ToArray(),
+                "  "u8.ToArray(), Encoding.UTF8.GetBytes("1" + new string(' ', 40)) })
+            {
+                File.WriteAllBytes(preference, corrupt);
+                Blocked("bad preference");
+                Require(File.ReadAllBytes(preference).SequenceEqual(corrupt) && File.ReadAllText(profile) == fixture,
+                    "unreadable preference and profile unchanged");
+            }
+            File.Delete(preference);
+            Directory.CreateDirectory(preference);
+            Blocked("inaccessible preference path");
+            Require(Directory.Exists(preference) && File.ReadAllText(profile) == fixture,
+                "permission error never deletes saved credentials");
+            Directory.Delete(preference);
+            store.Revoke();
+            Require(!File.Exists(profile) && File.ReadAllText(preference) == "0", "explicit revoke");
+            store.PrepareNew(store.Read(), true);
+            Require(store.Read().KeepByDefault && !store.Read().CanRestore, "opt-in waits for helper to create profile");
+            File.WriteAllText(profile, fixture);
+            Require(store.Read().CanRestore, "preference can be re-read after correction");
+            store.Revoke();
+            Require(Directory.GetFiles(directory).Length == 1 && File.ReadAllText(preference) == "0",
+                "no temporary files or invitations after revoke");
+        }
+        finally
+        {
+            if (Directory.Exists(preference)) Directory.Delete(preference);
+            else File.Delete(preference);
+            File.Delete(profile);
+            Directory.Delete(directory);
+        }
+    }
+
+    static async Task<int> Run(string[] args)
+    {
+        if (args is ["--validate-layout", var stage, var hostPackage])
+        {
+            string PathFor(string key) =>
+                key == @"host\tools\LinkDeskHostService.exe" ? Path.Combine(hostPackage, "tools", "sunshinesvc.exe") :
+                key.StartsWith(@"host\") ? Path.Combine(hostPackage, key[5..]) :
+                key.StartsWith(@"stream\") ? Path.Combine(stage, "engines", key) : Path.Combine(stage, key);
+            var actual = LocalDiagnostics.Inspect(key => StreamingRuntime.Read(PathFor(key)),
+                () => ServiceControllerStatus.Running, () => true);
+            Require(actual.StartsWith(UiText.T("串流和直连组件检查通过。")), actual);
+            var corrupt = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".exe");
+            try
+            {
+                File.WriteAllBytes(corrupt, [0]);
+                Require(StreamingRuntime.Read(corrupt) == null, "damaged binary");
+                File.Copy(PathFor(@"stream\SDL3.dll"), corrupt, true);
+                Require(StreamingRuntime.Read(corrupt) == null, "library masquerading as an executable");
+                File.Copy(PathFor(@"direct\LinkDeskDirect.exe"), corrupt, true);
+                using (var stream = File.OpenWrite(corrupt)) stream.SetLength(4096);
+                Require(StreamingRuntime.Read(corrupt) == null, "truncated PE");
+            }
+            finally { File.Delete(corrupt); }
+            Console.WriteLine("PASS staged diagnostics including executable validation.");
+            return 0;
+        }
+        if (args.Length > 0)
+        {
+            if (args[0] == "blocked")
+            {
+                Console.WriteLine(@"{""State"":""ready""}");
+                await Task.Delay(TimeSpan.FromSeconds(15));
+                return 0;
+            }
+            if (args[0] == "eof") return 0;
+            while (await Console.In.ReadLineAsync() is { } line) Console.WriteLine(line);
+            return 0;
+        }
+
+        static (DirectConnection, Process) Start(string mode, bool iroh = false)
+        {
+            var start = new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true,
+                RedirectStandardOutput=true, StandardInputEncoding=new UTF8Encoding(false)
+            };
+            if (Path.GetFileNameWithoutExtension(Environment.ProcessPath)!.Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                start.ArgumentList.Add(typeof(LifecycleChecks).Assembly.Location);
+            start.ArgumentList.Add(mode);
+            var child = Process.Start(start)!;
+            return (new DirectConnection(child, iroh), Process.GetProcessById(child.Id));
+        }
+
+        InvitationFiles();
+        LocalChecks();
+        await Recovery();
+        foreach (var value in new[] { "汉字\r\n🚀", "real\tspaces", new string('q',DirectConnection.MaxClipboardBytes) })
+        {
+            var payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+            Require(DirectConnection.TryReadClipboard(payload, out var text) && value == text, "clipboard roundtrip");
+        }
+        foreach (var payload in new[] { "", "a", "a\n==", "....", "/w==", "YQBi", " ", "Wg==    ",
+            Convert.ToBase64String(new byte[DirectConnection.MaxClipboardBytes + 3]),
+            Convert.ToBase64String(Encoding.UTF8.GetBytes(new string('x', DirectConnection.MaxClipboardBytes + 1))) })
+        {
+            Require(!DirectConnection.TryReadClipboard(payload, out var text) && text == "", "invalid clipboard");
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+        var ct = timeout.Token;
+        foreach (var state in new[] {"not-started", "already-exited", "running"})
+        {
+            var marker = Path.GetTempFileName();
+            using var fixture = new Process();
+            if (state != "not-started")
+            {
+                var si = new ProcessStartInfo(Environment.ProcessPath!)
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+                };
+                if (Path.GetFileNameWithoutExtension(Environment.ProcessPath)!.Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                    si.ArgumentList.Add(typeof(LifecycleChecks).Assembly.Location);
+                si.ArgumentList.Add(state == "running" ? "blocked" : "eof");
+                fixture.StartInfo = si;
+                Require(fixture.Start(), "child created");
+                if (state == "already-exited") await fixture.WaitForExitAsync(ct);
+                else await fixture.StandardOutput.ReadLineAsync(ct);
+            }
+            using var probe = new RelayConnections.RelayProcess(fixture, marker);
+            Require(probe.Running == (state == "running"), "relay status");
+            Require(probe.TryStop() && probe.TryStop(), "repeat stop");
+            Require(!probe.Running && !File.Exists(marker), "marker cleanup");
+        }
+        var (connection, process) = Start("echo");
+        using (process)
+        using (connection)
+        {
+            foreach (var bad in new[] {"", "{", "null", "{}", "[]", "{\"State\":null}", "{\"State\":\"  \"}",
+               "{\"State\":\"error\"}", "{\"State\":\"error\",\"Value\":null}", "{\"State\":7}"})
+            {
+                await connection.SendAsync(bad);
+                try { await connection.ReadAsync(ct); Require(false, "malformed event accepted"); }
+                catch (InvalidOperationException e)
+                {
+                    Require(!e.Message.Contains("Json") && e is not DirectConnection.Interrupted,
+                        "malformed input is not a temporary network outage");
+                }
+            }
+            foreach (var reason in new[] {"signalingUnavailable", "signalingSavedAddress", "iceDiscovery",
+                "iceFailed", "signalingRejected", "signalingProfile", "signalingAuthentication", "signalingCA",
+                "authenticationFailed", "expired", "invalidCode", "portsBusy", "hostUnavailable", "unknown"})
+            {
+                bool temporary = reason is "signalingUnavailable" or "signalingSavedAddress" or "iceDiscovery" or "iceFailed";
+                await connection.SendAsync(JsonSerializer.Serialize(new { State = "error", Value = reason + ":private-test" }));
+                try { await connection.ReadAsync(ct); Require(false, "error treated as an event"); }
+                catch (InvalidOperationException e)
+                {
+                    Require((e is DirectConnection.Interrupted) == temporary && !e.Message.Contains("private-test"),
+                        "classify transport failures using helper reason");
+                    var receiver = new InvitationRecovery();
+                    receiver.Begin();
+                    Require(receiver.Failed(e, true) == temporary, "eligible saved profile: " + reason);
+                }
+            }
+            foreach (var status in new[] {401, 403, 404, 409, 429, 503})
+            {
+                var code = "signalingRejected: HTTP " + status;
+                await connection.SendAsync(JsonSerializer.Serialize(new { State = "error", Value = code }));
+                try { await connection.ReadAsync(ct); Require(false, "rejected request treated as an event"); }
+                catch (DirectConnection.Rejected rejection)
+                {
+                    var receiver = new InvitationRecovery();
+                    receiver.Begin();
+                    Require(!receiver.Failed(rejection, true) && receiver.RetrySeconds == 0,
+                        "HTTP rejection cannot start a new helper");
+                    Require(receiver.Notice == new DirectConnection.Rejected(status is 429 or 503).Message &&
+                        !receiver.Notice!.Contains("HTTP"), "safe localized status");
+                }
+            }
+            var received = new List<string>();
+            connection.OnVoiceFrame = received.Add;
+            await connection.SendAsync("{\"State\":\"voiceFrame\"}");
+            await connection.SendAsync("{\"State\":\"voiceFrame\",\"Value\":null}");
+            await connection.SendAsync("{\"State\":\"voiceFrame\",\"Value\":\"sample\"}");
+            await connection.SendAsync("{\"State\":\"connected\"}");
+            Require(await connection.ReadAsync(ct)==("connected",""), "optional value");
+            Require(received.SequenceEqual(["sample"]), "empty voice data ignored");
+            var expected = Enumerable.Range(0, 80).Select(i=>i+"-"+new string('x',800)).ToHashSet();
+            var writes = expected.Select(payload=>Task.Run(()=>connection.SendAsync(JsonSerializer.Serialize(new {State="item",Value=payload})))).ToArray();
+            for (int i=0;i<writes.Length;i++)
+                Require(expected.Remove(await connection.WaitForAsync("item",ct)), "whole concurrent records");
+            await Task.WhenAll(writes).WaitAsync(ct);
+            using var interrupted = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var pending = connection.ReadAsync(interrupted.Token);
+            interrupted.Cancel();
+            try { await pending; Require(false, "cancellation swallowed"); }
+            catch (OperationCanceledException) { checks++; }
+            connection.Dispose();
+            await process.WaitForExitAsync(ct);
+            Require(process.HasExited, "graceful helper close");
+            try { await connection.SendAsync("late"); Require(false, "late write"); }
+            catch (ObjectDisposedException) { checks++; }
+        }
+
+        foreach (bool iroh in new[] {false,true})
+        {
+            var (eof, handle)=Start("eof",iroh);
+            using (handle)
+            using (eof)
+            {
+                try { await eof.ReadAsync(ct); Require(false,"missing EOF"); }
+                catch (InvalidOperationException e)
+                {
+                    Require(e.Message.Length > 0 && (e is DirectConnection.Interrupted) == !iroh,
+                        "only an unexpected direct EOF can be retried");
+                }
+            }
+        }
+        for (var trial=0;trial<3;trial++)
+        {
+            var (busy, handle)=Start("blocked");
+            using (handle)
+            using (busy)
+            {
+                await busy.WaitForAsync("ready",ct);
+                var pendingRead=busy.ReadAsync(ct);
+                var large=busy.SendAsync(new string('q',1024*1024));
+                var queued=Enumerable.Range(0,16).Select(i=>busy.SendAsync("pending-"+i)).ToArray();
+                var watch=Stopwatch.StartNew();
+                busy.Dispose();
+                busy.Dispose();
+                Require(watch.ElapsedMilliseconds<500,"dispose returns without blocking UI");
+                await handle.WaitForExitAsync(ct);
+                Require(watch.Elapsed.TotalSeconds<9,"blocked helper released");
+                foreach (var op in queued.Append(large).Append(pendingRead))
+                {
+                    try { await op.WaitAsync(ct); Require(false, "write/read to closed helper"); }
+                    catch (Exception e) when (e is IOException or InvalidOperationException) { checks++; }
+                }
+                Require(busy.OnVoiceFrame is null,"subscriber released");
+            }
+        }
+        Console.WriteLine($"{checks} process-pipe lifecycle checks passed (silent, isolated).");
+        return 0;
+    }
+}

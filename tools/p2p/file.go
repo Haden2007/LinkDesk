@@ -30,6 +30,7 @@ type sharedFile struct {
 }
 
 type filePermissions struct {
+	hostOffset          int
 	hap                 *hapOffer
 	shared              *sharedFile
 	folder              *folderShare
@@ -37,6 +38,8 @@ type filePermissions struct {
 	folderUploads       *folderReceiver
 	clipboard           *clipboardShare
 	clipboardGeneration uint64
+	voice               *desktopVoice
+	voiceSession        *voiceSession
 }
 
 type uploadSink struct {

@@ -2,7 +2,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { router, promptAction } from '@kit.ArkUI';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
-import { fileIo as fs, picker } from '@kit.CoreFileKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { pruneTransferCache, TabletTransfer, TransferView } from '../services/TabletTransfer';
+import { TransferPanel } from './TransferPanel';
 import { HostEntry, HostStore } from '../services/HostStore';
 import { MoonBridgeService, MoonHostInfo } from '../services/MoonBridgeService';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
@@ -13,16 +15,12 @@ import { timeSignalOrigin } from '../services/SignalDiagnostics';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { singleInvitation } from '../common/Invitation';
+import { RouteParams } from '../common/AppTheme';
 
 interface DirectStatus {
   State: string;
   Value: string;
   Answer: string;
-}
-
-interface DirectFileStatus {
-  State: string;
-  Value: string;
 }
 
 function reusableInvitation(code: string): boolean {
@@ -31,6 +29,24 @@ function reusableInvitation(code: string): boolean {
 
 function signaledInvitation(code: string): boolean {
   return reusableInvitation(code) || code.startsWith('LD-D-') || code.startsWith('LD-I1-');
+}
+
+function pairingHint(reason: string, direct: boolean): string {
+  if (reason === 'PIN_WRONG' && !direct) { return 'PIN 未通过，请重新发起配对。'; }
+  if (reason === 'FAILED:expired' || reason === 'FAILED:no_session') {
+    return '配对会话已过期，请重新连接。';
+  }
+  if (reason === 'FAILED:save_host_certificate') {
+    return '无法保存电脑身份。请检查设备剩余空间，再重新配对。';
+  }
+  if (reason === 'FAILED:pairchallenge' || reason === 'FAILED:clientpairingsecret') {
+    return '电脑未确认设备身份。请检查电脑端是否已更新、当前设备是否被禁用或有重复记录。';
+  }
+  if (reason === 'FAILED:server_signature' || reason === 'FAILED:certificate_mismatch') {
+    return '电脑身份校验失败，已停止连接。请在电脑端核实设备和邀请。';
+  }
+  return direct ? '已建立直连，配对未完成。请检查电脑的被控服务，再重新连接。' :
+    '配对未完成，请检查电脑的被控服务或改用连接码。';
 }
 
 function validIpv6(address: string): boolean {
@@ -150,15 +166,16 @@ struct Index {
   @State scanningInvitation: boolean = false;
   @State pairPin: string = '';
   @State pairStatus: string = '';
+  private pairAttempt: number = 0;
   @State directActive: boolean = false;
+  @State private temporaryChoice: boolean = false;
+  @State private guestConnection: boolean = false;
   @State directAnswer: string = '';
   @State directMessage: string = '';
   @State directFamily: string = '';
   @State fileBusy: boolean = false;
-  @State fileCancellable: boolean = false;
-  @State fileProgress: number = 0;
-  @State fileMessage: string = '';
-  private fileTimer: number = -1;
+  @State transferView: TransferView = new TransferView();
+  private transfers: TabletTransfer = new TabletTransfer();
   private directTimer: number = -1;
   @State directConnected: boolean = false;
   private directStartedAt: number = 0;
@@ -175,6 +192,7 @@ struct Index {
   private directExpectedIdentity: string = '';
   private autoDirectPaused: boolean = false;
   private directConfirming: boolean = false;
+  private streamStartupTimedOut: boolean = false;
   private openAfterReconnect: boolean = false;
   private watchAfterReconnect: boolean = false;
   private openingHost: boolean = false;
@@ -212,6 +230,16 @@ struct Index {
   aboutToAppear(): void {
     const context = getContext(this);
     this.bridge.ensureInit(context.filesDir);
+    pruneTransferCache(context.cacheDir);
+    this.transfers.bind(() => this.directConnected && !this.usingIroh ? this.directEpoch : -1,
+      (view: TransferView) => {
+        const finished = this.fileBusy && view.phase === 'idle';
+        this.transferView = view;
+        this.fileBusy = view.phase !== 'idle';
+        if (finished && this.directConnected && this.tab !== 1 && this.pageVisible) {
+          this.releaseIdleFixedConnection();
+        }
+      });
     this.bridge.resumeTunnel = (identity: string, reset: boolean): boolean => {
       if (!identity || this.fileBusy || HostStore.directRoute()[0] !== identity) { return false; }
       if (this.directActive) {
@@ -255,6 +283,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.transfers.detach();
     this.bridge.resumeTunnel = undefined;
   }
 
@@ -479,7 +508,7 @@ struct Index {
     if (this.directActive && reusableInvitation(this.directCode) && !this.fileBusy) {
       this.restartingDirect = true;
       this.directConnected = false;
-      this.directEpoch++;
+      this.advanceDirectEpoch();
       this.directConfirming = false;
       this.bridge.directStop();
     }
@@ -732,8 +761,29 @@ struct Index {
     }
   }
 
+  private closeSheet(): void {
+    if (this.overlayMode === 'pair') {
+      // Dismissing a pending request must not open a desktop when the
+      // asynchronous native reply arrives, even after a new sheet opens.
+      this.pairAttempt++;
+      this.pairPin = '';
+      this.pairStatus = '';
+    }
+    this.overlayMode = 'none';
+  }
+
+  onBackPress(): boolean {
+    if (this.overlayMode === 'none') { return false; }
+    this.closeSheet();
+    return true;
+  }
+
   async startPairing(host: HostEntry, viewOnly: boolean = false): Promise<void> {
     const directPairing: boolean = host.address === MoonBridgeService.DIRECT_HOST && this.directConnected;
+    const epoch = this.directEpoch;
+    const attempt = ++this.pairAttempt;
+    const current = (): boolean => epoch === this.directEpoch && attempt === this.pairAttempt && this.overlayMode === 'pair' &&
+      (!directPairing || (this.directConnected && !this.restartingDirect));
     try {
       // The direct invitation already authenticates this pairing request.
       this.pairPin = directPairing ? '' : this.generatePin();
@@ -745,35 +795,46 @@ struct Index {
     this.overlayMode = 'pair';
     try {
       const begin: string = await this.bridge.pairBegin(host.address);
+      if (!current()) { return; }
       if (begin === 'READY') {
         this.pairStatus = '正在完成配对校验...';
         const pin = directPairing ? '0000' : this.pairPin;
         const done: string = await this.bridge.pairComplete(host.address, pin);
+        if (!current()) { return; }
         if (done === 'PAIRED') {
-          host.paired = true;
           const info = JSON.parse(await this.bridge.getHostInfo(host.address)) as MoonHostInfo;
+          if (!current()) { return; }
+          if (!info.online || info.pairStatus !== 1 || !info.pairedIdentity) {
+            this.pairStatus = '电脑暂未确认配对，请稍后重试';
+            return;
+          }
           this.applyHostInfo(host, info);
           this.rememberDirectHost(host, info);
           HostStore.upsert(host);
           HostStore.rememberAddress(host.address);
-          this.overlayMode = 'none';
-          promptAction.showToast({ message: '配对成功' });
+          this.closeSheet();
+          promptAction.showToast({ message: directPairing && this.guestConnection ? '临时连接已建立' : '配对成功' });
           this.openPairedHost(host, viewOnly);
           return;
         }
-        this.pairStatus = '配对失败: ' + done;
+        this.pairStatus = pairingHint(done, directPairing);
       } else if (begin === 'ALREADY_PAIRED') {
         const info = JSON.parse(await this.bridge.getHostInfo(host.address)) as MoonHostInfo;
+        if (!current()) { return; }
+        if (!info.online || info.pairStatus !== 1 || !info.pairedIdentity) {
+          this.pairStatus = '电脑暂未确认配对，请稍后重试';
+          return;
+        }
         this.applyHostInfo(host, info);
         this.rememberDirectHost(host, info);
         HostStore.upsert(host);
-        this.overlayMode = 'none';
+        this.closeSheet();
         this.openPairedHost(host, viewOnly);
       } else {
-        this.pairStatus = '配对失败: ' + begin;
+        this.pairStatus = pairingHint(begin, directPairing);
       }
     } catch (error) {
-      this.pairStatus = '配对异常: ' + JSON.stringify(error);
+      if (current()) { this.pairStatus = '配对异常，请检查网络后重试'; }
     }
   }
 
@@ -781,12 +842,21 @@ struct Index {
     HostStore.rememberAddress(host.address);
     this.returningFromFixedDesktop = host.address === MoonBridgeService.DIRECT_HOST &&
       this.directCode.startsWith('LD-F-') && HostStore.directRoute()[1] === this.directCode;
-    router.pushUrl({ url: 'pages/AppListPage', params: { address: host.address, enterDesktop: true, viewOnly: viewOnly } });
+    const params = new RouteParams();
+    params.address = host.address;
+    params.enterDesktop = true;
+    params.viewOnly = viewOnly;
+    params.pairedIdentity = host.pairedIdentity;
+    if (host.address === MoonBridgeService.DIRECT_HOST && this.guestConnection) {
+      params.guestGeneration = this.bridge.directGeneration;
+    }
+    router.pushUrl({ url: 'pages/AppListPage', params: params });
   }
 
   async onHostClick(host: HostEntry, viewOnly: boolean = false): Promise<void> {
     if (this.openingHost || this.overlayMode === 'pair') { return; }
     this.openingHost = true;
+    const epoch = this.directEpoch;
     try {
       const staleTunnel = host.address === MoonBridgeService.DIRECT_HOST && !this.directConnected;
       if (staleTunnel && host.online && host.paired && host.pairedIdentity &&
@@ -800,6 +870,7 @@ struct Index {
         alternatives.sort((a: HostEntry, b: HostEntry) => Number(b.online) - Number(a.online));
         for (const alternative of alternatives) {
           const info = JSON.parse(await this.bridge.getHostInfo(alternative.address)) as MoonHostInfo;
+          if (epoch !== this.directEpoch) { return; }
           if (info.online && info.pairStatus === 1 && info.pairedIdentity === host.pairedIdentity) {
             this.applyHostInfo(alternative, info);
             HostStore.upsert(alternative);
@@ -817,6 +888,7 @@ struct Index {
       }
       if (!host.online) {
         const info = JSON.parse(await this.bridge.getHostInfo(host.address)) as MoonHostInfo;
+        if (epoch !== this.directEpoch) { return; }
         this.applyHostInfo(host, info);
         HostStore.upsert(host);
         this.publishHosts();
@@ -834,21 +906,22 @@ struct Index {
         await this.startPairing(host, viewOnly);
       }
     } catch (error) {
-      promptAction.showToast({ message: '无法连接电脑，请稍后重试' });
+      if (epoch === this.directEpoch) { promptAction.showToast({ message: '无法连接电脑，请稍后重试' }); }
     } finally {
-      this.openingHost = false;
+      if (epoch === this.directEpoch) { this.openingHost = false; }
     }
   }
 
   private rememberDirectHost(host: HostEntry, info: MoonHostInfo): void {
-    if (host.address === MoonBridgeService.DIRECT_HOST && reusableInvitation(this.directCode) &&
+    if (!this.guestConnection && host.address === MoonBridgeService.DIRECT_HOST && reusableInvitation(this.directCode) &&
       info.pairStatus === 1 && info.pairedIdentity) {
       HostStore.saveDirect(info.pairedIdentity, this.directCode);
     }
   }
 
   private trySavedDirect(onlyIdentity: string = '', open: boolean = false, watch: boolean = false, resuming: boolean = false): boolean {
-    if (this.scanningInvitation) { return false; }
+    if (this.scanningInvitation || this.guestConnection || (this.temporaryChoice && !open && !resuming)) { return false; }
+    if (!open && !resuming && (this.checkingAddress || this.openingHost || this.overlayMode === 'pair')) { return false; }
     if (!open && this.autoDirectPaused) { return false; }
     if (!open && !resuming && this.pageVisible && this.networkKey === '0') { return false; }
     const route = HostStore.directRoute();
@@ -875,7 +948,8 @@ struct Index {
       promptAction.showToast({ message: '请先断开当前直连' });
       return false;
     }
-    const result: number = this.bridge.directStart(code);
+    const guest = !expectedIdentity && (this.temporaryChoice || !reusableInvitation(code));
+    const result: number = this.bridge.directStart(code, guest);
     if (!this.pageVisible) { hilog.info(0x0000, 'LinkDeskResume', 'renew tunnel'); }
     if (result !== 0) {
       const message = result < 0 ? (code.startsWith('LD-I1-') ? '此版本未包含 iroh，请使用原生连接码' : '此安装包不支持 UDP 直连') :
@@ -883,19 +957,26 @@ struct Index {
       if (!expectedIdentity) { promptAction.showToast({ message: message }); }
       return false;
     }
+    this.guestConnection = guest;
+    this.temporaryChoice = false;
+    if (guest) {
+      HostStore.beginGuest();
+      this.hosts = HostStore.visible();
+    }
     if (!expectedIdentity) {
       this.tab = 1;
       this.overlayMode = 'none';
       this.autoDirectPaused = false;
     }
     this.lastDirectPhase = '';
-    this.directEpoch++;
+    this.advanceDirectEpoch();
     this.directConfirming = false;
     this.cancelFixedRetry();
     this.presence.reset();
     this.nextFixedProbe = 0;
     this.directStartedAt = Date.now();
-    this.directCode = code;
+    this.streamStartupTimedOut = false;
+    this.directCode = guest ? '' : code;
     this.usingIroh = code.startsWith('LD-I1-');
     this.directExpectedIdentity = expectedIdentity;
     this.directActive = true;
@@ -910,8 +991,10 @@ struct Index {
 
   private disconnectByUser(): void {
     this.autoDirectPaused = true;
-    this.directEpoch++;
+    this.streamStartupTimedOut = false;
+    this.advanceDirectEpoch();
     this.directConnected = false;
+    this.transfers?.disconnect();
     this.directConfirming = false;
     this.openAfterReconnect = false;
     this.watchAfterReconnect = false;
@@ -920,14 +1003,61 @@ struct Index {
     this.bridge.directStop();
   }
 
+  private advanceDirectEpoch(): void {
+    // A pending probe or pairing belongs to exactly one connection. The
+    // next session must neither wait for it nor inherit its UI state.
+    this.directEpoch++;
+    this.checkingAddress = false;
+    this.openingHost = false;
+    this.hostMenuDialog?.close();
+    this.hostMenuDialog = undefined;
+    if (this.overlayMode === 'pair') {
+      this.overlayMode = 'none';
+      this.pairPin = '';
+      this.pairStatus = '';
+    }
+  }
+
+  // A fixed invitation can be available before Windows finishes probing the
+  // video encoder. Keep the authenticated path while waiting for the local
+  // host. An online response (including a mismatched identity) must go
+  // straight to the caller's normal identity checks, never into this retry.
+  private async directHostInfo(epoch: number): Promise<MoonHostInfo | undefined> {
+    const deadline = Date.now() + 30000;
+    for (let attempt = 0; attempt < 22; attempt++) {
+      if (epoch !== this.directEpoch || this.restartingDirect || !this.directActive) { return undefined; }
+      let reply: MoonHostInfo | undefined = undefined;
+      try {
+        reply = JSON.parse(await this.bridge.getHostInfo(MoonBridgeService.DIRECT_HOST)) as MoonHostInfo;
+      } catch (error) {
+        // ECONNREFUSED is expected while the host starts its HTTP listener.
+      }
+      if (epoch !== this.directEpoch || this.restartingDirect || !this.directActive) { return undefined; }
+      if (reply?.online) { return reply; }
+      const delay = Math.min(1600, 300 * (attempt + 1));
+      if (Date.now() + delay >= deadline || attempt === 21) { break; }
+      const latest = JSON.parse(this.bridge.directPoll()) as DirectStatus;
+      if (latest.State !== 'connected') { return undefined; }
+      this.directMessage = '电脑已响应，正在等待串流服务启动…';
+      await new Promise<void>((resolve) => { setTimeout(() => resolve(), delay); });
+    }
+    this.streamStartupTimedOut = true;
+    return undefined;
+  }
+
   private async verifySavedDirect(expected: string): Promise<void> {
     const epoch = this.directEpoch;
     this.directConfirming = true;
     try {
-      const info = JSON.parse(await this.bridge.getHostInfo(MoonBridgeService.DIRECT_HOST)) as MoonHostInfo;
+      const info = await this.directHostInfo(epoch);
       if (epoch !== this.directEpoch || this.restartingDirect) { return; }
       const latest = JSON.parse(this.bridge.directPoll()) as DirectStatus;
       if (!this.directActive || latest.State !== 'connected' || this.directExpectedIdentity !== expected) { return; }
+      if (info === undefined) {
+        this.directMessage = '电脑的串流服务还未就绪，已保留配对';
+        this.bridge.directStop();
+        return;
+      }
       const host = HostStore.load().find((entry: HostEntry) => entry.address === MoonBridgeService.DIRECT_HOST &&
         entry.pairedIdentity === expected && entry.paired);
       if (host !== undefined && info.online && info.pairStatus === 0 && info.pairedIdentity === expected) {
@@ -990,8 +1120,10 @@ struct Index {
         this.directFamily = status.Value.slice(0, 4);
       }
       if (this.directExpectedIdentity) {
-        this.directMessage = this.directFamily + ' 已连通，正在确认配对身份…';
-        if (!this.directConfirming) { this.verifySavedDirect(this.directExpectedIdentity); }
+        if (!this.directConfirming) {
+          this.directMessage = this.directFamily + ' 已连通，正在确认配对身份…';
+          this.verifySavedDirect(this.directExpectedIdentity);
+        }
         return;
       }
       this.directConnected = true;
@@ -1003,11 +1135,21 @@ struct Index {
     } else if (status.State === 'error' || status.State === 'closed') {
       clearInterval(this.directTimer);
       this.directTimer = -1;
-      this.directEpoch++;
+      this.advanceDirectEpoch();
       this.directConfirming = false;
       this.directActive = false;
       this.directConnected = false;
+      this.transfers.disconnect();
       this.directAnswer = '';
+      if (this.guestConnection) {
+        this.bridge.directStop();
+        HostStore.endGuest();
+        this.hosts = HostStore.visible();
+        this.guestConnection = false;
+        this.directCode = '';
+        this.autoDirectPaused = true;
+        if (this.overlayMode === 'pair') { this.overlayMode = 'none'; }
+      }
       this.refreshHosts();
       if (this.restartingDirect) {
         this.restartingDirect = false;
@@ -1016,7 +1158,10 @@ struct Index {
         }
         return;
       }
-      if (this.usingIroh) {
+      if (this.streamStartupTimedOut) {
+        this.directMessage = this.directExpectedIdentity ? '电脑的串流服务还未就绪，已保留配对' :
+          '电脑的串流服务还未就绪，请稍后重试';
+      } else if (this.usingIroh) {
         this.directCode = '';
         this.directMessage = status.State === 'error' ? 'iroh 直连失败，请生成新实验码或改用原生连接码' : 'iroh 临时连接已结束';
       } else if (status.Value === 'fixedSetupTimeout') {
@@ -1045,112 +1190,6 @@ struct Index {
     }
   }
 
-  private async beginFileTransfer(upload: boolean): Promise<void> {
-    if (this.fileBusy || !this.directConnected) { return; }
-    this.fileBusy = true;
-    this.fileProgress = 0;
-    this.fileMessage = upload ? '请选择要上传的文件' : '正在下载共享文件…';
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const stage = context.cacheDir + '/linkdesk-file-' + Date.now().toString() + '.part';
-    const invitation = this.directCode;
-    let started = false;
-    try {
-      if (upload) {
-        const options = new picker.DocumentSelectOptions();
-        options.maxSelectNumber = 1;
-        const selected = await new picker.DocumentViewPicker(context).select(options);
-        if (selected.length === 0) {
-          this.fileMessage = '';
-          return;
-        }
-        const input = await fs.open(selected[0], fs.OpenMode.READ_ONLY);
-        try {
-          const info = await fs.stat(input.fd);
-          if (info.size > 32 * 1024 * 1024 * 1024) {
-            this.fileMessage = '文件超过 32 GB';
-            return;
-          }
-          await fs.copyFile(input.fd, stage);
-        } finally {
-          await fs.close(input);
-        }
-      }
-      if (!this.directConnected || invitation !== this.directCode || this.bridge.directFileStart(upload, stage) !== 0) {
-        this.fileMessage = '直连不可用，文件未传输';
-        return;
-      }
-      started = true;
-      this.fileCancellable = true;
-      this.fileMessage = upload ? '正在上传文件…' : '正在下载共享文件…';
-      this.fileTimer = setInterval(() => this.pollFileTransfer(context, stage, upload), 250);
-    } catch (error) {
-      this.fileMessage = '无法读取所选文件或创建临时文件';
-    } finally {
-      if (!started) {
-        await this.removeFileStage(stage);
-        this.fileBusy = false;
-      }
-    }
-  }
-
-  private pollFileTransfer(context: common.UIAbilityContext, stage: string, upload: boolean): void {
-    const status = JSON.parse(this.bridge.directFilePoll()) as DirectFileStatus;
-    if (status.State === 'fileProgress') {
-      this.fileProgress = Math.max(0, Math.min(100, Number(status.Value)));
-    } else if (status.State === 'fileVerifying') {
-      this.fileCancellable = false;
-      this.fileMessage = '正在完成文件校验…';
-    } else if (status.State === 'complete' || status.State === 'cancelled' || status.State === 'failed') {
-      clearInterval(this.fileTimer);
-      this.fileTimer = -1;
-      this.fileCancellable = false;
-      this.finishFileTransfer(context, stage, upload, status.State);
-    }
-  }
-
-  private async finishFileTransfer(context: common.UIAbilityContext, stage: string, upload: boolean,
-    status: string): Promise<void> {
-    try {
-      if (status === 'cancelled') {
-        this.fileMessage = '文件传输已取消';
-      } else if (status === 'failed') {
-        this.fileMessage = '文件传输失败，请检查直连状态、电脑端共享授权和存储空间';
-      } else if (upload) {
-        this.fileMessage = '电脑已接收文件并通过校验';
-      } else {
-        this.fileMessage = '校验通过，请选择保存位置';
-        const options = new picker.DocumentSaveOptions();
-        options.newFileNames = ['LinkDesk-download'];
-        const selected = await new picker.DocumentViewPicker(context).save(options);
-        if (selected.length === 0) {
-          this.fileMessage = '已取消保存';
-          return;
-        }
-        const output = await fs.open(selected[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-        try {
-          await fs.copyFile(stage, output.fd);
-        } finally {
-          await fs.close(output);
-        }
-        this.fileMessage = '文件已保存';
-      }
-    } catch (error) {
-      this.fileMessage = '无法保存文件，请检查目标位置和存储空间';
-    } finally {
-      await this.removeFileStage(stage);
-      this.fileBusy = false;
-      if (this.tab !== 1 && this.pageVisible) { this.releaseIdleFixedConnection(); }
-    }
-  }
-
-  private async removeFileStage(path: string): Promise<void> {
-    try {
-      await fs.unlink(path);
-    } catch (error) {
-      // Failed downloads may not have created a completed staging file.
-    }
-  }
-
   private async scanInvitation(): Promise<void> {
     if (this.scanningInvitation || this.checkingAddress || this.openingHost) { return; }
     if (this.directActive) {
@@ -1158,19 +1197,23 @@ struct Index {
       return;
     }
     this.scanningInvitation = true;
+    const epoch = this.directEpoch;
+    const temporary = this.temporaryChoice;
     let code: string = '';
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const result = await scanBarcode.startScanForResult(context, {
         scanTypes: [scanCore.ScanType.QR_CODE], enableMultiMode: false, enableAlbum: true
       });
+      if (epoch !== this.directEpoch || temporary !== this.temporaryChoice || this.directActive) { return; }
       code = singleInvitation(result.originalValue);
       if (!code) {
         promptAction.showToast({ message: '请扫描电脑「接收直连」中的 LinkDesk 二维码' });
         return;
       }
     } catch (error) {
-      if ((error as BusinessError).code !== 1000500002) {
+      if (epoch === this.directEpoch && temporary === this.temporaryChoice &&
+        (error as BusinessError).code !== 1000500002) {
         promptAction.showToast({ message: '扫码未完成，可粘贴电脑上的连接码' });
       }
       return;
@@ -1184,7 +1227,7 @@ struct Index {
 
   private connectInvitation(code: string): void {
     const saved = HostStore.directRoute();
-    if (saved[1] === code && saved[0]) {
+    if (!this.temporaryChoice && saved[1] === code && saved[0]) {
       const host = HostStore.load().find((entry: HostEntry) => entry.address === MoonBridgeService.DIRECT_HOST &&
         entry.paired && entry.pairedIdentity === saved[0]);
       if (host !== undefined) {
@@ -1211,7 +1254,11 @@ struct Index {
       return;
     }
     if (input.startsWith('LD4-O-') || input.startsWith('LD6P-O-')) {
-      this.startDirect(input);
+      if (this.startDirect(input)) { this.manualAddress = ''; }
+      return;
+    }
+    if (this.temporaryChoice && !this.directActive) {
+      promptAction.showToast({ message: '临时连接请使用连接码或扫码' });
       return;
     }
     let address: string = input.startsWith('LD6:') ? input.slice(4).trim() : input;
@@ -1226,6 +1273,10 @@ struct Index {
       return;
     }
     address = address.toLowerCase();
+    if (address === MoonBridgeService.DIRECT_HOST && (!this.directConnected || this.restartingDirect)) {
+      promptAction.showToast({ message: '请使用连接码重新连接电脑' });
+      return;
+    }
     let entry = HostStore.load().find((host: HostEntry) => host.address === address);
     if (entry === undefined) {
       entry = new HostEntry(address, address, false, false);
@@ -1241,8 +1292,17 @@ struct Index {
       return;
     }
     this.checkingAddress = true;
+    const matchingTunnel = address === MoonBridgeService.DIRECT_HOST && this.directActive && this.directConnected;
+    const epoch = this.directEpoch;
     try {
-      const info = JSON.parse(await this.bridge.getHostInfo(address)) as MoonHostInfo;
+      const info = matchingTunnel ? await this.directHostInfo(epoch) :
+        JSON.parse(await this.bridge.getHostInfo(address)) as MoonHostInfo;
+      if (epoch !== this.directEpoch || (matchingTunnel && (!this.directConnected || this.restartingDirect))) { return; }
+      if (info === undefined) {
+        this.bridge.directStop();
+        promptAction.showToast({ message: '电脑的串流服务还未就绪，请稍后重试' });
+        return;
+      }
       this.applyHostInfo(entry, info);
       this.rememberDirectHost(entry, info);
       HostStore.reveal(entry);
@@ -1250,9 +1310,9 @@ struct Index {
       this.publishHosts();
       this.onHostClick(entry);
     } catch (error) {
-      promptAction.showToast({ message: '无法连接电脑，请检查地址与网络' });
+      if (epoch === this.directEpoch) { promptAction.showToast({ message: '无法连接电脑，请检查地址与网络' }); }
     } finally {
-      this.checkingAddress = false;
+      if (epoch === this.directEpoch) { this.checkingAddress = false; }
     }
   }
 
@@ -1262,23 +1322,31 @@ struct Index {
   }
 
   private openHostMenu(host: HostEntry): void {
+    const epoch = this.directEpoch;
+    const address = host.address;
+    const identity = host.pairedIdentity;
+    const current = (): boolean => {
+      if (epoch !== this.directEpoch || address !== host.address || identity !== host.pairedIdentity) { return false; }
+      const entry = HostStore.load().find((item: HostEntry) => item.address === address);
+      return entry ? entry.pairedIdentity === identity : address !== MoonBridgeService.DIRECT_HOST;
+    };
     this.hostMenuDialog = new CustomDialogController({
       builder: HostMenuDialog({
         hostTitle: host.name,
         onOpen: () => {
-          this.onHostClick(host);
+          if (current()) { this.onHostClick(host); }
         },
         onWatch: () => {
-          this.onHostClick(host, true);
+          if (current()) { this.onHostClick(host, true); }
         },
         onTest: () => {
-          this.testHost(host);
+          if (current()) { this.testHost(host); }
         },
         onDelete: () => {
-          this.confirmDeleteHost(host);
+          if (current()) { this.confirmDeleteHost(host); }
         },
         onDetails: () => {
-          this.showHostDetails(host);
+          if (current()) { this.showHostDetails(host); }
         }
       }),
       autoCancel: true,
@@ -1295,6 +1363,7 @@ struct Index {
   }
 
   private async testHost(host: HostEntry): Promise<void> {
+    const epoch = this.directEpoch;
     if (!this.directConnected && this.usesFixedInvitation(host)) {
       if (this.directActive) {
         promptAction.showToast({ message: '正在建立直连' });
@@ -1308,7 +1377,7 @@ struct Index {
         return;
       }
       await this.refreshFixed(generation);
-      if (generation === this.refreshGeneration && this.pageVisible && this.fixedReport) {
+      if (epoch === this.directEpoch && generation === this.refreshGeneration && this.pageVisible && this.fixedReport) {
         promptAction.showToast({ message: '固定邀请　' + this.fixedReport });
       }
       return;
@@ -1317,6 +1386,7 @@ struct Index {
     const start: number = Date.now();
     try {
       const text: string = await this.bridge.getHostInfo(host.address);
+      if (epoch !== this.directEpoch) { return; }
       const info = JSON.parse(text) as MoonHostInfo;
       const ms: number = Date.now() - start;
       promptAction.showToast({
@@ -1324,11 +1394,12 @@ struct Index {
           : ('主机离线，耗时 ' + ms.toString() + ' ms')
       });
     } catch (error) {
-      promptAction.showToast({ message: '连接失败：' + JSON.stringify(error) });
+      if (epoch === this.directEpoch) { promptAction.showToast({ message: '连接失败，请检查当前网络' }); }
     }
   }
 
   private async showHostDetails(host: HostEntry): Promise<void> {
+    const epoch = this.directEpoch;
     if (!this.directConnected && this.usesFixedInvitation(host)) {
       AlertDialog.show({
         title: '主机详情',
@@ -1348,6 +1419,7 @@ struct Index {
     }
     try {
       const text: string = await this.bridge.getHostInfo(host.address);
+      if (epoch !== this.directEpoch) { return; }
       const info = JSON.parse(text) as MoonHostInfo;
       AlertDialog.show({
         title: '主机详情',
@@ -1359,6 +1431,7 @@ struct Index {
         confirm: { value: '关闭', action: () => {} }
       });
     } catch (error) {
+      if (epoch !== this.directEpoch) { return; }
       AlertDialog.show({
         title: '主机详情',
         message: '名称：' + host.name + '\n地址：' + host.address +
@@ -1370,12 +1443,24 @@ struct Index {
   }
 
   private confirmDeleteHost(host: HostEntry): void {
+    const epoch = this.directEpoch;
+    const address = host.address;
+    const identity = host.pairedIdentity;
+    const temporary = HostStore.isGuest();
     AlertDialog.show({
       title: '删除电脑',
       message: '确定要删除 ' + host.name + '（' + host.address + '）吗？',
       primaryButton: {
         value: '删除',
         action: () => {
+          const current = HostStore.load().find((entry: HostEntry) => entry.address === address);
+          if (epoch !== this.directEpoch || temporary !== HostStore.isGuest() ||
+            identity !== host.pairedIdentity || address !== host.address ||
+            (current && current.pairedIdentity !== identity) ||
+            (!current && address === MoonBridgeService.DIRECT_HOST)) {
+            promptAction.showToast({ message: '设备状态已变化，请重新选择' });
+            return;
+          }
           if (host.address === MoonBridgeService.DIRECT_HOST ||
             (host.pairedIdentity && HostStore.directRoute()[0] === host.pairedIdentity)) {
             this.disconnectByUser();
@@ -1557,6 +1642,19 @@ struct Index {
       }
       .width('100%').margin({ top: 8 })
       this.addressField('输入原生连接码、iroh 实验码或电脑地址')
+      if (!this.directActive) {
+        Row({ space: 8 }) {
+          Column({ space: 3 }) {
+            Text('临时连接').fontSize(15).fontColor($r('app.color.app_text'))
+            Text('仅本次使用连接码，保留本机已有的固定配对').fontSize(12).fontColor($r('app.color.app_text_dim'))
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.temporaryChoice })
+            .selectedColor($r('app.color.app_primary')).accessibilityText('临时连接')
+            .onChange((value: boolean) => { this.temporaryChoice = value; })
+        }.width('100%')
+      } else if (this.guestConnection) {
+        Text('临时连接 · 断开后恢复本机原有设备').fontSize(13).fontColor($r('app.color.app_primary'))
+      }
       Button(this.checkingAddress ? '正在连接…' : '开始远控')
         .height(47).width('100%').borderRadius(12).margin({ top: 13 })
         .backgroundColor($r('app.color.app_primary'))
@@ -1575,35 +1673,11 @@ struct Index {
           this.disconnectByUser();
         })
       }
-      Divider().color($r('app.color.app_divider'))
-      Text('文件传输').fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.app_text'))
-      if (this.usingIroh && this.directActive) {
-        Text('iroh 临时连接仅支持桌面串流，传文件请使用原生连接码').fontSize(13).fontColor($r('app.color.app_text_dim'))
-      } else if (!this.directConnected && !this.fileBusy) {
-        Text('建立直连后可上传或下载单个文件').fontSize(13).fontColor($r('app.color.app_text_dim'))
-      }
-      Row({ space: 10 }) {
-        Button('下载共享文件').enabled(this.directConnected && !this.usingIroh && !this.fileBusy)
-          .onClick(() => { this.beginFileTransfer(false); })
-        Button('上传文件').enabled(this.directConnected && !this.usingIroh && !this.fileBusy)
-          .onClick(() => { this.beginFileTransfer(true); })
-      }.width('100%')
-      if (this.fileBusy) {
-        Progress({ value: this.fileProgress, total: 100, type: ProgressType.Linear })
-          .width('100%').color($r('app.color.app_primary'))
-      }
-      if (this.fileMessage.length > 0) {
-        Text(this.fileMessage).fontSize(13).fontColor($r('app.color.app_text_dim'))
-      }
-      if (this.fileCancellable) {
-        Button('取消传输').onClick(() => {
-          this.fileCancellable = false;
-          this.bridge.directFileCancel();
-        })
-      }
     }
     .width('100%').alignItems(HorizontalAlign.Start).padding(20)
     .borderRadius(14).backgroundColor($r('app.color.app_surface'))
+    TransferPanel({ available: this.directConnected && !this.usingIroh, iroh: this.directActive && this.usingIroh,
+      status: this.transferView, model: this.transfers })
   }
 
   @Builder
@@ -1647,7 +1721,7 @@ struct Index {
             .fontColor($r('app.color.app_text'))
           Button('×').width(32).height(32).fontSize(23).padding(0)
             .fontColor($r('app.color.app_text_dim')).backgroundColor($r('app.color.app_button_bg'))
-            .accessibilityText('关闭').onClick(() => { this.overlayMode = 'none'; })
+            .accessibilityText('关闭').onClick(() => { this.closeSheet(); })
         }
         .width('100%')
         if (this.overlayMode === 'add') {
@@ -1661,7 +1735,7 @@ struct Index {
         } else if (this.overlayMode === 'pair') {
           if (this.pairPin.length > 0) {
             Text(this.pairPin).fontSize(46).fontWeight(FontWeight.Bold).fontColor($r('app.color.app_primary'))
-            Text('请在 Windows 的 LinkDesk 被控设置里输入此 PIN')
+            Text('请在电脑端确认配对并输入此 PIN。扫码或用连接码可自动配对。')
               .fontSize(15).textAlign(TextAlign.Center).fontColor($r('app.color.app_text'))
           }
           Text(this.pairStatus).fontSize(13).fontColor($r('app.color.app_text_dim'))

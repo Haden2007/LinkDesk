@@ -30,6 +30,8 @@ public class StreamConfiguration {
     public boolean isAdaptiveRate() { return adaptiveRate; }
     private int colorSpace;
     private boolean persistGamepadsAfterDisconnect;
+    private boolean startsViewOnly;
+    private boolean viewOnlyLocked;
 
     public static class Builder {
         private StreamConfiguration config = new StreamConfiguration();
@@ -87,6 +89,12 @@ public class StreamConfiguration {
 
         public StreamConfiguration.Builder setAttachedGamepadMask(int attachedGamepadMask) {
             config.attachedGamepadMask = attachedGamepadMask;
+            return this;
+        }
+
+        public StreamConfiguration.Builder setViewOnly(boolean enabled, boolean locked) {
+            config.startsViewOnly = enabled || locked;
+            config.viewOnlyLocked = locked;
             return this;
         }
 
@@ -210,11 +218,19 @@ public class StreamConfiguration {
     }
 
     public int getAttachedGamepadMask() {
-        return attachedGamepadMask;
+        return startsViewOnly ? 0 : attachedGamepadMask;
     }
 
     public boolean getPersistGamepadsAfterDisconnect() {
-        return persistGamepadsAfterDisconnect;
+        return !startsViewOnly && persistGamepadsAfterDisconnect;
+    }
+
+    public boolean startsViewOnly() {
+        return startsViewOnly;
+    }
+
+    public boolean isViewOnlyLocked() {
+        return viewOnlyLocked;
     }
 
     public int getClientRefreshRateX100() {

@@ -535,11 +535,17 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
     ListenerCallbacks.stageComplete(STAGE_INPUT_STREAM_START);
     Limelog("done\n");
     
-    // Wiggle the mouse a bit to wake the display up
-    LiSendMouseMoveEvent(1, 1);
-    PltSleepMs(10);
-    LiSendMouseMoveEvent(-1, -1);
-    PltSleepMs(10);
+    // A view-only connection cannot move the owner's pointer, even at startup.
+#ifdef LINKDESK_VIEW_ONLY
+    extern int LDViewOnlyEnabled(void);
+    if (!LDViewOnlyEnabled())
+#endif
+    {
+        LiSendMouseMoveEvent(1, 1);
+        PltSleepMs(10);
+        LiSendMouseMoveEvent(-1, -1);
+        PltSleepMs(10);
+    }
 
     ListenerCallbacks.connectionStarted();
 

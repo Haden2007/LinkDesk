@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/linkdeskVoicePage" style="@style/LinkDeskStreamDetails"
+    android:paddingBottom="12dp" android:paddingStart="10dp" android:paddingEnd="10dp">
+    <TextView android:id="@+id/linkdeskVoiceStatus" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:accessibilityLiveRegion="polite"
+        android:textColor="#FFFFC7A8" android:textSize="14sp"
+        android:text="@string/linkdesk_voice_requirements" android:paddingBottom="10dp" />
+    <Button android:id="@+id/linkdeskVoiceEnd" style="@style/LinkDeskStreamAction"
+        android:background="@drawable/linkdesk_voice_badge" android:gravity="center"
+        android:visibility="gone" android:text="@string/linkdesk_voice_hang_up" />
+    <Button android:id="@+id/linkdeskVoiceTalk" style="@style/LinkDeskStreamAction"
+        android:background="@drawable/linkdesk_voice_choice" android:drawablePadding="8dp"
+        android:drawableStart="@drawable/linkdesk_voice_call" android:layout_marginTop="8dp"
+        android:text="@string/linkdesk_voice_talk" android:minHeight="48dp" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="6dp" android:layout_marginBottom="6dp" android:textSize="13sp"
+        android:textColor="#FFF2E7E1" android:text="@string/linkdesk_voice_talk_note" />
+    <Button android:id="@+id/linkdeskVoiceMicrophone" style="@style/LinkDeskStreamAction"
+        android:background="@drawable/linkdesk_voice_choice" android:drawablePadding="8dp"
+        android:drawableStart="@drawable/linkdesk_voice_mic" android:layout_marginTop="8dp"
+        android:text="@string/linkdesk_voice_microphone" android:minHeight="48dp" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="6dp" android:layout_marginBottom="16dp" android:textSize="13sp"
+        android:textColor="#FFF2E7E1" android:text="@string/linkdesk_voice_mic_note" />
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textSize="12sp" android:textColor="#FFD8D8D8" android:text="@string/linkdesk_voice_policy" />
+</LinearLayout>

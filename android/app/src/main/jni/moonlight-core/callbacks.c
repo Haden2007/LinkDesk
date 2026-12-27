@@ -461,7 +461,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
                                                            jint clientRefreshRateX100,
                                                            jbyteArray riAesKey, jbyteArray riAesIv,
                                                            jint videoCapabilities,
-                                                           jint colorSpace, jint colorRange, jboolean adaptiveRate) {
+                                                           jint colorSpace, jint colorRange, jboolean adaptiveRate,
+                                                           jboolean viewOnly) {
     SERVER_INFORMATION serverInfo = {
             .address = (*env)->GetStringUTFChars(env, address, 0),
             .serverInfoAppVersion = (*env)->GetStringUTFChars(env, appVersion, 0),
@@ -482,7 +483,8 @@ Java_com_limelight_nvstream_jni_MoonBridge_startConnection(JNIEnv *env, jclass c
             .encryptionFlags = ENCFLG_AUDIO,
             .colorSpace = colorSpace,
             .colorRange = colorRange,
-            .linkdeskAdaptiveRate = adaptiveRate ? 1 : 0
+            .linkdeskAdaptiveRate = adaptiveRate ? 1 : 0,
+            .linkdeskViewOnly = viewOnly ? 1 : 0
     };
 
     jbyte* riAesKeyBuf = (*env)->GetByteArrayElements(env, riAesKey, NULL);

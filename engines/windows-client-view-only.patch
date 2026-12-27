@@ -1,0 +1,358 @@
+diff --git a/app/settings/streamingpreferences.h b/app/settings/streamingpreferences.h
+--- a/app/settings/streamingpreferences.h
++++ b/app/settings/streamingpreferences.h
+@@ -166,6 +166,7 @@
+     int fps;
+     int bitrateKbps;
+     bool linkdeskAdaptiveRate = true;
++    bool linkdeskViewOnly = false; // CLI session only. Never saved to preferences.
+     bool unlockBitrate;
+     bool autoAdjustBitrate;
+     bool enableVsync;
+diff --git a/app/cli/commandlineparser.cpp b/app/cli/commandlineparser.cpp
+--- a/app/cli/commandlineparser.cpp
++++ b/app/cli/commandlineparser.cpp
+@@ -350,6 +350,7 @@
+     parser.addValueOption("fps", "FPS");
+     parser.addValueOption("bitrate", "bitrate in Kbps");
+     parser.addToggleOption("adaptive-rate", "LinkDesk adaptive video bitrate");
++    parser.addFlagOption("view-only", "LinkDesk Desktop viewer (no remote input; Esc exits, F11 toggles fullscreen)");
+     parser.addValueOption("packet-size", "video packet size");
+     parser.addChoiceOption("display-mode", "display mode", m_WindowModeMap.keys());
+     parser.addChoiceOption("audio-config", "audio config", m_AudioConfigMap.keys());
+@@ -523,6 +524,20 @@
+         parser.showError("App not provided");
+     }
+     m_AppName = parser.positionalArguments().at(2);
++    preferences->linkdeskViewOnly = parser.isSet("view-only");
++    if (qEnvironmentVariableIsSet("LINKDESK_REQUIRE_VIEW_ONLY") && !preferences->linkdeskViewOnly) {
++        parser.showError("LinkDesk requires a view-only stream.");
++    }
++    if (preferences->linkdeskViewOnly) {
++        if (m_AppName.compare(QStringLiteral("Desktop"), Qt::CaseInsensitive) != 0) {
++            parser.showError("View-only mode is limited to Desktop.");
++        }
++        // Never quit a remote app, change display settings or mute the host.
++        preferences->quitAppAfter = false;
++        preferences->gameOptimizations = false;
++        preferences->playAudioOnHost = true;
++        preferences->windowMode = StreamingPreferences::WM_WINDOWED;
++    }
+ }
+ 
+ QString StreamCommandLineParser::getHost() const
+diff --git a/app/cli/startstream.cpp b/app/cli/startstream.cpp
+--- a/app/cli/startstream.cpp
++++ b/app/cli/startstream.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <QCoreApplication>
+ #include <QTimer>
++#include <QLocale>
+ 
+ #define COMPUTER_SEEK_TIMEOUT 30000
+ #define APP_SEEK_TIMEOUT 10000
+@@ -129,6 +130,11 @@
+                         m_State = StateStartSession;
+                         session = new Session(m_Computer, app, m_Preferences);
+                         emit q->sessionCreated(app.name, session);
++                    } else if (m_Preferences->linkdeskViewOnly) {
++                        m_State = StateFailure;
++                        emit q->failed(QLocale(qEnvironmentVariable("LINKDESK_VIEW_LANGUAGE", QLocale().name())).language() == QLocale::Chinese
++                            ? QStringLiteral("\u5bf9\u65b9\u6b63\u5728\u4e32\u6d41\u5176\u4ed6\u5e94\u7528\uff0c\u4ec5\u89c2\u770b\u4e0d\u4f1a\u5c06\u5176\u5173\u95ed\u3002")
++                            : QStringLiteral("Another app is streaming. View-only mode will not close it."));
+                     } else {
+                         emit q->appQuitRequired(getCurrentAppName());
+                     }
+@@ -138,7 +144,7 @@
+         // Occurs when there was another app running on computer and user accepted quit
+         // confirmation dialog
+         case Event::AppQuitRequested:
+-            if (m_State == StateSeekApp) {
++            if (m_State == StateSeekApp && !m_Preferences->linkdeskViewOnly) {
+                 m_ComputerManager->quitRunningApp(m_Computer);
+             }
+             break;
+diff --git a/moonlight-common-c/moonlight-common-c/src/Limelight.h b/moonlight-common-c/moonlight-common-c/src/Limelight.h
+--- a/moonlight-common-c/moonlight-common-c/src/Limelight.h
++++ b/moonlight-common-c/moonlight-common-c/src/Limelight.h
+@@ -101,6 +101,7 @@
+     char remoteInputAesKey[16];
+     char remoteInputAesIv[16];
+     int linkdeskAdaptiveRate;
++    int linkdeskViewOnly; // Local input policy; not a negotiated stream capability
+ } STREAM_CONFIGURATION, *PSTREAM_CONFIGURATION;
+ 
+ // Use this function to zero the stream configuration when allocated on the stack or heap
+diff --git a/moonlight-common-c/moonlight-common-c/src/InputStream.c b/moonlight-common-c/moonlight-common-c/src/InputStream.c
+--- a/moonlight-common-c/moonlight-common-c/src/InputStream.c
++++ b/moonlight-common-c/moonlight-common-c/src/InputStream.c
+@@ -651,6 +651,14 @@
+ int startInputStream(void) {
+     int err;
+ 
++    // Keep the public LiSend* APIs in their pre-start state. Do not open
++    // a legacy input socket, start a sender or enqueue the haptics handshake.
++    if (StreamConfig.linkdeskViewOnly) {
++        initialized = false;
++        Limelog("LinkDeskViewOnlyV1: input disabled\n");
++        return 0;
++    }
++
+     // After Gen 5, we send input on the control stream
+     if (AppVersionQuad[0] < 5) {
+         inputSock = connectTcpSocket(&RemoteAddr, AddrLen,
+@@ -684,6 +692,9 @@
+ int stopInputStream(void) {
+     // No more packets should be queued now
+     initialized = false;
++    if (StreamConfig.linkdeskViewOnly) {
++        return 0; // No sender to drain/join; destroyInputStream frees the queues.
++    }
+     LbqSignalQueueShutdown(&packetHolderFreeList);
+ 
+     // Signal the input send thread to drain all pending
+diff --git a/moonlight-common-c/moonlight-common-c/src/Connection.c b/moonlight-common-c/moonlight-common-c/src/Connection.c
+--- a/moonlight-common-c/moonlight-common-c/src/Connection.c
++++ b/moonlight-common-c/moonlight-common-c/src/Connection.c
+@@ -531,11 +531,13 @@
+     ListenerCallbacks.stageComplete(STAGE_INPUT_STREAM_START);
+     Limelog("done\n");
+     
+-    // Wiggle the mouse a bit to wake the display up
+-    LiSendMouseMoveEvent(1, 1);
+-    PltSleepMs(10);
+-    LiSendMouseMoveEvent(-1, -1);
+-    PltSleepMs(10);
++    if (!StreamConfig.linkdeskViewOnly) {
++        // Wiggle the mouse a bit to wake the display up
++        LiSendMouseMoveEvent(1, 1);
++        PltSleepMs(10);
++        LiSendMouseMoveEvent(-1, -1);
++        PltSleepMs(10);
++    }
+ 
+     ListenerCallbacks.connectionStarted();
+ 
+diff --git a/app/streaming/session.cpp b/app/streaming/session.cpp
+--- a/app/streaming/session.cpp
++++ b/app/streaming/session.cpp
+@@ -41,6 +41,7 @@
+ #include <QCursor>
+ #include <QUrl>
+ #include <QScreen>
++#include <QLocale>
+ 
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+ #include <QQuickOpenGLUtils>
+@@ -682,6 +683,7 @@
+     m_StreamConfig.fps = m_Preferences->fps;
+     m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
+     m_StreamConfig.linkdeskAdaptiveRate = m_Preferences->linkdeskAdaptiveRate;
++    m_StreamConfig.linkdeskViewOnly = m_Preferences->linkdeskViewOnly;
+ 
+ #ifndef STEAM_LINK
+     // Opt-in to all encryption features if we detect that the platform
+@@ -1202,7 +1204,7 @@
+     }
+ 
+     // Check for unmapped gamepads
+-    if (!SdlInputHandler::getUnmappedGamepads().isEmpty()) {
++    if (!m_StreamConfig.linkdeskViewOnly && !SdlInputHandler::getUnmappedGamepads().isEmpty()) {
+         emitLaunchWarning(tr("An attached gamepad has no mapping and won't be usable. Connect a supported controller."));
+     }
+ 
+@@ -1274,6 +1276,7 @@
+     {
+         // Only quit the running app if our session terminated gracefully
+         bool shouldQuit =
++                !m_Session->m_StreamConfig.linkdeskViewOnly &&
+                 !m_Session->m_UnexpectedTermination &&
+                 m_Session->m_Preferences->quitAppAfter;
+ 
+@@ -1538,11 +1541,10 @@
+     }
+ #endif
+ 
+-    // Input handler might need to start/stop keyboard grab after changing modes
+-    m_InputHandler->updateKeyboardGrabState();
+-
+-    // Input handler might need stop/stop mouse grab after changing modes
+-    m_InputHandler->updatePointerRegionLock();
++    if (m_InputHandler) {
++        m_InputHandler->updateKeyboardGrabState();
++        m_InputHandler->updatePointerRegionLock();
++    }
+ }
+ 
+ void Session::notifyMouseEmulationMode(bool enabled)
+@@ -1618,8 +1620,8 @@
+                       m_App.id, &m_StreamConfig,
+                       enableGameOptimizations,
+                       m_Preferences->playAudioOnHost,
+-                      m_InputHandler->getAttachedGamepadMask(),
+-                      !m_Preferences->multiController,
++                      m_InputHandler ? m_InputHandler->getAttachedGamepadMask() : 0,
++                      m_InputHandler && !m_Preferences->multiController,
+                       rtspSessionUrl);
+     } catch (const GfeHttpResponseException& e) {
+         emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
+@@ -1720,7 +1722,16 @@
+                                                                          false);
+     }
+ 
+-    int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
++    auto callbacks = k_ConnCallbacks;
++    if (m_StreamConfig.linkdeskViewOnly) {
++        // Let the core supply no-op handlers; never activate local peripherals.
++        callbacks.rumble = nullptr;
++        callbacks.rumbleTriggers = nullptr;
++        callbacks.setMotionEventState = nullptr;
++        callbacks.setControllerLED = nullptr;
++        callbacks.setAdaptiveTriggers = nullptr;
++    }
++    int err = LiStartConnection(&hostInfo, &m_StreamConfig, &callbacks,
+                                 &m_VideoCallbacks, &m_AudioCallbacks,
+                                 NULL, 0, NULL, 0);
+     if (err != 0) {
+@@ -1771,9 +1782,10 @@
+     // We're now active
+     s_ActiveSession = this;
+ 
+-    // Initialize the gamepad code with our preferences
+-    // NB: m_InputHandler must be initialize before starting the connection.
+-    m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width, m_StreamConfig.height);
++    // Viewers do not own a keyboard/mouse capture or an input controller.
++    if (!m_StreamConfig.linkdeskViewOnly) {
++        m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width, m_StreamConfig.height);
++    }
+ 
+     // Kick off the async connection thread then return to the caller to pump the event loop
+     auto thread = new AsyncConnectionStartThread(this);
+@@ -1860,7 +1872,13 @@
+ #ifdef Q_OS_DARWIN
+     std::string windowName = QString(m_Computer->name).toStdString();
+ #else
+-    std::string windowName = QString(m_Computer->name + " - LinkDesk").toStdString();
++    QString title = m_Computer->name + " - LinkDesk";
++    if (m_StreamConfig.linkdeskViewOnly) {
++        title += QLocale(qEnvironmentVariable("LINKDESK_VIEW_LANGUAGE", QLocale().name())).language() == QLocale::Chinese
++            ? QStringLiteral(" | \u4ec5\u89c2\u770b  Esc \u9000\u51fa  F11 \u5168\u5c4f")
++            : QStringLiteral(" | View only  Esc to exit  F11 for fullscreen");
++    }
++    std::string windowName = title.toStdString();
+ #endif
+ 
+     m_Window = SDL_CreateWindow(windowName.c_str(),
+@@ -1893,7 +1911,9 @@
+         }
+     }
+ 
+-    m_InputHandler->setWindow(m_Window);
++    if (m_InputHandler) {
++        m_InputHandler->setWindow(m_Window);
++    }
+ 
+     QSvgRenderer svgIconRenderer(QString(":/res/moonlight.svg"));
+     QImage svgImage(ICON_SIZE, ICON_SIZE, QImage::Format_RGBA8888);
+@@ -1932,7 +1952,7 @@
+     // We still capture in windowed absolute mode because it doesn't
+     // constrain the motion of the cursor. This allows the user to
+     // easily reposition or resize the window.
+-    if (m_IsFullScreen || m_Preferences->absoluteMouseMode) {
++    if (m_InputHandler && (m_IsFullScreen || m_Preferences->absoluteMouseMode)) {
+         // HACK: For Wayland, we wait until we get the first SDL_WINDOWEVENT_ENTER
+         // event where it seems to work consistently on GNOME. For other platforms,
+         // especially where SDL may call SDL_RecreateWindow(), we must only capture
+@@ -2012,6 +2032,32 @@
+             continue;
+         }
+ #endif
++        if (!m_InputHandler) {
++            // Allow only local window and renderer events. Do not grab keys,
++            // pointer or touch, including after a reset or fullscreen change.
++            if (event.type == SDL_KEYDOWN && !event.key.repeat) {
++                if (event.key.keysym.sym == SDLK_ESCAPE) {
++                    goto DispatchDeferredCleanup;
++                }
++                if (event.key.keysym.sym == SDLK_F11) {
++                    toggleFullscreen();
++                }
++            }
++            if (event.type == SDL_USEREVENT) {
++                if (event.user.code != SDL_CODE_FRAME_READY &&
++                        event.user.code != SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER) {
++                    if (event.user.code == SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS) {
++                        SDL_free(event.user.data2);
++                    }
++                    continue;
++                }
++            }
++            else if (event.type != SDL_QUIT && event.type != SDL_WINDOWEVENT &&
++                     event.type != SDL_RENDER_DEVICE_RESET) {
++                continue;
++            }
++        }
++
+         switch (event.type) {
+         case SDL_QUIT:
+             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+@@ -2065,16 +2111,22 @@
+                 if (m_Preferences->muteOnFocusLoss) {
+                     m_AudioMuted = true;
+                 }
+-                m_InputHandler->notifyFocusLost();
++                if (m_InputHandler) {
++                    m_InputHandler->notifyFocusLost();
++                }
+                 break;
+             case SDL_WINDOWEVENT_FOCUS_GAINED:
+                 if (m_Preferences->muteOnFocusLoss) {
+                     m_AudioMuted = false;
+                 }
+-                m_InputHandler->notifyFocusGained();
++                if (m_InputHandler) {
++                    m_InputHandler->notifyFocusGained();
++                }
+                 break;
+             case SDL_WINDOWEVENT_LEAVE:
+-                m_InputHandler->notifyMouseLeave();
++                if (m_InputHandler) {
++                    m_InputHandler->notifyMouseLeave();
++                }
+                 break;
+             }
+ 
+@@ -2257,7 +2309,9 @@
+             m_VideoDecoder->setHdrMode(LiGetCurrentHostDisplayHdrMode());
+ 
+             // After a window resize, we need to reset the pointer lock region
+-            m_InputHandler->updatePointerRegionLock();
++            if (m_InputHandler) {
++                m_InputHandler->updatePointerRegionLock();
++            }
+ 
+             SDL_UnlockMutex(m_DecoderLock);
+             break;
+@@ -2330,7 +2384,9 @@
+ 
+     // Uncapture the mouse and hide the window immediately,
+     // so we can return to the Qt GUI ASAP.
+-    m_InputHandler->setCaptureActive(false);
++    if (m_InputHandler) {
++        m_InputHandler->setCaptureActive(false);
++    }
+     SDL_EnableScreenSaver();
+     SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "0");
+     if (QGuiApplication::platformName() == "eglfs") {
+@@ -2338,7 +2394,9 @@
+     }
+ 
+     // Raise any keys that are still down
+-    m_InputHandler->raiseAllKeys();
++    if (m_InputHandler) {
++        m_InputHandler->raiseAllKeys();
++    }
+ 
+     // Destroy the input handler now. This must be destroyed
+     // before allowwing the UI to continue execution or it could

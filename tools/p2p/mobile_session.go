@@ -208,6 +208,7 @@ func startMobileDirect(code string) int {
 		}
 		mobile.Lock()
 		defer mobile.Unlock()
+		mobileVoice.stop(0)
 		mobile.conn = nil
 		mobile.video = nil
 		mobile.state = mobileState{event: event{State: "closed"}}
@@ -234,6 +235,7 @@ func pollMobileDirect() string {
 func stopMobileDirect() {
 	mobile.Lock()
 	defer mobile.Unlock()
+	mobileVoice.stop(0)
 	if mobile.cancel != nil {
 		mobile.cancel()
 	}

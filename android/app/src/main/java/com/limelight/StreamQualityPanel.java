@@ -12,6 +12,7 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.preferences.ResolutionDialog;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -24,7 +25,8 @@ final class StreamQualityPanel {
     private final PreferenceConfiguration current;
     private final Map<String, Button> sizes = new LinkedHashMap<>();
     private final TextView resolution, bitrate, hint;
-    private final Button frames;
+    private final Button custom, frames;
+    private final SeekBar slider;
     private final Button apply;
     private String size;
     private int fps, kbps;
@@ -43,12 +45,12 @@ final class StreamQualityPanel {
         for (String[] group : new String[][] {{"1280x720","1920x1080","2560x1440"},
                                                {"1280x800","1920x1200","2560x1600"}}) {
             LinearLayout row = row();
-            for (String value : group) {
-                Button b = chip(row, value.replace('x', '×'));
-                sizes.put(value, b);
-                b.setOnClickListener(v -> { size = value; refresh(); });
-            }
+            for (String value : group) addSize(row, value);
         }
+        LinearLayout last = row();
+        addSize(last, PreferenceConfiguration.RES_4K);
+        custom = chip(last, context.getString(R.string.linkdesk_settings_custom_resolution));
+        custom.setOnClickListener(v -> ResolutionDialog.show(context, size, this::selectSize));
         frames = chip(row(), "");
         frames.setOnClickListener(v -> {
             android.widget.PopupMenu menu = new android.widget.PopupMenu(context, v);
@@ -65,10 +67,9 @@ final class StreamQualityPanel {
             menu.show();
         });
         bitrate = label();
-        SeekBar slider = new SeekBar(context);
+        slider = new SeekBar(context);
         slider.setMax(145);
         slider.setProgress(Math.round(kbps / 1000f) - 5);
-        slider.setContentDescription(context.getString(R.string.linkdesk_quality_rate));
         slider.setProgressTintList(ColorStateList.valueOf(0xffff8948));
         slider.setThumbTintList(ColorStateList.valueOf(0xffff8948));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -100,6 +101,17 @@ final class StreamQualityPanel {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
+    private void addSize(LinearLayout row, String value) {
+        Button button = chip(row, value.replace('x', '×'));
+        sizes.put(value, button);
+        button.setOnClickListener(v -> selectSize(value));
+    }
+
+    private void selectSize(String value) {
+        size = value;
+        refresh();
+    }
+
     private LinearLayout row() {
         LinearLayout row = new LinearLayout(context);
         panel.addView(row, ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
@@ -123,7 +135,10 @@ final class StreamQualityPanel {
         button.setGravity(Gravity.CENTER);
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(0);
-        button.setSingleLine();
+        // setSingleLine() also enables a very wide horizontal text layout. A
+        // centered label can then fall outside its chip before the first draw.
+        button.setMaxLines(1);
+        button.setHorizontallyScrolling(false);
         button.setText(title);
         button.setStateListAnimator(null);
         if (android.os.Build.VERSION.SDK_INT >= 26) {
@@ -148,9 +163,12 @@ final class StreamQualityPanel {
         resolution.setText(context.getString(R.string.linkdesk_quality_size) + "  " + size.replace('x', '×'));
         frames.setText(context.getString(R.string.linkdesk_quality_fps) + "  " + fps + " FPS   ▾");
         String rate = kbps % 1000 == 0 ? Integer.toString(kbps / 1000) : Float.toString(kbps / 1000f);
-        bitrate.setText(context.getString(adaptive ? R.string.linkdesk_quality_limit :
-                R.string.linkdesk_quality_rate) + "  " + rate + " Mbps");
+        String rateLabel = context.getString(adaptive ? R.string.linkdesk_quality_limit : R.string.linkdesk_quality_rate);
+        bitrate.setText(rateLabel + "  " + rate + " Mbps");
+        slider.setContentDescription(bitrate.getText());
         sizes.forEach((value, b) -> { if (b.isSelected() != value.equals(size)) paint(b, value.equals(size)); });
+        boolean customSize = !sizes.containsKey(size);
+        if (custom.isSelected() != customSize) paint(custom, customSize);
         hint.setVisibility(adaptive ? android.view.View.VISIBLE : android.view.View.GONE);
         hint.setText(kbps > 60000 ? R.string.linkdesk_quality_range : R.string.linkdesk_quality_hint);
         boolean changed = !size.equals(current.width + "x" + current.height) || fps != current.fps ||

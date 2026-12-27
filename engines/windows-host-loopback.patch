@@ -1,0 +1,232 @@
+diff --git a/src/linkdesk_ports.h b/src/linkdesk_ports.h
+new file mode 100644
+--- /dev/null
++++ b/src/linkdesk_ports.h
+@@ -0,0 +1,117 @@
++#pragma once
++
++#include "config.h"
++#include "network.h"
++
++namespace linkdesk_ports {
++  // The two authenticated tunnel implementations both expose the standard
++  // port map at the client end. Never advertise a host-private loopback port.
++  inline bool private_route = false;
++
++  inline std::uint16_t advertised(int offset) {
++    return private_route ? static_cast<std::uint16_t>(47989 + offset) : net::map_port(offset);
++  }
++}  // namespace linkdesk_ports
++
++#if defined(_WIN32) && defined(LINKDESK_SELECT_PORTS)
++#include <array>
++#include <filesystem>
++#include <fstream>
++
++namespace linkdesk_ports {
++  inline constexpr std::array<unsigned short, 4> alternatives {42989, 40989, 31989, 29989};
++
++  // A table of TCP listeners cannot detect reservations, UDP collisions or
++  // an unavailable dual-stack socket. Probe the same addresses without ever
++  // listening. Release the probes before the engine's normal bind calls.
++  inline bool available(unsigned short base, const boost::asio::ip::address &address) {
++    namespace ip = boost::asio::ip;
++    boost::asio::io_context io;
++    boost::system::error_code ec;
++    for (int offset : {-5, 0, 1, 21, 9, 10, 11, 13}) {
++      const bool tcp = offset <= 1 || offset == 21;
++      const auto port = static_cast<unsigned short>(base + offset);
++      const auto family = address.is_v4() ? AF_INET : AF_INET6;
++      // Use distinct socket types for TCP and UDP. Disable port reuse even
++      // if the existing process permits it.
++      auto bind = [&](auto &sock, const auto &endpoint) {
++        sock.open(endpoint.protocol(), ec);
++        if (ec) return false;
++        const BOOL exclusive = TRUE;
++        if (::setsockopt(sock.native_handle(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
++                         reinterpret_cast<const char *>(&exclusive), sizeof(exclusive)) != 0) return false;
++        if (family == AF_INET6) {
++          sock.set_option(ip::v6_only(false), ec);
++          if (ec) return false;
++        }
++        sock.bind(endpoint, ec);
++        return !ec;
++      };
++      if (tcp) {
++        ip::tcp::socket sock(io);
++        if (!bind(sock, ip::tcp::endpoint(address, port))) return false;
++      } else {
++        ip::udp::socket sock(io);
++        if (!bind(sock, ip::udp::endpoint(address, port))) return false;
++      }
++    }
++    return true;
++  }
++
++  inline std::filesystem::path marker_path() {
++    std::wstring exe(32768, L'\0');
++    const auto len = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
++    if (len == 0 || len >= exe.size()) return {};
++    exe.resize(len);
++    return std::filesystem::path(exe).parent_path() / "linkdesk-stream.port";
++  }
++
++  // Inside the MSI's protected host directory. Never use the working
++  // directory, a network-provided path or an environment variable.
++  inline bool publish(const std::filesystem::path &path, unsigned short base) {
++    if (path.empty()) return false;
++    if (base == 47989) {
++      return DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND;
++    }
++    const auto tmp = path.wstring() + L".new";
++    std::ofstream output(std::filesystem::path(tmp), std::ios::binary | std::ios::trunc);
++    output << std::to_string(base);
++    output.close();
++    if (output && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
++      return true;
++    }
++    DeleteFileW(tmp.c_str());
++    return false;
++  }
++
++  inline bool select_route() {
++    auto &cfg = config::sunshine;
++    if (cfg.port != 47989 || (!cfg.bind_address.empty() && cfg.bind_address != "127.0.0.1")) {
++      // Do not override an administrator's custom binding.
++      return true;
++    }
++    const auto marker = marker_path();
++    namespace ip = boost::asio::ip;
++    const auto address = cfg.bind_address.empty() ?
++      (cfg.address_family == "both" ? ip::address(ip::address_v6::any()) : ip::address(ip::address_v4::any())) :
++      ip::address(ip::address_v4::loopback());
++    if (available(47989, address)) {
++      return publish(marker, 47989);
++    }
++    for (auto base : alternatives) {
++      if (!available(base, ip::address_v4::loopback())) continue;
++      if (!publish(marker, base)) return false;
++      cfg.port = base;
++      cfg.bind_address = "127.0.0.1";
++      cfg.address_family = "ipv4";
++      cfg.csrf_allowed_origins = {
++        "https://localhost:" + std::to_string(base + 1),
++        "https://127.0.0.1:" + std::to_string(base + 1)
++      };
++      private_route = true;
++      return true;
++    }
++    return false;
++  }
++}  // namespace linkdesk_ports
++#endif
+diff --git a/src/main.cpp b/src/main.cpp
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -43,6 +43,8 @@
+ #include "system_tray.h"
+ #include "upnp.h"
+ #include "video.h"
++#define LINKDESK_SELECT_PORTS
++#include "linkdesk_ports.h"
+ 
+ #ifdef __linux__
+   #include "platform/common.h"
+@@ -288,6 +290,16 @@
+   }
+ 
+ #ifdef _WIN32
++  // Pin the route before the (potentially slow) encoder probes. A tunnel
++  // opened while the driver is still warming up must use the same group.
++  if (!linkdesk_ports::select_route()) {
++    BOOST_LOG(fatal) << "LinkDesk: no usable streaming port group or cannot publish local route";
++    return -1;
++  }
++  if (linkdesk_ports::private_route) {
++    BOOST_LOG(info) << "LinkDeskLoopbackV1: standard ports unavailable, using private route "
++                    << config::sunshine.port;
++  }
+   config::select_all_gamepad_drivers_if_licensed(lvh::get_license_status().license.licensed());
+ #endif
+ 
+@@ -475,12 +487,12 @@
+ 
+   std::unique_ptr<platf::deinit_t> mDNS;
+   auto sync_mDNS = std::async(std::launch::async, [&mDNS]() {
+-    mDNS = platf::publish::start();
++    if (!linkdesk_ports::private_route) mDNS = platf::publish::start();
+   });
+ 
+   std::unique_ptr<platf::deinit_t> upnp_unmap;
+   auto sync_upnp = std::async(std::launch::async, [&upnp_unmap]() {
+-    upnp_unmap = upnp::start();
++    if (!linkdesk_ports::private_route) upnp_unmap = upnp::start();
+   });
+ 
+   // FIXME: Temporary workaround: Simple-Web_server needs to be updated or replaced
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -30,6 +30,7 @@
+ #include "httpcommon.h"
+ #include "logging.h"
+ #include "network.h"
++#include "linkdesk_ports.h"
+ #include "nvhttp.h"
+ #include "platform/common.h"
+ #include "process.h"
+@@ -1261,8 +1262,8 @@
+     tree.put("root.appversion", VERSION);
+     tree.put("root.GfeVersion", GFE_VERSION);
+     tree.put("root.uniqueid", http::unique_id);
+-    tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
+-    tree.put("root.ExternalPort", net::map_port(PORT_HTTP));
++    tree.put("root.HttpsPort", linkdesk_ports::advertised(PORT_HTTPS));
++    tree.put("root.ExternalPort", linkdesk_ports::advertised(PORT_HTTP));
+     tree.put("root.MaxLumaPixelsHEVC", video::active_hevc_mode > 1 ? "1869449984" : "0");
+ 
+     // Only include the MAC address for requests sent from paired clients over HTTPS.
+@@ -1462,7 +1463,7 @@
+         "{}{}:{}",
+         launch_session->rtsp_url_scheme,
+         net::addr_to_url_escaped_string(request->local_endpoint().address()),
+-        static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
++        static_cast<int>(linkdesk_ports::advertised(rtsp_stream::RTSP_SETUP_PORT))
+       )
+     );
+     tree.put("root.gamesession", 1);
+@@ -1563,7 +1564,7 @@
+         "{}{}:{}",
+         launch_session->rtsp_url_scheme,
+         net::addr_to_url_escaped_string(request->local_endpoint().address()),
+-        static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
++        static_cast<int>(linkdesk_ports::advertised(rtsp_stream::RTSP_SETUP_PORT))
+       )
+     );
+     tree.put("root.resume", 1);
+diff --git a/src/rtsp.cpp b/src/rtsp.cpp
+--- a/src/rtsp.cpp
++++ b/src/rtsp.cpp
+@@ -27,6 +27,7 @@
+ #include "input.h"
+ #include "logging.h"
+ #include "network.h"
++#include "linkdesk_ports.h"
+ #include "rtsp.h"
+ #include "stream.h"
+ #include "sync.h"
+@@ -1024,11 +1025,11 @@
+ 
+     std::uint16_t port;
+     if (type == "audio"sv) {
+-      port = net::map_port(stream::AUDIO_STREAM_PORT);
++      port = linkdesk_ports::advertised(stream::AUDIO_STREAM_PORT);
+     } else if (type == "video"sv) {
+-      port = net::map_port(stream::VIDEO_STREAM_PORT);
++      port = linkdesk_ports::advertised(stream::VIDEO_STREAM_PORT);
+     } else if (type == "control"sv) {
+-      port = net::map_port(stream::CONTROL_PORT);
++      port = linkdesk_ports::advertised(stream::CONTROL_PORT);
+     } else {
+       cmd_not_found(sock, session, std::move(req));
+ 

@@ -9,12 +9,31 @@ namespace LinkDesk;
 
 internal sealed partial class MainWindow
 {
+    internal enum InvitationStart { Create, ManualRestore, BackgroundRestore, Retry }
+
+    // A background launch may use the service rights already granted to
+    // this account. A retry must not restart a service stopped externally.
+    internal static Task StartInvitationService(InvitationStart start, Func<bool, Task> ensureRunning)
+    {
+        if (start == InvitationStart.Retry)
+            throw new InvalidOperationException(T("被控服务不可用，请检查服务状态。"));
+        return ensureRunning(start is InvitationStart.Create or InvitationStart.ManualRestore);
+    }
+
     private Form? directDialog;
+    private Func<bool>? directClientInUse;
     private Form? directReceiveDialog;
     private Func<Task>? restoreDirectReceiver;
-    private Action<RemoteDevice>? reconnectDevice;
-    private Action<string>? connectByCode;
+    private Action<RemoteDevice, bool>? reconnectDevice;
+    private Action<string, bool>? connectByCode;
     private Guid? activeDirectId;
+
+    // Commands have acknowledgements even when their payload repeats. In
+    // particular, cancelling a voice grant sends no event before re-arming.
+    internal static bool SuppressDuplicateInvitation((string State, string Value)? previous,
+        (string State, string Value) current) => string.IsNullOrWhiteSpace(current.State) || previous == current &&
+        !current.State.StartsWith("clipboard", StringComparison.Ordinal) &&
+        !current.State.StartsWith("voice", StringComparison.Ordinal);
 
     private void SetActiveComputer(Guid? id)
     {
@@ -31,11 +50,22 @@ internal sealed partial class MainWindow
 
     private void RestoreSavedDirectReceiver()
     {
-        if (DirectConnection.HasSavedInvitation) ShowDirect(incoming: true, restore: true);
+        if (ClosingAccess || pausedByUser || receiver.RevocationPending) return;
+        var settings = DirectConnection.Invitations.Read();
+        if (!settings.Available)
+        {
+            receiver.Failed(new InvitationStore.Unavailable(), false);
+            RenderHostStatus();
+            return;
+        }
+        if (sessions.CanRestore(settings.CanRestore, pausedByUser))
+            ShowDirect(incoming: true, restore: true);
     }
 
-    private void ShowDirect(bool incoming = false, bool restore = false, RemoteDevice? saved = null, string? invitation = null)
+    private void ShowDirect(bool incoming = false, bool restore = false, RemoteDevice? saved = null,
+        string? invitation = null, bool watchOnly = false)
     {
+        if (Exiting || (incoming && sessions.Stopping)) return;
         if ((incoming ? directReceiveDialog : directDialog) is { IsDisposed: false } existing)
         {
             if (restore)
@@ -46,8 +76,8 @@ internal sealed partial class MainWindow
             if (!existing.Visible) existing.Show();
             if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
             existing.Activate();
-            if (saved is not null) reconnectDevice?.Invoke(saved);
-            if (invitation is not null) connectByCode?.Invoke(invitation);
+            if (saved is not null) reconnectDevice?.Invoke(saved, watchOnly);
+            if (invitation is not null) connectByCode?.Invoke(invitation, watchOnly);
             return;
         }
         var dialog = new Form
@@ -78,12 +108,14 @@ internal sealed partial class MainWindow
         };
         var notice = Note(T(incoming ? "生成邀请后，只分享给可信设备。" : "粘贴对方的连接码即可连接。"));
         notice.Dock = DockStyle.Top;
-        notice.MaximumSize = Size.Empty;
+        notice.MaximumSize = new Size(dialog.ClientSize.Width - 44, 0);
+        notice.UseMnemonic = false;
         notice.Margin = new Padding(0, 0, 0, 14);
-        var invitationReadyText = T("已就绪，请选择邀请方式。");
+        var invitationPublishedText = T("邀请已生成，请只分享给可信设备。");
         var retryCoordinatorText = T("正在重新连接邀请服务…");
         var retryAddressText = T("正在等待网络恢复…");
         bool toolsOpen = false;
+        VoiceControls? voice = null;
         DirectConnection? session = null;
         string? profile = null;
         Guid? peerId = null;
@@ -91,13 +123,17 @@ internal sealed partial class MainWindow
         string fixedCode = "";
         RemoteDevice? requested = null;
         bool openDesktopAfterConnect = false;
+        bool viewOnly = false;
+        bool launchedDesktop = false;
+        bool retryAsViewer = watchOnly;
         var connected = false;
         var startingHost = false;
         var receivingInBackground = false;
+        var invitationSettings = incoming ? DirectConnection.Invitations.Read() : default;
         var keepInvitation = new CheckBox
         {
             AutoSize = true,
-            Checked = DirectConnection.KeepLocalInvitationByDefault,
+            Checked = invitationSettings.KeepByDefault,
             Text = T("下次启动时恢复邀请")
         };
         var savingInvitation = false;
@@ -154,16 +190,25 @@ internal sealed partial class MainWindow
             return button;
         }
 
-        void Stop()
+        void Stop(bool keepReceiverStatus = false)
         {
             var previous = session;
             session = null;
+            if (incoming && !keepReceiverStatus)
+            {
+                receiver.Stop();
+                RenderHostStatus();
+            }
+            if (launchedDesktop) revokeAgentAccess?.Invoke();
+            launchedDesktop = false;
+            voice?.Detach();
             previous?.Dispose();
             connected = false;
             profile = null;
             peerId = null;
             if (!incoming) SetActiveComputer(null);
             openDesktopAfterConnect = false;
+            viewOnly = false;
             fixedCode = "";
             requested = null;
             receivingInBackground = false;
@@ -185,32 +230,98 @@ internal sealed partial class MainWindow
             receivedClipboardText = null;
         }
 
+        void SettingsUnavailable(bool revoking = false)
+        {
+            invitationSettings = default;
+            var error = new InvitationStore.Unavailable();
+            if (revoking) receiver.RevokeFailed(error);
+            else receiver.Failed(error, false);
+            notice.Text = receiver.ReconcileRevocation(invitationSettings) ?? error.Message;
+            RenderHostStatus();
+        }
+        void RereadSettings()
+        {
+            if (ClosingAccess || session != null || startingHost) return;
+            invitationSettings = DirectConnection.Invitations.Read();
+            if (!invitationSettings.Available) SettingsUnavailable();
+            else
+            {
+                keepInvitation.Checked = invitationSettings.KeepByDefault;
+                if (receiver.ReconcileRevocation(invitationSettings) is { } hint) notice.Text = hint;
+                else
+                {
+                    receiver.Stop();
+                    notice.Text = invitationSettings.CanRestore
+                        ? T("已找到固定邀请，请点击「恢复邀请」。") : T("生成邀请后，只分享给可信设备。");
+                }
+                RenderHostStatus();
+            }
+            refreshButtons();
+        }
+        if (incoming && !invitationSettings.Available) SettingsUnavailable();
+        else if (incoming && !restore && (receiver.Phase == InvitationPhase.SettingsUnavailable || receiver.RevocationPending))
+            RereadSettings();
+        else if (incoming && !restore && receiver.RejectionNotice != null)
+            notice.Text = receiver.RejectionNotice;
+        else if (incoming && !restore && receiver.Phase == InvitationPhase.NeedsApproval && invitationSettings.CanRestore)
+            notice.Text = T("启动被控服务需要确认。请点击「恢复邀请」。");
+        else if (incoming && !restore && receiver.Phase == InvitationPhase.Failed)
+            notice.Text = T("上次邀请未就绪。请检查网络和被控服务后重试。");
+        var readSettings = DirectAction(T("重新读取"), RereadSettings, primary: true);
         var generate = DirectAction(T("生成连接码"), async () => await StartAsync(host: true), primary: true);
-        Task RestoreInvitationAsync() => DirectConnection.HasSavedInvitation
-            ? StartAsync(host: true, resumeSaved: true)
+        Task RestoreInvitationAsync() => invitationSettings.Available
+            ? StartAsync(host: true, start: InvitationStart.BackgroundRestore)
             : Task.CompletedTask;
-        var resumeInvitation = DirectAction(T("恢复邀请"), async () => await RestoreInvitationAsync(), primary: true);
+        var resumeInvitation = DirectAction(T("恢复邀请"),
+            async () => await StartAsync(host: true, start: InvitationStart.ManualRestore), primary: true);
         var filesOnly = DirectAction(T("仅传文件"), async () => await StartAsync(host: false));
         void StartDesktop()
         {
-            if (session is null || profile is null || presetBox.SelectedItem is not StreamPreset preset) return;
+            if (Exiting || session is null || profile is null || presetBox.SelectedItem is not StreamPreset preset) return;
             var target = new RemoteDevice(T("直连设备"), DirectConnection.Address, "Desktop", "", "255.255.255.255");
-            var args = RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate);
+            var args = RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate, viewOnly);
+            revokeAgentAccess?.Invoke();
             session.Launch(profile, true, args);
+            launchedDesktop = true;
             if (fixedCode.Length > 0 && peerId is Guid id && requested is null && storageAvailable)
                 RememberDirectDevice(id, peerName, fixedCode);
         }
         var stream = DirectAction(T("进入桌面"), () => Execute(StartDesktop), primary: true);
         var disconnect = DirectAction(T("断开直连"), () => Execute(() =>
         {
-            if (incoming && (receivingInBackground || session is null))
-            {
-                File.Delete(DirectConnection.LocalInvitationProfile);
-                DirectConnection.SaveLocalInvitationPreference(false);
-                keepInvitation.Checked = false;
-            }
-            Stop();
+            bool removeProfile = incoming && (session is null || (receivingInBackground && savingInvitation));
+            // Cancel any queued recovery and close the live helper even if a
+            // locked profile prevents removing the saved invitation below.
+            if (incoming) receiver.Stop(revoked: true);
+            Stop(keepReceiverStatus: incoming);
             output.Clear();
+            if (removeProfile)
+            {
+                try
+                {
+                    DirectConnection.Invitations.Revoke();
+                    keepInvitation.Checked = false;
+                }
+                catch (InvitationStore.Unavailable)
+                {
+                    pausedByUser = true;
+                    SettingsUnavailable(revoking: true);
+                    refreshButtons();
+                    return;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                {
+                    pausedByUser = true;
+                    receiver.RevokeFailed(error);
+                    invitationSettings = DirectConnection.Invitations.Read();
+                    if (invitationSettings.Available) keepInvitation.Checked = invitationSettings.KeepByDefault;
+                    notice.Text = receiver.ReconcileRevocation(invitationSettings);
+                    RenderHostStatus();
+                    refreshButtons();
+                    return;
+                }
+            }
+            if (incoming) RenderHostStatus();
             notice.Text = T(incoming ? "邀请已撤销。" : "已断开连接。");
             refreshButtons();
         }));
@@ -528,12 +639,16 @@ internal sealed partial class MainWindow
                     break;
                 case "clipboardReceived" when clipboardReceiveAllowed && clipboardSession is { } receivedGeneration &&
                     value.StartsWith(receivedGeneration + ":", StringComparison.Ordinal):
-                    byte[] received = Convert.FromBase64String(value[(receivedGeneration.Length + 1)..]);
                     clipboardReceiveAllowed = false;
-                    if (received.Length is > 0 and <= DirectConnection.MaxClipboardBytes)
+                    if (DirectConnection.TryReadClipboard(value.AsSpan(receivedGeneration.Length + 1), out var received))
                     {
-                        receivedClipboardText = Encoding.UTF8.GetString(received);
+                        receivedClipboardText = received;
                         notice.Text = T("已收到设备共享的文字。");
+                    }
+                    else
+                    {
+                        receivedClipboardText = null;
+                        notice.Text = T("收到的文字无效，请重新允许发送。");
                     }
                     break;
                 default:
@@ -554,18 +669,21 @@ internal sealed partial class MainWindow
 
         void UpdateInvitation(string status, string value)
         {
+            if (voice?.Handle(status, value) == true) return;
             var wasReceiving = receivingInBackground;
             var wasConnected = connected;
             var codeChanged = false;
             switch (status)
             {
                 case "offer":
+                    if (!DirectConnection.IsSignaledCode(value))
+                        throw new InvalidOperationException(T("连接码格式无效，请重新复制完整内容。"));
                     ResetClipboard();
                     connected = false;
                     receivingInBackground = true;
                     codeChanged = output.Text != value;
                     if (codeChanged) output.Text = value;
-                    notice.Text = invitationReadyText;
+                    notice.Text = invitationPublishedText;
                     break;
                 case "connected":
                     ResetClipboard();
@@ -593,6 +711,17 @@ internal sealed partial class MainWindow
                     UpdateClipboardStatus(status, value);
                     break;
             }
+            var oldPhase = receiver.Phase;
+            receiver.Observe(status, value);
+            if (receiver.RegistrationBlocked && output.TextLength > 0)
+            {
+                // An open QR view observes changes to its source. A rejected
+                // registration must not leave the previous code on display.
+                output.Clear();
+                codeChanged = true;
+            }
+            if (receiver.Phase != oldPhase) RenderHostStatus();
+            if (wasConnected != connected) voice?.Connected(connected);
             if (wasReceiving != receivingInBackground || wasConnected != connected || codeChanged) refreshButtons();
         }
 
@@ -642,38 +771,78 @@ internal sealed partial class MainWindow
             return true;
         }
 
-        async Task StartAsync(bool host, bool resumeSaved = false)
+        void CheckInvitationSettings(bool resumeSaved)
         {
-            if (session is not null || startingHost) return;
+            var latest = DirectConnection.Invitations.Read();
+            latest.EnsureAvailable();
+            if (resumeSaved)
+            {
+                if (!latest.CanRestore) throw new InvalidOperationException(T("未找到启用的固定邀请。"));
+                keepInvitation.Checked = true;
+            }
+            else if (latest != invitationSettings)
+                throw new InvalidOperationException(T("邀请设置已更改，请确认后重试。"));
+            invitationSettings = latest;
+        }
+
+        async Task StartAsync(bool host, bool watch = false, InvitationStart start = InvitationStart.Create)
+        {
+            if (Exiting || lifetimeToken.IsCancellationRequested || (host && sessions.Stopping) ||
+                session is not null || startingHost) return;
+            bool resumeSaved = start != InvitationStart.Create;
+            bool background = start is InvitationStart.BackgroundRestore or InvitationStart.Retry;
+            if (background && (pausedByUser || receiver.RevocationPending)) return;
+            if (background && (sharedFile != null || uploadDestination != null)) return;
+            if (host)
+            {
+                receiver.Begin(start == InvitationStart.Retry);
+                RenderHostStatus();
+            }
+            int generation = sessions.Generation;
+            // Bind the mode to this tunnel. A second click must never promote
+            // a viewer or resume the previous session's transfer queue.
+            viewOnly = !host && watch;
+            retryAsViewer = viewOnly;
+            if (viewOnly) fileQueue = null;
             try
             {
+                if (host) CheckInvitationSettings(resumeSaved);
                 if (host && RemoteConnections.GetHostServiceStatus() != ServiceControllerStatus.Running)
                 {
                     startingHost = true;
                     notice.Text = T("正在启动被控服务…");
                     refreshButtons();
-                    await RemoteConnections.EnsureHostServiceRunningAsync();
-                    if (lifetimeToken.IsCancellationRequested) return;
+                    await sessions.TrackAsync(StartInvitationService(start, RemoteConnections.EnsureHostServiceRunningAsync));
+                    if (lifetimeToken.IsCancellationRequested || Exiting || !sessions.CanComplete(generation)) return;
                     RefreshHostStatus();
+                    CheckInvitationSettings(resumeSaved);
                 }
-                if (resumeSaved && !DirectConnection.HasSavedInvitation) return;
-                savingInvitation = host && keepInvitation.Checked;
-                if (host && !resumeSaved) DirectConnection.SaveLocalInvitationPreference(keepInvitation.Checked);
-                notice.Text = T(host ? "正在准备邀请…" : "正在连接…");
+                savingInvitation = host && (resumeSaved || keepInvitation.Checked);
+                if (host && !resumeSaved)
+                    DirectConnection.Invitations.PrepareNew(invitationSettings, keepInvitation.Checked);
+                notice.Text = T(host ? "正在准备邀请…" : viewOnly ? "正在建立仅观看连接…" : "正在连接…");
                 session = DirectConnection.Open(host, sharedFile, uploadDestination, savingInvitation,
                     useIroh: !host && DirectConnection.IsIrohCode(input.Text.Trim()));
+                if (host) pausedByUser = false;
+                if (!viewOnly) voice?.Attach(session);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or
                 System.Runtime.InteropServices.ExternalException or InvalidOperationException or System.ServiceProcess.TimeoutException)
             {
                 requested = null;
                 openDesktopAfterConnect = false;
-                if (!dialog.IsDisposed)
+                viewOnly = false;
+                if (!dialog.IsDisposed && !lifetimeToken.IsCancellationRequested && !Exiting)
                 {
+                    if (host)
+                    {
+                        if (error is InvitationStore.Unavailable) invitationSettings = default;
+                        receiver.Failed(error, false);
+                        RenderHostStatus();
+                    }
                     notice.Text = error is Win32Exception { NativeErrorCode: 1223 }
                         ? T("Windows 已取消启动被控服务。允许后可恢复已保存的邀请。")
                         : error.Message;
-                    if (resumeSaved && !dialog.Visible) dialog.Show();
                 }
             }
             finally
@@ -693,8 +862,7 @@ internal sealed partial class MainWindow
                     {
                         var notification = await current.ReadAsync(lifetimeToken);
                         if (!ReferenceEquals(current, session)) return;
-                        if (notification == lastNotification &&
-                            !notification.State.StartsWith("clipboard", StringComparison.Ordinal)) continue;
+                        if (SuppressDuplicateInvitation(lastNotification, notification)) continue;
                         lastNotification = notification;
                         UpdateInvitation(notification.State, notification.Value);
                     }
@@ -704,7 +872,7 @@ internal sealed partial class MainWindow
                 if (!DirectConnection.IsSignaledCode(codeToSend))
                     throw new InvalidOperationException(T("请粘贴完整的 LinkDesk 连接码。"));
                 fixedCode = DirectConnection.IsFixedCode(codeToSend) ? codeToSend : "";
-                connectingQueueKey = current.IsIroh ? null : DirectTransferQueue.InvitationKey(codeToSend);
+                connectingQueueKey = current.IsIroh || viewOnly ? null : DirectTransferQueue.InvitationKey(codeToSend);
                 await current.SendAsync(codeToSend);
                 await FinishAsync(current);
             });
@@ -728,7 +896,7 @@ internal sealed partial class MainWindow
             peerName = hostInfo?.Name ?? "";
             peerId = hostInfo?.Id;
             SetActiveComputer(peerId);
-            if (current.IsIroh) fileQueue = null;
+            if (current.IsIroh || viewOnly) fileQueue = null;
             if (connectingQueueKey is { } key)
             {
                 if (!fileQueues.TryGetValue(key, out fileQueue))
@@ -737,13 +905,15 @@ internal sealed partial class MainWindow
                     fileQueues.Add(key, fileQueue);
                 }
             }
-            if (current.IsIroh && profile is null)
+            if ((current.IsIroh || viewOnly) && profile is null)
                 throw new InvalidOperationException(T("被控服务不可用，请检查服务状态。"));
-            receivingFiles = !current.IsIroh;
+            receivingFiles = !current.IsIroh && !viewOnly;
             output.Clear();
             input.Clear();
             connected = true;
-            notice.Text = current.IsIroh ? T("iroh 已直连，可以进入桌面。") :
+            voice?.Connected(true);
+            notice.Text = viewOnly ? T("仅观看 · 不发送键鼠输入。按 Esc 退出画面，按 F11 切换全屏。") :
+                current.IsIroh ? T("iroh 已直连，可以进入桌面。") :
                 profile is not null ? T("已连接，可以进入桌面。") : T("已连接，可以传输文件。");
             refreshButtons();
             if ((requested is not null || openDesktopAfterConnect) && profile is not null) Execute(StartDesktop);
@@ -754,6 +924,8 @@ internal sealed partial class MainWindow
                 var (state, value) = await current.ReadAsync(lifetimeToken);
                 if (!ReferenceEquals(current, session)) return;
                 if (state == "closed") throw new InvalidOperationException(T("UDP 直连已断开。"));
+                if (viewOnly) continue;
+                if (voice?.Handle(state, value) == true) continue;
                 if (UpdateFolderStatus(state, value)) continue;
                 if (UpdateClipboardStatus(state, value)) continue;
                 if (state == "fileReceived")
@@ -830,6 +1002,35 @@ internal sealed partial class MainWindow
             }
         }
 
+        bool CanRecoverInvitation()
+        {
+            if (!incoming || !savingInvitation || !keepInvitation.Checked ||
+                ClosingAccess || pausedByUser || lifetimeToken.IsCancellationRequested) return false;
+            invitationSettings = DirectConnection.Invitations.Read();
+            if (invitationSettings.Available) keepInvitation.Checked = invitationSettings.KeepByDefault;
+            return invitationSettings.CanRestore;
+        }
+
+        async Task RecoverInvitationAsync(int generation)
+        {
+            if (!await receiver.WaitAsync(lifetimeToken) || !sessions.CanComplete(generation) ||
+                receiver.Phase != InvitationPhase.Retrying || !ReferenceEquals(dialog, directReceiveDialog) ||
+                session != null || startingHost || dialog.IsDisposed || lifetimeToken.IsCancellationRequested) return;
+            if (!CanRecoverInvitation() || sharedFile != null || uploadDestination != null)
+            {
+                if (!invitationSettings.Available) SettingsUnavailable();
+                else
+                {
+                    receiver.Stop();
+                    notice.Text = T("自动恢复已取消。");
+                    RenderHostStatus();
+                }
+                refreshButtons();
+                return;
+            }
+            await StartAsync(host: true, start: InvitationStart.Retry);
+        }
+
         async Task MonitorAsync(DirectConnection current, Func<Task> operation)
         {
             try { await operation(); }
@@ -837,11 +1038,26 @@ internal sealed partial class MainWindow
                 JsonException or OperationCanceledException or HttpRequestException or System.Xml.XmlException)
             {
                 if (!ReferenceEquals(current, session) || dialog.IsDisposed) return;
-                Stop();
+                bool retry = incoming && receiver.Failed(error, CanRecoverInvitation());
+                Stop(keepReceiverStatus: incoming);
                 output.Clear();
                 notice.Text = error is HttpRequestException or System.Xml.XmlException or OperationCanceledException
                     ? T("被控服务不可用，请检查服务状态。") : error.Message;
+                if (incoming)
+                {
+                    if (!invitationSettings.Available) SettingsUnavailable();
+                    else if (receiver.RejectionNotice != null) notice.Text = receiver.RejectionNotice;
+                    else if (retry)
+                    {
+                        // A restarted helper receives only the saved profile.
+                        // Never restore transient file grants or destinations.
+                        sharedFile = uploadDestination = null;
+                        notice.Text = receiver.Notice!;
+                    }
+                    RenderHostStatus();
+                }
                 refreshButtons();
+                if (retry) _ = RecoverInvitationAsync(sessions.Generation);
             }
         }
 
@@ -851,8 +1067,13 @@ internal sealed partial class MainWindow
             BackColor = Canvas
         };
         content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        content.ClientSizeChanged += (_, _) =>
+        {
+            int width = content.ClientSize.Width - content.Padding.Horizontal;
+            if (width > 0 && notice.MaximumSize.Width != width) notice.MaximumSize = new Size(width, 0);
+        };
         var heading = FixedHeading(T(incoming ? "邀请连接" : "连接其他电脑"), 17, 39);
-        var outputActions = Row(resumeInvitation, generate);
+        var outputActions = Row(resumeInvitation, generate, readSettings);
         var showQr = new InvitationTile(true, T("扫码连接"), T("手机或平板"), () => Execute(() => ShowInvitationQr(dialog, output)));
         var copy = new InvitationTile(false, T("复制连接码"), T("发送给对方"), () => Execute(() =>
         {
@@ -891,7 +1112,8 @@ internal sealed partial class MainWindow
             refreshButtons();
             if (toolsOpen) EnsureRoom();
         });
-        var secondary = Row(reveal, tools);
+        voice = new VoiceControls(this, dialog, incoming, EnsureRoom, () => refreshButtons());
+        var secondary = Row(reveal, tools, voice.Toggle);
         secondary.WrapContents = true;
         var divider = Rule();
         divider.Dock = DockStyle.Top;
@@ -901,13 +1123,15 @@ internal sealed partial class MainWindow
         var folderHostSettings = Row(chooseSharedFolder, chooseFolderDestination);
         var clipboardActions = Row(shareClipboard, clearClipboard);
         var clipboardReceiveActions = Row(allowClipboardReceive, copyReceivedClipboard);
-        var connectDesktop = DirectAction(T("连接并进入桌面"), async () =>
+        async Task ConnectDesktopAsync(bool watch)
         {
             if (session is not null || startingHost || !DirectConnection.IsSignaledCode(input.Text.Trim())) return;
             openDesktopAfterConnect = true;
-            await StartAsync(host: false);
-        }, primary: true);
-        var inputActions = Row(connectDesktop, filesOnly);
+            await StartAsync(host: false, watch: watch);
+        }
+        var connectDesktop = DirectAction(T("连接并进入桌面"), async () => await ConnectDesktopAsync(false), primary: true);
+        var watchDesktop = DirectAction(T("仅观看"), async () => await ConnectDesktopAsync(true));
+        var inputActions = Row(connectDesktop, watchDesktop, filesOnly);
         inputActions.WrapContents = true;
         var sessionActions = Row(stream, receiveFile, uploadFile, cancelFile, hideInvitation, disconnect);
         foreach (var group in new[] { sessionActions, folderHostSettings, clipboardActions, clipboardReceiveActions })
@@ -994,15 +1218,27 @@ internal sealed partial class MainWindow
             RefreshFileQueueSelection();
         };
         fileQueueView.SelectedIndexChanged += (_, _) => RefreshFileQueueSelection();
-        Control[] rows = [heading, notice, outputActions, keepInvitation, copyActions, output, secondary, fileSettings,
+        Control[] rows = [heading, notice, outputActions, keepInvitation, copyActions, output, secondary, voice.Hint, voice.Actions, fileSettings,
             folderHostSettings, shareCaption, uploadCaption, clipboardActions, clipboardReceiveActions, input, inputActions,
             divider, sessionActions, folderActions, fileProgress, fileQueueActions, fileQueueView, fileQueueDetail];
         refreshButtons = () =>
         {
             bool creating = incoming && session is null;
-            bool canRestore = creating && DirectConnection.HasSavedInvitation;
+            if (creating && !startingHost && invitationSettings.Available)
+            {
+                var latest = DirectConnection.Invitations.Read();
+                if (!latest.Available) SettingsUnavailable();
+                else if (latest != invitationSettings)
+                {
+                    invitationSettings = latest;
+                    keepInvitation.Checked = latest.KeepByDefault;
+                }
+            }
+            bool canRestore = creating && invitationSettings.CanRestore;
+            bool canGenerate = creating && invitationSettings.Available && !canRestore;
             outputActions.Visible = creating;
-            keepInvitation.Visible = creating && !canRestore;
+            keepInvitation.Visible = canGenerate;
+            readSettings.Visible = creating && !invitationSettings.Available;
             fileSettings.Visible = toolsOpen && incoming && (session is null || sharedFile is not null || uploadDestination is not null);
             folderHostSettings.Visible = toolsOpen && incoming && (connected || receivingInBackground);
             clipboardActions.Visible = clipboardReceiveActions.Visible = toolsOpen && incoming && connected && clipboardSession is not null;
@@ -1013,27 +1249,32 @@ internal sealed partial class MainWindow
             copyReceivedClipboard.Visible = receivedClipboardText is not null;
             bool hasOutput = incoming && session is not null && DirectConnection.IsSignaledCode(output.Text);
             copyActions.Visible = hasOutput;
-            secondary.Visible = incoming;
+            secondary.Visible = incoming || (connected && !viewOnly && session is { IsIroh: false });
+            tools.Visible = incoming;
+            voice.Refresh(connected);
             output.Visible = hasOutput && revealCode;
             reveal.Visible = hasOutput;
             reveal.Text = T(revealCode ? "隐藏连接码" : "显示连接码");
             tools.Text = T(toolsOpen ? "收起工具" : "文件与剪贴板");
             input.Visible = inputActions.Visible = !incoming && session is null;
             bool oneCode = DirectConnection.IsSignaledCode(input.Text.Trim());
-            connectDesktop.Enabled = oneCode && session is null && !startingHost;
+            connectDesktop.Enabled = watchDesktop.Enabled = oneCode && session is null && !startingHost;
+            // Retrying with Enter must never promote a failed viewer to control.
+            if (!incoming) dialog.AcceptButton = session is null ? retryAsViewer ? watchDesktop : connectDesktop : null;
             filesOnly.Visible = !DirectConnection.IsIrohCode(input.Text.Trim());
             filesOnly.Enabled = connectDesktop.Enabled && !DirectConnection.IsIrohCode(input.Text.Trim());
-            generate.Enabled = session is null && !startingHost;
-            var invitationSaved = File.Exists(DirectConnection.LocalInvitationProfile);
+            generate.Enabled = canGenerate && !startingHost;
+            bool invitationSaved = invitationSettings.HasProfile;
             resumeInvitation.Visible = canRestore;
-            generate.Visible = creating && !canRestore;
+            generate.Visible = canGenerate;
             divider.Visible = incoming && (receivingInBackground || invitationSaved);
-            resumeInvitation.Enabled = !startingHost;
-            keepInvitation.Enabled = session is null && !startingHost && !invitationSaved;
+            resumeInvitation.Enabled = canRestore && !startingHost;
+            keepInvitation.Enabled = canGenerate && !startingHost && !invitationSaved;
             disconnect.Visible = session is not null || (incoming && invitationSaved);
             disconnect.Enabled = !startingHost && (!savingInvitation || receivingInBackground || session is null);
             disconnect.Text = T(incoming ? "撤销邀请" : "断开直连");
-            hideInvitation.Visible = receivingInBackground;
+            hideInvitation.Visible = receivingInBackground || (incoming && receiver.Phase == InvitationPhase.Retrying);
+            stream.Text = T(viewOnly ? "仅观看" : "进入桌面");
             stream.Visible = profile is not null;
             receiveFile.Visible = receivingFiles;
             receiveFile.Enabled = receivingFiles;
@@ -1088,7 +1329,8 @@ internal sealed partial class MainWindow
         input.TextChanged += (_, _) => refreshButtons();
         dialog.FormClosing += (_, args) =>
         {
-            if (args.CloseReason != CloseReason.UserClosing || !receivingInBackground) return;
+            if (args.CloseReason != CloseReason.UserClosing || !incoming ||
+                (!receivingInBackground && receiver.Phase != InvitationPhase.Retrying)) return;
             args.Cancel = true;
             dialog.Hide();
         };
@@ -1096,9 +1338,10 @@ internal sealed partial class MainWindow
         {
             dialog.Disposed -= ReleaseSession;
             if (incoming) { directReceiveDialog = null; restoreDirectReceiver = null; }
-            else { directDialog = null; reconnectDevice = null; connectByCode = null; }
+            else { directDialog = null; directClientInUse = null; reconnectDevice = null; connectByCode = null; }
             lifetime.Cancel();
-            Stop();
+            Stop(keepReceiverStatus: incoming && !ClosingAccess && receiver.NeedsAttention);
+            voice.Dispose();
             lifetime.Dispose();
         }
         dialog.Disposed += ReleaseSession;
@@ -1110,7 +1353,10 @@ internal sealed partial class MainWindow
         else
         {
             directDialog = dialog;
-            connectByCode = async code =>
+            // A guest can be sending just files without starting a desktop,
+            // saving a device ID, or even receiving the host metadata.
+            directClientInUse = () => session is not null;
+            connectByCode = async (code, watch) =>
             {
                 if (session is not null)
                 {
@@ -1119,21 +1365,21 @@ internal sealed partial class MainWindow
                 }
                 input.Text = code;
                 openDesktopAfterConnect = true;
-                await StartAsync(host: false);
+                await StartAsync(host: false, watch: watch);
             };
-            dialog.AcceptButton = connectDesktop;
-            reconnectDevice = async device =>
+            reconnectDevice = async (device, watch) =>
             {
                 if (session is not null)
                 {
-                    if (connected && peerId == device.DirectId) Execute(StartDesktop);
+                    if (viewOnly != watch) notice.Text = T("请先断开当前连接，再切换观看或控制模式。");
+                    else if (connected && peerId == device.DirectId) Execute(StartDesktop);
                     else notice.Text = T("直连会话正在使用中。切换电脑前请先断开。");
                     return;
                 }
                 try { input.Text = DirectConnection.ReadInvitation(device); }
                 catch (InvalidOperationException error) { notice.Text = error.Message; return; }
                 requested = device;
-                await StartAsync(host: false);
+                await StartAsync(host: false, watch: watch);
             };
         }
         refreshButtons();
@@ -1161,8 +1407,8 @@ internal sealed partial class MainWindow
         else
         {
             dialog.Show();
-            if (saved is not null) reconnectDevice?.Invoke(saved);
-            if (invitation is not null) connectByCode?.Invoke(invitation);
+            if (saved is not null) reconnectDevice?.Invoke(saved, watchOnly);
+            if (invitation is not null) connectByCode?.Invoke(invitation, watchOnly);
         }
     }
 }

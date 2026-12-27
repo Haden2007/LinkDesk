@@ -1,0 +1,97 @@
+// Test adapter for a signed, microphone-free internal build only.
+// This file deliberately has no .cpp extension and is outside the app sources.
+// No device discovery, recorder, renderer or access to stored data.
+#include "voice_audio.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+#include <thread>
+extern "C" {
+int LDVoiceStart(int);
+int LDVoiceState(int);
+void LDVoiceStop(int);
+int LDVoiceWrite(int,void*,int);
+int LDVoiceRead(int,void*,int);
+}
+namespace ldvoice {
+namespace {
+using namespace std::chrono;
+using namespace std::chrono_literals;
+constexpr int size = 640;
+constexpr int count = 150;
+std::mutex gate;
+std::atomic<int> active{0};
+std::atomic<bool> failed{false};
+std::atomic<bool> paused{false};
+int mode = 0;
+std::thread worker;
+void closeLocked() {
+    int id = active.exchange(0);
+    if (worker.joinable()) worker.join();
+    if (id) LDVoiceStop(id);
+}
+bool exchange(int id,int direction) {
+    unsigned char tx[size]{},rx[size]{};
+    std::array<uint32_t,count> delays{};
+    for (int i=0;i<count;i++) {
+        while (active==id && paused) std::this_thread::sleep_for(4ms);
+        if (active!=id) return false;
+        auto t=steady_clock::now();
+        for (int j=0;j<size;j++) tx[j]=static_cast<unsigned char>(i*13+j*37);
+        tx[0]=i&255;tx[1]=i>>8;
+        if (!LDVoiceWrite(id,tx,size)) return false;
+        if (direction==1) {
+            while (!LDVoiceRead(id,rx,size)) {
+                if (active!=id || steady_clock::now()-t>1200ms) return false;
+                std::this_thread::sleep_for(800us);
+            }
+            if (std::memcmp(rx,tx,size)!=0) return false;
+            delays[i]=static_cast<uint32_t>(duration_cast<microseconds>(steady_clock::now()-t).count());
+        } else if (LDVoiceRead(id,rx,size)) return false;
+        std::this_thread::sleep_until(t+20ms);
+    }
+    // A final report can only be emitted after validating the full run.
+    if (active!=id || LDVoiceRead(id,rx,size)) return false;
+    std::sort(delays.begin(),delays.end());
+    std::memset(tx,0,sizeof tx);
+    tx[0]=tx[1]=0xff;tx[2]=direction;tx[3]=count;
+    std::memcpy(tx+4,&delays[(count-1)/2],4);
+    std::memcpy(tx+8,&delays[(count*95-1)/100],4);
+    return LDVoiceWrite(id,tx,size)!=0;
+}
+}
+int Start(int requested) {
+    std::lock_guard<std::mutex> lock(gate);
+    if (active || (requested!=1 && requested!=2)) return 0;
+    int id=LDVoiceStart(requested);
+    if (id>0) {
+        active=id;mode=requested;paused=false;failed=false;
+    }
+    return id;
+}
+int State(int id) {
+    std::lock_guard<std::mutex> lock(gate);
+    if (id<=0 || id!=active) return 0;
+    return failed?4:LDVoiceState(id);
+}
+bool Open(int id) {
+    std::lock_guard<std::mutex> lock(gate);
+    if (id<=0 || id!=active || worker.joinable() || LDVoiceState(id)!=2) return false;
+    worker=std::thread([id,direction=mode] {
+        if (!exchange(id,direction) && active==id) failed=true;
+    });
+    return true;
+}
+bool Mute(int id,bool mute) {
+    if (id<=0 || id!=active) return false;
+    paused=mute;
+    return true;
+}
+void End(int id) {
+    std::lock_guard<std::mutex> lock(gate);
+    if (id==0 || id==active) closeLocked();
+}
+}

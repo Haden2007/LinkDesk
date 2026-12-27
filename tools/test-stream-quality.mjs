@@ -4,16 +4,16 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 
 const source = readFileSync(new URL('../harmonyos/entry/src/main/ets/pages/StreamPage.ets', import.meta.url), 'utf8')
-const methods = ['editQuality', 'applyQuality', 'requestStop', 'resumeDesktop'].map(name => {
+const methods = ['editQuality', 'applyQuality', 'releaseHeldKeys', 'requestStop', 'guestCurrent', 'resumeDesktop'].map(name => {
   const match = source.match(new RegExp('^  (?:private )?(?:async )?' + name + '\\([\\s\\S]*?^  }', 'm'))
   assert.ok(match, name)
   return match[0]
 })
-const code = 'return ' + stripTypeScriptTypes('class Page {\n' + methods.join('\n') + '\n}')
+const code = 'return ' + stripTypeScriptTypes('class Page {\n guestGeneration = -1;\n' + methods.join('\n') + '\n}')
 const noop = () => {}
 const Page = Function('AppStorage', 'MoonBridgeService', 'HostStore', 'hilog', code)(
   {set: noop}, {DIRECT_HOST: 'direct'},
-  {directRoute: () => ['paired', 'LD-F-test'], load: () => [
+  {isGuest: () => false, directRoute: () => ['paired', 'LD-F-test'], load: () => [
     {address: 'direct', pairedIdentity: 'paired', paired: true}
   ]}, {info: noop})
 
@@ -24,7 +24,7 @@ for (const scenario of ['normal', 'exit', 'different host']) {
   const page = Object.assign(new Page(), {
     streamWidth: 1280, streamHeight: 720, streamFps: 60, streamBitrate: 10000,
     liveRateControl: true, address: 'direct', appId: 1, activeIdentity: 'paired',
-    connected: true, streamEpoch: 1, resumeTimer: -1, heldKeys: new Set(),
+    connected: true, streamEpoch: 1, resumeTimer: -1, heldKeys: new Set(), mappedDown: new Set(),
     closeControls: noop, cancelScreenTouches: noop, closeWheel: noop, stopStatsPolling: noop,
     armResumeTimeout: noop, listenForStream: noop, xController: {getXComponentSurfaceId: noop},
     returnToDevices: () => events.push('back'),

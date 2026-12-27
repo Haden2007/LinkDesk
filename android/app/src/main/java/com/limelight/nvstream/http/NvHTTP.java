@@ -46,7 +46,6 @@ import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 import org.xmlpull.v1.XmlPullParserFactory;
 
-import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
 import com.limelight.nvstream.ConnectionContext;
 import com.limelight.nvstream.http.PairingManager.PairState;
@@ -72,10 +71,8 @@ public class NvHTTP {
     public static final int LONG_CONNECTION_TIMEOUT = 5000;
     public static final int READ_TIMEOUT = 7000;
 
-    // Print URL and content to logcat on debug builds
-    private static boolean verbose = BuildConfig.DEBUG;
-
     private HttpUrl baseUrlHttp;
+    private final DirectHttpSession direct;
 
     private int httpsPort;
     
@@ -136,6 +133,12 @@ public class NvHTTP {
                 throw new IllegalStateException("Should never be called");
             }
             public void checkServerTrusted(X509Certificate[] certs, String authType) throws CertificateException {
+                if (direct != null) {
+                    if (!direct.matches(NvHTTP.this.serverCert, certs)) {
+                        throw new CertificateException("Direct desktop certificate mismatch");
+                    }
+                    return;
+                }
                 try {
                     // Try the default trust manager first to allow pairing with certificates
                     // that chain up to a trusted root CA. This will raise CertificateException
@@ -161,12 +164,13 @@ public class NvHTTP {
             public boolean verify(String hostname, SSLSession session) {
                 try {
                     Certificate[] certificates = session.getPeerCertificates();
+                    if (direct != null) return direct.matches(NvHTTP.this.serverCert, certificates);
                     if (certificates.length == 1 && certificates[0].equals(NvHTTP.this.serverCert)) {
                         // Allow any hostname if it's our pinned cert
                         return true;
                     }
                 } catch (SSLPeerUnverifiedException e) {
-                    e.printStackTrace();
+                    return false;
                 }
 
                 // Fall back to default HostnameVerifier for validating CA-issued certs
@@ -174,14 +178,21 @@ public class NvHTTP {
             }
         };
 
-        httpClientLongConnectTimeout = new OkHttpClient.Builder()
+        OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 .connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
                 .hostnameVerifier(hv)
                 .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
                 .connectTimeout(LONG_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
                 .proxy(Proxy.NO_PROXY)
-                .fastFallback(false)
-                .build();
+                .fastFallback(false);
+        if (direct != null) {
+            builder.followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+                    .addNetworkInterceptor(chain -> {
+                        direct.requireCurrent(LinkDeskDirect.activeTunnel());
+                        return chain.proceed(chain.request());
+                    });
+        }
+        httpClientLongConnectTimeout = builder.build();
 
         httpClientShortConnectTimeout = httpClientLongConnectTimeout.newBuilder()
                 .connectTimeout(SHORT_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
@@ -206,8 +217,6 @@ public class NvHTTP {
         this.pairingUniqueId = uniqueId;
 
         this.serverCert = serverCert;
-
-        initializeHttpState(cryptoProvider);
 
         this.httpsPort = httpsPort;
 
@@ -234,6 +243,15 @@ public class NvHTTP {
             throw new IOException(e);
         }
 
+        if (LinkDeskDirect.ADDRESS.equals(baseUrlHttp.host())) {
+            direct = new DirectHttpSession(baseUrlHttp.port(), LinkDeskDirect.activeTunnel());
+            // The direct bridge maps remote ports onto these fixed local ports.
+            // Never route peer-supplied HTTPS ports to another loopback service.
+            this.httpsPort = DEFAULT_HTTPS_PORT;
+        } else {
+            direct = null;
+        }
+        initializeHttpState(cryptoProvider);
         this.pm = new PairingManager(this, cryptoProvider);
     }
 
@@ -333,7 +351,7 @@ public class NvHTTP {
                 getServerVersion(resp);
             }
             catch (HostHttpResponseException e) {
-                if (e.getErrorCode() == 401) {
+                if (direct == null && e.getErrorCode() == 401) {
                     // Cert validation error - fall back to HTTP
                     return openHttpConnectionToString(client, baseUrlHttp, "serverinfo");
                 }
@@ -426,8 +444,7 @@ public class NvHTTP {
     }
 
     private HttpUrl getCompleteUrl(HttpUrl baseUrl, String path, String query) {
-        boolean direct = LinkDeskDirect.ADDRESS.equals(baseUrl.host()) && LinkDeskDirect.isConnected();
-        boolean directPairing = direct && ("pair".equals(path) || "unpair".equals(path));
+        boolean directPairing = direct != null && ("pair".equals(path) || "unpair".equals(path));
         // Pairing sessions are keyed by device. Keep the shared UID for stream
         // commands so other Moonlight clients can still stop a running session.
         HttpUrl.Builder builder = baseUrl.newBuilder()
@@ -435,7 +452,7 @@ public class NvHTTP {
                 .query(query)
                 .addQueryParameter("uniqueid", directPairing ? pairingUniqueId : STREAMING_UNIQUE_ID)
                 .addQueryParameter("uuid", UUID.randomUUID().toString());
-        if (direct) {
+        if (direct != null) {
             builder.addQueryParameter("linkdesk_direct", "1");
         }
         return builder.build();
@@ -450,9 +467,18 @@ public class NvHTTP {
     // The initial pair query does require outside action (user entering a PIN) but subsequent pairing
     // queries do not.
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
+        if (direct != null) direct.requireCurrent(LinkDeskDirect.activeTunnel());
         HttpUrl completeUrl = getCompleteUrl(baseUrl, path, query);
         Request request = new Request.Builder().url(completeUrl).get().build();
         Response response = performAndroidTlsHack(client).newCall(request).execute();
+        if (direct != null) {
+            try {
+                direct.requireCurrent(LinkDeskDirect.activeTunnel());
+            } catch (IOException changed) {
+                response.close();
+                throw changed;
+            }
+        }
 
         ResponseBody body = response.body();
         
@@ -466,7 +492,7 @@ public class NvHTTP {
         }
         
         if (response.code() == 404) {
-            throw new FileNotFoundException(completeUrl.toString());
+            throw new FileNotFoundException(path);
         }
         else {
             throw new HostHttpResponseException(response.code(), response.message());
@@ -478,23 +504,12 @@ public class NvHTTP {
     }
 
     private String openHttpConnectionToString(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
-        try {
-            ResponseBody resp = openHttpConnection(client, baseUrl, path, query);
+        // Query strings and response bodies can include pairing material,
+        // stream keys and app names. Keep them out of logs on debug builds too.
+        try (ResponseBody resp = openHttpConnection(client, baseUrl, path, query)) {
             String respString = resp.string();
-            resp.close();
-
-            if (verbose && !path.equals("serverinfo")) {
-                LimeLog.info(getCompleteUrl(baseUrl, path, query)+" -> "+respString);
-            }
-
+            if (direct != null) direct.requireCurrent(LinkDeskDirect.activeTunnel());
             return respString;
-        } catch (IOException e) {
-            if (verbose && !path.equals("serverinfo")) {
-                LimeLog.warning(getCompleteUrl(baseUrl, path, query)+" -> "+e.getMessage());
-                e.printStackTrace();
-            }
-            
-            throw e;
         }
     }
 
@@ -584,6 +599,7 @@ public class NvHTTP {
     }
 
     public int getHttpsPort(String serverInfo) {
+        if (direct != null) return DEFAULT_HTTPS_PORT;
         try {
             return Integer.parseInt(getXmlString(serverInfo, "HttpsPort", true));
         } catch (XmlPullParserException e) {
@@ -715,19 +731,15 @@ public class NvHTTP {
     }
     
     public LinkedList<NvApp> getAppList() throws HostHttpResponseException, IOException, XmlPullParserException {
-        if (verbose) {
-            // Use the raw function so the app list is printed
-            return getAppListByReader(new StringReader(getAppListRaw()));
-        }
-        else {
-            try (final ResponseBody resp = openHttpConnection(httpClientLongConnectTimeout, getHttpsUrl(true), "applist")) {
-                return getAppListByReader(new InputStreamReader(resp.byteStream()));
-            }
+        try (final ResponseBody resp = openHttpConnection(httpClientLongConnectTimeout, getHttpsUrl(true), "applist")) {
+            LinkedList<NvApp> apps = getAppListByReader(new InputStreamReader(resp.byteStream()));
+            if (direct != null) direct.requireCurrent(LinkDeskDirect.activeTunnel());
+            return apps;
         }
     }
 
     String executePairingCommand(String additionalArguments, boolean enableReadTimeout) throws HostHttpResponseException, IOException {
-        return openHttpConnectionToString(enableReadTimeout ? httpClientLongConnectTimeout : httpClientLongConnectNoReadTimeout,
+        return openHttpConnectionToString(enableReadTimeout || direct != null ? httpClientLongConnectTimeout : httpClientLongConnectNoReadTimeout,
                 baseUrlHttp, "pair", "devicename=roth&updateState=1&" + additionalArguments);
     }
 

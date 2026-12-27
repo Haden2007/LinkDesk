@@ -1,0 +1,237 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Text.Json;
+
+namespace LinkDesk;
+
+// Test-only replacement for AgentSession.Windows.cs. No UI handles are opened.
+internal sealed partial class AgentSession
+{
+    private static long Now { get; set; }
+    private static nint handle = 42;
+    private static bool visible = true, focused = true, blank, minimized, resizeDuringCapture;
+    private static int modifier, width = 180;
+    private static Action? onMap;
+    private static readonly List<uint> posted = [];
+    private static nint WindowHandle(Process process) => handle;
+    private static short GetAsyncKeyState(int key) => key == modifier ? short.MinValue : (short)0;
+    private static bool GetClientRect(nint hwnd, out Rectangle rect)
+    {
+        rect = new Rectangle(0, 0, width, 100);
+        return true;
+    }
+    private static bool ClientToScreen(nint hwnd, ref Point point)
+    {
+        onMap?.Invoke();
+        return true;
+    }
+    private static bool IsWindowVisible(nint hwnd) => visible;
+    private static bool IsIconic(nint hwnd) => minimized;
+    private static uint GetWindowThreadProcessId(nint hwnd, out uint id)
+    {
+        id = (uint)Environment.ProcessId;
+        return 1;
+    }
+    private static nint GetForegroundWindow() => focused ? handle : 0;
+    private static uint MapVirtualKey(uint key, uint type)
+    {
+        onMap?.Invoke();
+        return key;
+    }
+    private static bool PrintWindow(nint hwnd, nint dc, uint flags)
+    {
+        if (hwnd != handle || flags != 3 || dc == 0) return false;
+        using var canvas = Graphics.FromHdc(dc);
+        canvas.Clear(Color.White);
+        if (!blank) canvas.FillRectangle(Brushes.DarkOrange, 20, 20, 60, 60);
+        if (resizeDuringCapture) width++;
+        return true;
+    }
+    private static bool PostMessage(nint hwnd, uint msg, nint w, nint l)
+    {
+        if (hwnd != handle) return false;
+        posted.Add(msg);
+        return true;
+    }
+
+    private static int assertions;
+    private static void Check(bool ok, string reason)
+    {
+        if (!ok) throw new InvalidOperationException("Failed: " + reason);
+        assertions++;
+    }
+
+    private static async Task<JsonElement> Call(object request)
+    {
+        using var pipe = new NamedPipeClientStream(".", $"LinkDesk.Agent.v1.{Environment.ProcessId}",
+            PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await pipe.ConnectAsync(2000);
+        await pipe.WriteAsync(System.Text.Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request) + "\n"));
+        using var reader = new StreamReader(pipe);
+        var line = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        return JsonSerializer.Deserialize<JsonElement>(line ?? throw new Exception("No reply"));
+    }
+
+    private static async Task Reject(object request, string expected)
+    {
+        int previous = posted.Count;
+        var reply = await Call(request);
+        Check(!reply.GetProperty("ok").GetBoolean() && reply.GetProperty("reason").GetString() == expected, expected);
+        Check(posted.Count == previous, "rejected request posted input");
+    }
+
+    private static async Task<string> Capture()
+    {
+        var image = await Call(new { op = "observe" });
+        Check(image.GetProperty("canInput").GetBoolean(), "controller capture missing grant");
+        return image.GetProperty("frame").GetString()!;
+    }
+
+    private static async Task RunChecks()
+    {
+        using var process = Process.GetCurrentProcess();
+        using var read = new AgentSession(process, AgentAccess.Observe);
+        var status = await Call(new { op = "status" });
+        Check(status.GetProperty("mode").GetString() == "observe", "read mode");
+        Check(!status.GetProperty("canInput").GetBoolean(), "read permission");
+        Check(status.GetProperty("expiresInSeconds").GetInt32() == 600, "grant lifetime");
+        var image = await Call(new { op = "observe", mode = "control" });
+        Check(!image.TryGetProperty("frame", out _), "read mode issued a frame token");
+        Check(!image.GetProperty("canInput").GetBoolean(), "client changed service permission");
+        using (var bytes = new MemoryStream(image.GetProperty("png").GetBytesFromBase64()))
+        using (var bitmap = new Bitmap(bytes))
+            Check(bitmap.GetPixel(30,30).ToArgb() == Color.DarkOrange.ToArgb(), "client image mismatch");
+        foreach (var op in new[] { "key", "click", "scroll" })
+            await Reject(new { op, frame = "forged", key = "Enter", x = 50, y = 22, steps = 1 }, "read_only");
+        await Reject(new { op = "clipboard" }, "unsupported");
+        await Reject(new { op = "exec" }, "unsupported");
+        focused = false;
+        await Reject(new { op = "observe" }, "focus_stream");
+        focused = true;
+        Check(posted.Count == 0, "read-only input posted");
+        Check(read.MatchesTarget(process), "original window");
+        handle++;
+        Check(!read.MatchesTarget(process), "changed window still matched");
+        handle--;
+        read.Dispose();
+        await read.server.WaitAsync(TimeSpan.FromSeconds(3));
+        Check(!read.Active && read.SecondsRemaining == 0, "revocation");
+
+        using var control = new AgentSession(process, AgentAccess.Control);
+        status = await Call(new { op = "status" });
+        Check(status.GetProperty("mode").GetString() == "control", "controller mode");
+        Check(status.GetProperty("canInput").GetBoolean(), "controller permission");
+        var frame = await Capture();
+        Check((await Call(new { op = "click", frame, x = 2, y = 3 })).GetProperty("queued").GetBoolean(), "click");
+        await Reject(new { op = "click", frame, x = 2, y = 3 }, "observe_again");
+        await Call(new { op = "scroll", frame = await Capture(), x = 40, y = 40, steps = -2 });
+        await Call(new { op = "key", key = "Tab", frame = await Capture() });
+        Check(posted.SequenceEqual(new uint[] { 0x200, 0x201, 0x202, 0x200, 0x20A, 0x100, 0x101 }), "balanced input sequence");
+        await Reject(new { op = "click", frame = await Capture(), x = -1, y = 0 }, "bounds");
+        await Reject(new { op = "key", frame = await Capture(), key = "Ctrl+V" }, "key");
+        await Reject(new { op = "scroll", frame = await Capture(), x = 2, y = 3, steps = 6 }, "scroll");
+        var previous = await Capture();
+        var latest = await Capture();
+        await Reject(new { op = "key", frame = previous, key = "Tab" }, "observe_again");
+        await Reject(new { op = "key", frame = latest, key = "Tab" }, "observe_again");
+        foreach (int key in new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C })
+        {
+            frame = await Capture();
+            modifier = key;
+            await Reject(new { op = "key", frame, key = "Tab" }, "release_modifiers");
+            modifier = 0;
+            await Reject(new { op = "key", frame, key = "Tab" }, "observe_again");
+        }
+        modifier = 0x11;
+        await Reject(new { op = "click", frame = await Capture(), x = 20, y = 10 }, "release_modifiers");
+        await Reject(new { op = "scroll", frame = await Capture(), x = 20, y = 10, steps = -1 }, "release_modifiers");
+        modifier = 0;
+        onMap = () => focused = false;
+        await Reject(new { op = "key", frame = await Capture(), key = "Tab" }, "focus_stream");
+        focused = true;
+        onMap = () => width++;
+        await Reject(new { op = "scroll", frame = await Capture(), x = 20, y = 10, steps = 1 }, "observe_again");
+        width--;
+        onMap = () => modifier = 0x12;
+        await Reject(new { op = "key", frame = await Capture(), key = "Tab" }, "release_modifiers");
+        modifier = 0;
+        onMap = null;
+        frame = await Capture();
+        focused = false;
+        control.DiscardStaleFrame();
+        focused = true;
+        await Reject(new { op = "key", frame, key = "Tab" }, "observe_again");
+        frame = await Capture();
+        focused = false;
+        Check(!(await Call(new { op = "status" })).GetProperty("foreground").GetBoolean(), "focus status");
+        focused = true;
+        await Reject(new { op = "key", frame, key = "Tab" }, "observe_again");
+        frame = await Capture();
+        focused = false;
+        await Reject(new { op = "key", frame, key = "Tab" }, "focus_stream");
+        focused = true;
+        await Reject(new { op = "key", frame, key = "Tab" }, "observe_again");
+        frame = await Capture();
+        width++;
+        await Reject(new { op = "key", frame, key = "Tab" }, "observe_again");
+        width--;
+        await Reject(new { op = "key", frame, key = "Tab" }, "observe_again");
+        resizeDuringCapture = true;
+        await Reject(new { op = "observe" }, "no_frame");
+        resizeDuringCapture = false;
+        blank = true;
+        await Reject(new { op = "observe" }, "no_frame");
+        blank = false;
+        frame = await Capture();
+        width = 20000;
+        await Reject(new { op = "status" }, "size");
+        width = 180;
+        await Reject(new { op = "key", frame, key = "Tab" }, "observe_again");
+        width = 20000;
+        await Reject(new { op = "observe" }, "size");
+        width = 180;
+        frame = await Capture();
+        Now += 30000;
+        await Reject(new { op = "click", x = 30, y = 30, frame }, "observe_again");
+        status = await Call(new { op = "status" });
+        Check(status.GetProperty("expiresInSeconds").GetInt32() == 570, "actions must not extend grant");
+        onMap = () => Now += 30000;
+        await Reject(new { op = "key", frame = await Capture(), key = "Tab" }, "observe_again");
+        onMap = null;
+        string expiredGrantFrame = await Capture();
+        Now = 600000;
+        Check(!control.Active && control.SecondsRemaining == 0, "expired grant");
+        control.Dispose();
+        await control.server.WaitAsync(TimeSpan.FromSeconds(3));
+        foreach (bool minimize in new[] { false, true })
+        {
+            using var temporary = new AgentSession(process, AgentAccess.Control);
+            await Call(new { op = "status" });
+            await Reject(new { op = "key", key = "Tab", frame = expiredGrantFrame }, "observe_again");
+            minimized = minimize;
+            visible = minimize;
+            Check(!temporary.Active, "hidden or minimized window");
+            minimized = false;
+            visible = true;
+            Check(!temporary.Active && temporary.SecondsRemaining == 0, "restored window must request new access");
+            temporary.Dispose();
+            await temporary.server.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        Check(posted.Count == 7, "unexpected input");
+    }
+
+    private static async Task<int> Main()
+    {
+        try
+        {
+            await RunChecks();
+            Console.WriteLine($"PASS {assertions} agent checks. Synthetic image, no desktop or remote input.");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+}

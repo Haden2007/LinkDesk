@@ -64,6 +64,13 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
+    <Button android:id="@+id/linkdeskVoiceBadge" style="@style/LinkDeskStreamAction"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal|top" android:layout_marginTop="10dp"
+        android:background="@drawable/linkdesk_voice_badge" android:drawableStart="@drawable/linkdesk_voice_mic"
+        android:drawablePadding="6dp" android:accessibilityLiveRegion="polite" android:gravity="center"
+        android:focusable="false" android:saveEnabled="false" android:visibility="gone" />
+
     <FrameLayout
         android:id="@+id/linkdeskStreamControls"
         android:layout_width="wrap_content"
@@ -174,6 +181,8 @@
                     <LinearLayout style="@style/LinkDeskStreamGroup">
                         <Button android:id="@+id/linkdeskOpenDisplay" style="@style/LinkDeskStreamNavigation"
                             android:text="@string/linkdesk_stream_display" />
+                        <Button android:id="@+id/linkdeskOpenVoice" style="@style/LinkDeskStreamNavigation"
+                            android:text="@string/linkdesk_voice_title" />
                         <Button android:id="@+id/linkdeskOpenSecurity" style="@style/LinkDeskStreamNavigation"
                             android:text="@string/linkdesk_stream_security" />
                         <Button android:id="@+id/linkdeskOpenPeripherals" style="@style/LinkDeskStreamNavigation"
@@ -197,9 +206,14 @@
                         <Switch android:id="@+id/linkdeskStreamStats" style="@style/LinkDeskStreamSwitch"
                             android:text="@string/linkdesk_stream_details" />
                     </LinearLayout>
+                    <include layout="@layout/linkdesk_voice_page" />
                     <LinearLayout android:id="@+id/linkdeskSecurityPage" style="@style/LinkDeskStreamDetails">
                         <Switch android:id="@+id/linkdeskViewOnly" style="@style/LinkDeskStreamSwitch"
+                            android:saveEnabled="false"
                             android:text="@string/linkdesk_stream_view_only" />
+                        <TextView android:id="@+id/linkdeskWatchOnlyHint" android:layout_width="match_parent"
+                            android:layout_height="wrap_content" android:padding="12dp" android:visibility="gone"
+                            android:text="@string/linkdesk_watch_hint" android:textColor="#FFD6D6D6" android:textSize="13sp" />
                     </LinearLayout>
                     <LinearLayout android:id="@+id/linkdeskPeripheralsPage" style="@style/LinkDeskStreamDetails">
                         <Button android:id="@+id/linkdeskPeripheralsKeyboard" style="@style/LinkDeskStreamNavigation"

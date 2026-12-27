@@ -41,9 +41,11 @@ def helper(binary, role, overrides=None):
 
     threading.Thread(target=reader, daemon=True).start()
 
-    def wait(state, deadline):
+    def wait(state, deadline, forbid=()):
         while True:
             msg = messages.get(timeout=max(deadline-clock(), 0))
+            if msg["State"] in forbid:
+                raise RuntimeError("unexpected event " + msg["State"])
             if msg["State"] == state:
                 return msg["Value"]
             if msg["State"] == "localOnly":
@@ -82,7 +84,19 @@ def probe(port):
         web.close()
 
 
-def udp_probe(path):
+def host_service_base():
+    selector = Path(os.environ["ProgramFiles"]) / "LinkDesk" / "host" / "linkdesk-stream.port"
+    try:
+        with selector.open("rb") as source:
+            value = source.read(6)
+    except FileNotFoundError:
+        return 47989
+    if value not in (b"47989", b"42989", b"40989", b"31989", b"29989"):
+        raise RuntimeError("invalid host stream selector")
+    return int(value)
+
+
+def udp_probe(path, base=None):
     # Use only LinkDesk's unused fourth datagram channel, never the audio/video
     # ports. Bind an exclusive loopback socket and echo only this run's nonce.
     port = next((int(s[6:]) for s in path.split() if s.startswith("media=")), 57998)
@@ -91,7 +105,10 @@ def udp_probe(path):
     times = []
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as echo, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
         echo.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        echo.bind(("127.0.0.1",48002))
+        group = host_service_base() if base is None else base
+        if group not in (47989, 42989, 40989, 31989, 29989):
+            raise ValueError("invalid test port group")
+        echo.bind(("127.0.0.1", group + 13))
         echo.settimeout(.4)
         client.settimeout(.4)
         client.connect(("127.0.0.1",port+4))
@@ -186,7 +203,7 @@ def main():
     deadline = clock() + 45
     while True:
         try:
-            device = probe(47989)
+            device = probe(host_service_base())
             break
         except (OSError, http.client.HTTPException):
             if clock() >= deadline:

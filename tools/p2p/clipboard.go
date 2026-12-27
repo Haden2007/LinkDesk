@@ -154,20 +154,29 @@ func (share *clipboardShare) send(stream *quic.Stream, generation uint64) {
 var errClipboardUnavailable = errors.New("clipboard unavailable")
 
 func readClipboard(conn *quic.Conn) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(conn.Context(), clipboardTimeout)
+	return readClipboardContext(conn.Context(), conn)
+}
+
+// The tablet may leave an operation panel or switch to view-only while a
+// clipboard request is waiting. Cancel this stream without closing the tunnel.
+func readClipboardContext(parent context.Context, conn *quic.Conn) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, clipboardTimeout)
 	defer cancel()
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer stream.CancelRead(0)
-	defer stream.Close()
+	defer cancelFileStream(parent, stream)()
 	deadline, _ := ctx.Deadline()
 	_ = stream.SetDeadline(deadline)
 	if _, err := stream.Write([]byte{clipboardRequest}); err != nil {
 		return nil, err
 	}
-	return readClipboardFrame(stream)
+	text, err := readClipboardFrame(stream)
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
+	return text, err
 }
 
 func readClipboardFrame(stream *quic.Stream) ([]byte, error) {
@@ -196,17 +205,20 @@ func readClipboardFrame(stream *quic.Stream) ([]byte, error) {
 }
 
 func submitClipboard(conn *quic.Conn, text []byte) error {
+	return submitClipboardContext(conn.Context(), conn, text)
+}
+
+func submitClipboardContext(parent context.Context, conn *quic.Conn, text []byte) error {
 	if len(text) == 0 || !validClipboardText(text) {
 		return errors.New("clipboard text")
 	}
-	ctx, cancel := context.WithTimeout(conn.Context(), clipboardTimeout)
+	ctx, cancel := context.WithTimeout(parent, clipboardTimeout)
 	defer cancel()
 	stream, err := conn.OpenStreamSync(ctx)
 	if err != nil {
 		return err
 	}
-	defer stream.CancelRead(0)
-	defer stream.Close()
+	defer cancelFileStream(parent, stream)()
 	deadline, _ := ctx.Deadline()
 	_ = stream.SetDeadline(deadline)
 	if _, err := stream.Write([]byte{clipboardUpload}); err != nil {
@@ -221,6 +233,10 @@ func submitClipboard(conn *quic.Conn, text []byte) error {
 	}
 	if status[0] != 1 {
 		return errClipboardUnavailable
+	}
+	// A late permission response must not cause a cancelled send.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	var length [4]byte
 	binary.BigEndian.PutUint32(length[:], uint32(len(text)))

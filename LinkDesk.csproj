@@ -7,15 +7,17 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>LinkDesk</AssemblyName>
     <Product>LinkDesk 远程</Product>
-    <Version>0.6.80</Version>
+    <Version>0.6.81</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>Assets/LinkDesk.ico</ApplicationIcon>
-    <DefaultItemExcludes>$(DefaultItemExcludes);android/**;Rainling/**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);android/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
     <EmbeddedResource Include="Assets/DesktopBanner.png" LogicalName="LinkDesk.DesktopBanner" />
     <EmbeddedResource Include="Localization/English.tsv" LogicalName="LinkDesk.English" />
+    <EmbeddedResource Include="installer/StreamingRuntime.txt" LogicalName="LinkDesk.StreamingRuntime" />
   </ItemGroup>
 </Project>

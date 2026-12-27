@@ -24,7 +24,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Timer;
 import java.util.TimerTask;
-import java.util.concurrent.Semaphore;
 
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -32,6 +31,7 @@ import javax.crypto.SecretKey;
 import org.xmlpull.v1.XmlPullParserException;
 
 import com.limelight.LimeLog;
+import com.limelight.R;
 import com.limelight.nvstream.av.audio.AudioRenderer;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.http.ComputerDetails;
@@ -50,12 +50,13 @@ public class NvConnection {
     private LimelightCryptoProvider cryptoProvider;
     private String uniqueId;
     private ConnectionContext context;
-    private static Semaphore connectionAllowed = new Semaphore(1);
+    private final NativeStream nativeStream = new NativeStream();
     private final boolean isMonkey;
     private final Context appContext;
+    private final boolean viewOnlyLocked;
     private boolean viewOnly;
     private boolean scrollReversed;
-    private int heldMouseButtons, usedControllers, usedControllerTouchpads;
+    private int heldMouseButtons, usedControllers, usedControllerTouchpads, activeGyros;
     private short activeControllerMask;
     private boolean sentTouch, sentPen;
     private final Map<Short, Byte> heldKeys = new HashMap<>();
@@ -74,6 +75,8 @@ public class NvConnection {
         this.context.httpsPort = httpsPort;
         this.context.streamConfig = config;
         this.context.serverCert = serverCert;
+        this.viewOnlyLocked = config.isViewOnlyLocked();
+        this.viewOnly = config.startsViewOnly();
 
         // This is unique per connection
         this.context.riKey = generateRiAesKey();
@@ -101,18 +104,7 @@ public class NvConnection {
     }
 
     public void stop() {
-        // Interrupt any pending connection. This is thread-safe.
-        MoonBridge.interruptConnection();
-
-        // Moonlight-core is not thread-safe with respect to connection start and stop, so
-        // we must not invoke that functionality in parallel.
-        synchronized (MoonBridge.class) {
-            MoonBridge.stopConnection();
-            MoonBridge.cleanupBridge();
-        }
-
-        // Now a pending connection can be processed
-        connectionAllowed.release();
+        nativeStream.stop();
     }
 
     private InetAddress resolveServerAddress() throws IOException {
@@ -238,6 +230,7 @@ public class NvConnection {
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
 
         String serverInfo = h.getServerInfo(true);
+        if (nativeStream.isCancelled()) return false;
         
         context.serverAppVersion = h.getServerVersion(serverInfo);
         if (context.serverAppVersion == null) {
@@ -327,6 +320,7 @@ public class NvConnection {
             }
         }
         
+        if (nativeStream.isCancelled()) return false;
         // If there's a game running, resume it
         if (h.getCurrentGame(serverInfo) != 0) {
             try {
@@ -335,6 +329,9 @@ public class NvConnection {
                         context.connListener.displayMessage("Failed to resume existing session");
                         return false;
                     }
+                } else if (isViewOnly()) {
+                    context.connListener.displayMessage(appContext.getString(R.string.linkdesk_watch_busy));
+                    return false;
                 } else {
                     return quitAndLaunch(h, context);
                 }
@@ -388,6 +385,7 @@ public class NvConnection {
     
     private boolean launchNotRunningApp(NvHTTP h, ConnectionContext context)
             throws IOException, XmlPullParserException {
+        if (nativeStream.isCancelled()) return false;
         // Launch the app since it's not running
         if (!h.launchApp(context, "launch", context.streamConfig.getApp().getAppId(), context.negotiatedHdr)) {
             context.connListener.displayMessage("Failed to launch application");
@@ -403,6 +401,7 @@ public class NvConnection {
     {
         new Thread(new Runnable() {
             public void run() {
+                if (nativeStream.isCancelled()) return;
                 context.connListener = connectionListener;
                 context.videoCapabilities = videoDecoderRenderer.getCapabilities();
 
@@ -412,16 +411,19 @@ public class NvConnection {
 
                 try {
                     if (!startApp()) {
+                        if (nativeStream.isCancelled()) return;
                         context.connListener.stageFailed(appName, 0, 0);
                         return;
                     }
                     context.connListener.stageComplete(appName);
                 } catch (HostHttpResponseException e) {
+                    if (nativeStream.isCancelled()) return;
                     e.printStackTrace();
                     context.connListener.displayMessage(e.getMessage());
                     context.connListener.stageFailed(appName, 0, e.getErrorCode());
                     return;
                 } catch (XmlPullParserException | IOException e) {
+                    if (nativeStream.isCancelled()) return;
                     e.printStackTrace();
                     context.connListener.displayMessage(e.getMessage());
                     context.connListener.stageFailed(appName, MoonBridge.ML_PORT_FLAG_TCP_47984 | MoonBridge.ML_PORT_FLAG_TCP_47989, 0);
@@ -431,21 +433,10 @@ public class NvConnection {
                 ByteBuffer ib = ByteBuffer.allocate(16);
                 ib.putInt(context.riKeyId);
 
-                // Acquire the connection semaphore to ensure we only have one
-                // connection going at once.
                 try {
-                    connectionAllowed.acquire();
-                } catch (InterruptedException e) {
-                    context.connListener.displayMessage(e.getMessage());
-                    context.connListener.stageFailed(appName, 0, 0);
-                    return;
-                }
-
-                // Moonlight-core is not thread-safe with respect to connection start and stop, so
-                // we must not invoke that functionality in parallel.
-                synchronized (MoonBridge.class) {
-                    MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
-                    int ret = MoonBridge.startConnection(context.serverAddress.address,
+                    nativeStream.start(() -> {
+                        MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
+                        return MoonBridge.startConnection(context.serverAddress.address,
                             context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
                             context.serverCodecModeSupport,
                             context.negotiatedWidth, context.negotiatedHeight,
@@ -457,14 +448,12 @@ public class NvConnection {
                             context.riKey.getEncoded(), ib.array(),
                             context.videoCapabilities,
                             context.streamConfig.getColorSpace(),
-                            context.streamConfig.getColorRange(), context.streamConfig.isAdaptiveRate());
-                    if (ret != 0) {
-                        // LiStartConnection() failed, so the caller is not expected
-                        // to stop the connection themselves. We need to release their
-                        // semaphore count for them.
-                        connectionAllowed.release();
-                        return;
-                    }
+                            context.streamConfig.getColorRange(), context.streamConfig.isAdaptiveRate(),
+                            isViewOnly() || isMonkey);
+                    });
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    if (!nativeStream.isCancelled()) context.connListener.stageFailed(appName, 0, 0);
                 }
             }
         }).start();
@@ -475,11 +464,17 @@ public class NvConnection {
     }
 
     public synchronized void setViewOnly(boolean enabled) {
+        // A view-only launch cannot be converted to a control session by a
+        // shortcut, a restored checkbox or a picture-in-picture transition.
+        enabled |= viewOnlyLocked;
         if (viewOnly == enabled) return;
         viewOnly = enabled;
-        if (!enabled || isMonkey) return;
+        if (enabled) releaseInput();
+    }
 
-        // Release remote controls before suppressing subsequent local input.
+    public synchronized void releaseInput() {
+        if (isMonkey) return;
+        // Only send releases for inputs actually sent by this connection.
         releaseOnScreenKey();
         heldKeys.forEach((key, flags) -> MoonBridge.sendKeyboardInput(key, KeyboardPacket.KEY_UP, (byte) 0, flags));
         heldKeys.clear();
@@ -506,8 +501,11 @@ public class NvConnection {
             if ((usedControllerTouchpads & bit) != 0) {
                 MoonBridge.sendControllerTouchEvent((byte) controller, MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, 0, 0, 0, 0);
             }
+            if ((activeGyros & bit) != 0) {
+                MoonBridge.sendControllerMotionEvent((byte) controller, MoonBridge.LI_MOTION_TYPE_GYRO, 0, 0, 0);
+            }
         }
-        usedControllers = usedControllerTouchpads = 0;
+        usedControllers = usedControllerTouchpads = activeGyros = 0;
     }
 
     public synchronized void sendMouseMove(final short deltaX, final short deltaY)
@@ -541,7 +539,7 @@ public class NvConnection {
     
     public synchronized void sendMouseButtonUp(final byte mouseButton)
     {
-        if (!isMonkey && !viewOnly) {
+        if (!isMonkey && !viewOnly && (heldMouseButtons & (1 << mouseButton)) != 0) {
             heldMouseButtons &= ~(1 << mouseButton);
             MoonBridge.sendMouseButton(MouseButtonPacket.RELEASE_EVENT, mouseButton);
         }
@@ -563,9 +561,13 @@ public class NvConnection {
 
     public synchronized void sendKeyboardInput(final short keyMap, final byte keyDirection, final byte modifier, final byte flags) {
         if (!isMonkey && !viewOnly) {
-            if (keyDirection == KeyboardPacket.KEY_DOWN) releaseOnScreenKey();
-            if (keyDirection == KeyboardPacket.KEY_DOWN) heldKeys.put(keyMap, flags);
-            else heldKeys.remove(keyMap);
+            if (keyDirection == KeyboardPacket.KEY_DOWN) {
+                releaseOnScreenKey();
+                heldKeys.put(keyMap, flags);
+            } else if (heldKeys.remove(keyMap) == null) {
+                // Input was already released on focus loss or entry into view-only.
+                return;
+            }
             MoonBridge.sendKeyboardInput(keyMap, keyDirection, modifier, flags);
         }
     }
@@ -613,13 +615,13 @@ public class NvConnection {
     }
 
     public synchronized void sendMouseHighResScroll(final short scrollAmount) {
-        if (!isMonkey && !viewOnly) {
+        if (!isMonkey && !viewOnly && scrollAmount != 0) {
             MoonBridge.sendMouseHighResScroll(scrollDelta(scrollAmount));
         }
     }
 
     public synchronized void sendMouseHighResHScroll(final short scrollAmount) {
-        if (!isMonkey && !viewOnly) {
+        if (!isMonkey && !viewOnly && scrollAmount != 0) {
             MoonBridge.sendMouseHighResHScroll(scrollDelta(scrollAmount));
         }
     }
@@ -655,8 +657,9 @@ public class NvConnection {
         }
     }
 
-    public int sendControllerArrivalEvent(byte controllerNumber, short activeGamepadMask, byte type,
+    public synchronized int sendControllerArrivalEvent(byte controllerNumber, short activeGamepadMask, byte type,
                                           int supportedButtonFlags, short capabilities) {
+        if (isMonkey || viewOnly) return MoonBridge.LI_ERR_UNSUPPORTED;
         return MoonBridge.sendControllerArrivalEvent(controllerNumber, activeGamepadMask, type, supportedButtonFlags, capabilities);
     }
 
@@ -675,15 +678,22 @@ public class NvConnection {
     public synchronized int sendControllerMotionEvent(byte controllerNumber, byte motionType,
                                          float x, float y, float z) {
         if (!isMonkey && !viewOnly) {
-            return MoonBridge.sendControllerMotionEvent(controllerNumber, motionType, x, y, z);
+            int result = MoonBridge.sendControllerMotionEvent(controllerNumber, motionType, x, y, z);
+            if (result == 0 && motionType == MoonBridge.LI_MOTION_TYPE_GYRO) {
+                if (x != 0 || y != 0 || z != 0) activeGyros |= 1 << controllerNumber;
+                else activeGyros &= ~(1 << controllerNumber);
+            }
+            return result;
         }
         else {
             return MoonBridge.LI_ERR_UNSUPPORTED;
         }
     }
 
-    public void sendControllerBatteryEvent(byte controllerNumber, byte batteryState, byte batteryPercentage) {
-        MoonBridge.sendControllerBatteryEvent(controllerNumber, batteryState, batteryPercentage);
+    public synchronized void sendControllerBatteryEvent(byte controllerNumber, byte batteryState, byte batteryPercentage) {
+        if (!isMonkey && !viewOnly) {
+            MoonBridge.sendControllerBatteryEvent(controllerNumber, batteryState, batteryPercentage);
+        }
     }
 
     public synchronized void sendUtf8Text(final String text) {

@@ -1,0 +1,846 @@
+using NAudio.CoreAudioApi;
+
+namespace LinkDesk;
+
+internal static class VoiceChecks
+{
+    private static int passed;
+    private static void Verify(bool value)
+    {
+        if (!value) throw new Exception($"Voice check {passed+1} failed");
+        passed++;
+    }
+
+    private sealed class Fake : IVoiceHardware
+    {
+        public string Route => "Memory only";
+        public bool HasMicrophone { get; init; } = true;
+        public bool Running, Closed, Muted;
+        public int Frames;
+        public Action<byte[]>? Push;
+        public Action? Fail;
+        public bool FailStart, FailMute, InterruptStart, InterruptMute, FailEnqueue;
+        public void Start(Action<byte[]> send, Action failed)
+        {
+            Verify(!Closed && !Running);
+            Push=send;
+            Fail=failed;
+            if (FailStart) throw new InvalidOperationException();
+            Running=true;
+            if (InterruptStart) failed();
+        }
+        public void SetMuted(bool muted)
+        {
+            if (FailMute) throw new InvalidOperationException();
+            Muted=muted;
+            if (muted) Push?.Invoke(new byte[640]); // callback racing device shutdown
+            if (InterruptMute) Fail!();
+        }
+        public void Enqueue(byte[] frame)
+        {
+            Verify(!Closed && frame.Length==640);
+            if (FailEnqueue) throw new InvalidOperationException("driver {private detail}");
+            Frames++;
+        }
+        public void Dispose() { Closed=true; Running=false; }
+    }
+
+    private static void Call(bool host, VoiceMode mode)
+    {
+        var fake = new Fake {HasMicrophone = !host || mode == VoiceMode.Talk};
+        int prepared=0;
+        var commands = new List<string>();
+        using var c = new VoiceController(host, cmd=>{commands.Add(cmd);return Task.CompletedTask;}, ()=>{},
+            (choice, incoming)=>{Verify(choice == mode && incoming == host);prepared++;return fake;});
+        Verify(c.CanStart == host);
+        if (!host) c.Connected(true);
+        c.Start(mode);
+        c.Start(mode);
+        Verify(commands.Count==1 && prepared==0);
+        if (host)
+        {
+            Verify(commands[0]==$"voice arm:{(int)mode}");
+            c.Handle("voiceArmed",((int)mode).ToString());
+            c.Connected(true);
+            Verify(c.Stage == VoiceStage.Armed && !c.CanStart);
+        }
+        else Verify(commands[0]==$"voice dial:{(int)mode}");
+        c.Handle("voiceOffer",$"4:{(int)mode}");
+        Verify(prepared==1 && !fake.Running);
+        var encoded = Convert.ToBase64String(new byte[640]);
+        c.Receive("4:"+encoded);
+        Verify(fake.Frames==0);
+        c.Handle("voiceReady",$"4:{(int)mode}");
+        Verify(fake.Running && c.Live && c.CanMute==fake.HasMicrophone);
+        var before=commands.Count;
+        c.Handle("voiceOffer",$"4:{(int)mode}");
+        c.Handle("voiceReady",$"4:{(int)mode}");
+        Verify(prepared==1 && c.Live && commands.Count==before);
+        c.ToggleMute();
+        Verify(fake.Muted==fake.HasMicrophone);
+        fake.Push!(new byte[640]);
+        Verify(commands.Count==before);
+        c.ToggleMute();
+        if (host && fake.HasMicrophone)
+        {
+            Verify(c.ConfirmingUnmute && fake.Muted);
+            c.ConfirmUnmute();
+        }
+        Verify(!fake.Muted);
+        c.Receive("99:"+encoded);
+        c.Receive("4:invalid");
+        Verify(fake.Frames==0);
+        c.Receive("4:"+encoded);
+        Verify(fake.Frames==(host || mode==VoiceMode.Talk ? 1 : 0));
+        if (fake.HasMicrophone)
+        {
+            fake.Push!(new byte[640]);
+            Verify(commands.Last()=="voice data:4:"+encoded);
+        }
+        c.Handle("voiceEnded","32:0");
+        Verify(c.Live);
+        c.Connected(false);
+        Verify(fake.Closed && !c.Live);
+        var n=commands.Count;
+        fake.Push!(new byte[640]);
+        c.Receive("4:"+encoded);
+        Verify(commands.Count==n);
+        c.Handle("voiceOffer","5:1");
+        Verify(prepared==1 && !c.Busy && commands.Last()=="voice stop:5");
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public long Now;
+        public override long GetTimestamp() => Now;
+        public void Advance(int seconds) => Now += TimeSpan.FromSeconds(seconds).Ticks;
+    }
+
+    // Exercise both sets of actual WinForms Click handlers. No form, handle,
+    // message loop, real connection, or hardware is involved.
+    private static void ButtonEvents(bool host, VoiceMode mode)
+    {
+        var clock = new Clock();
+        var commands = new List<string>();
+        var devices = new List<Fake>();
+        VoiceController? current = null;
+        var panel = new MainWindow.VoiceButtons(host, choice => current?.Start(choice), action => action());
+        var floating = new MainWindow.VoiceButtons();
+        Button[] buttons = [panel.Talk!, panel.Microphone!, panel.End, panel.Mute, panel.Confirm,
+            floating.End, floating.Mute, floating.Confirm];
+        void Refresh()
+        {
+            panel.Update(current);
+            floating.Update(current?.Live == true ? current : null);
+        }
+        try
+        {
+            Verify(buttons.All(b => !b.IsHandleCreated && b.Parent == null && !b.Visible));
+            using var c = new VoiceController(host, command =>
+            {
+                commands.Add(command);
+                return Task.CompletedTask;
+            }, Refresh, (choice, incoming) =>
+            {
+                Verify(choice == mode && incoming == host);
+                var device = new Fake { HasMicrophone = !host || mode == VoiceMode.Talk };
+                devices.Add(device);
+                return device;
+            }, clock);
+            current = c;
+            Refresh();
+            Verify(panel.Talk!.Visible == host && panel.Microphone!.Visible == host);
+            if (!host) c.Connected(true);
+            var launch = (mode == VoiceMode.Talk ? panel.Talk : panel.Microphone)!;
+            var request = (host ? "voice arm:" : "voice dial:") + (int)mode;
+            var payload = "2:" + (int)mode;
+            launch.PerformClick();
+            launch.PerformClick();
+            Verify(commands.SequenceEqual([request]) && panel.End.Visible && !floating.End.Visible);
+            panel.End.PerformClick();
+            panel.End.PerformClick();
+            Verify(!c.Busy && launch.Visible && commands.SequenceEqual([request, "voice clear:0"]));
+            c.Handle("voiceArmed", ((int)mode).ToString());
+            c.Handle("voiceOffer", "1:" + (int)mode);
+            c.Handle("voiceReady", "1:" + (int)mode);
+            Verify(!c.Busy && devices.Count == 0);
+            launch.PerformClick();
+            Verify(commands.Last() == request);
+            if (host)
+            {
+                c.Handle("voiceArmed", ((int)mode).ToString());
+                c.Connected(true);
+            }
+            c.Handle("voiceOffer", payload);
+            c.Handle("voiceOffer", payload);
+            Verify(devices.Count == 1 && !devices[0].Running && !panel.Mute.Visible);
+            c.Handle("voiceReady", payload);
+            c.Handle("voiceReady", payload);
+            var fake = devices.Single();
+            Verify(fake.Running && c.Live && floating.End.Visible && panel.End.Visible);
+            Verify(!launch.Visible && !panel.Confirm.Visible && !floating.Confirm.Visible);
+            Verify(panel.Mute.Visible == fake.HasMicrophone && floating.Mute.Visible == fake.HasMicrophone);
+            var before = commands.Count;
+            floating.Mute.PerformClick();
+            Verify(fake.Muted == fake.HasMicrophone);
+            fake.Push!(new byte[640]);
+            Verify(commands.Count == before);
+            if (host && fake.HasMicrophone)
+            {
+                floating.Mute.PerformClick();
+                Verify(fake.Muted && floating.Confirm.Visible && panel.Confirm.Visible);
+                floating.Mute.PerformClick();
+                panel.Confirm.PerformClick();
+                Verify(fake.Muted && !floating.Confirm.Visible && !panel.Confirm.Visible);
+                panel.Mute.PerformClick();
+                clock.Advance(8);
+                floating.Confirm.PerformClick();
+                Verify(fake.Muted && !c.ConfirmingUnmute);
+                panel.Mute.PerformClick();
+                floating.Confirm.PerformClick();
+                Verify(!fake.Muted && !panel.Confirm.Visible && !floating.Confirm.Visible);
+                floating.Mute.PerformClick();
+                floating.Mute.PerformClick();
+                Verify(fake.Muted && panel.Confirm.Visible);
+            }
+            if (!host)
+            {
+                panel.Mute.PerformClick();
+                Verify(!fake.Muted && !panel.Confirm.Visible);
+                floating.End.PerformClick();
+                Verify(!c.Busy && commands.Last() == "voice clear:0");
+            }
+            c.Connected(false);
+            Verify(fake.Closed && !c.Busy && !floating.End.Visible && !panel.Confirm.Visible);
+            before = commands.Count;
+            panel.Confirm.PerformClick();
+            floating.Mute.PerformClick();
+            floating.End.PerformClick();
+            fake.Push!(new byte[640]);
+            Verify(commands.Count == before);
+            c.Handle("voiceReady", payload);
+            c.Handle("voiceOffer", payload);
+            Verify(!c.Busy && devices.Count == 1);
+            current = null;
+            Refresh();
+            before = commands.Count;
+            foreach (var button in buttons) button.PerformClick();
+            Verify(commands.Count == before && buttons.All(b => !b.IsHandleCreated && b.Parent == null && !b.Visible));
+        }
+        finally { foreach (var button in buttons) button.Dispose(); }
+    }
+
+    private static void Reopen()
+    {
+        var clock = new Clock();
+        var commands = new List<string>();
+        var devices = new List<Fake>();
+        var blocked=false;
+        using var c = new VoiceController(true, cmd=>{ commands.Add(cmd); return Task.CompletedTask; }, ()=>{},
+            (_,_)=>{ var device=new Fake(); devices.Add(device); return device; }, clock, ()=>blocked);
+        (string State,string Value)? previous=null;
+        void Event(string state,string value)
+        {
+            var current=(state,value);
+            if (MainWindow.SuppressDuplicateInvitation(previous,current)) return;
+            previous=current;
+            c.Handle(state,value);
+        }
+        Verify(MainWindow.SuppressDuplicateInvitation(("offer","1"),("offer","1")));
+        Verify(!MainWindow.SuppressDuplicateInvitation(("clipboardUpdated","1"),("clipboardUpdated","1")));
+        for (var n=0;n<3;n++)
+        {
+            c.Start(VoiceMode.Talk);
+            Event("voiceArmed","1");
+            Verify(c.Stage==VoiceStage.Armed);
+            if (n<2) c.HangUp();
+        }
+        Verify(commands.SequenceEqual(new[] {"voice arm:1","voice clear:0","voice arm:1","voice clear:0","voice arm:1"}));
+        c.Connected(true);
+        clock.Advance(300);
+        Event("voiceOffer","1:1");
+        Event("voiceReady","1:1");
+        Verify(!c.Busy && devices.Count==0);
+        c.Connected(false);
+        c.Start(VoiceMode.Talk);
+        clock.Advance(10);
+        Event("voiceArmed","1");
+        Verify(!c.Busy);
+        c.Start(VoiceMode.Talk);
+        Event("voiceArmed","1");
+        c.Connected(true);
+        Event("voiceOffer","2:1");
+        clock.Advance(10);
+        Event("voiceReady","2:1");
+        Verify(!c.Busy && devices.Count==1 && devices[0].Closed && !devices[0].Running);
+        c.Connected(false);
+        blocked=true;
+        var before=commands.Count;
+        c.Start(VoiceMode.Talk);
+        Verify(!c.Busy && commands.Count==before);
+        blocked=false;
+        c.Start(VoiceMode.Talk);
+        Event("voiceArmed","1");
+        c.Connected(true);
+        blocked=true;
+        Event("voiceOffer","3:1");
+        Verify(!c.Busy && devices.Count==1);
+        c.Connected(false);
+        blocked=false;
+        c.Start(VoiceMode.Talk);
+        Event("voiceArmed","1");
+        c.Connected(true);
+        Event("voiceOffer","4:1");
+        Event("voiceReady","4:1");
+        Verify(c.Live && devices.Count==2);
+        blocked=true;
+        c.CheckTimeout();
+        Verify(!c.Busy && devices[1].Closed && commands.Last()=="voice clear:0");
+        blocked=false;
+        c.Connected(false);
+        c.Start(VoiceMode.Talk);
+        Event("voiceArmed","1");
+        c.Connected(true);
+        Event("voiceOffer","4:1");
+        Event("voiceReady","4:1");
+        Verify(!c.Live && c.Stage==VoiceStage.Armed && devices.Count==2);
+        Event("voiceOffer","5:1");
+        Event("voiceReady","5:1");
+        Verify(c.Live && devices.Count==3);
+        c.Dispose();
+        Verify(devices[2].Closed && !c.Live);
+    }
+
+    private sealed class Immediate : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d,object? state) => d(state);
+    }
+
+    private sealed class Gone : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) =>
+            throw new System.ComponentModel.InvalidAsynchronousStateException();
+    }
+
+    private static void MalformedAndShutdown()
+    {
+        Verify(MainWindow.SuppressDuplicateInvitation(null, (null!, "")));
+        Verify(MainWindow.SuppressDuplicateInvitation(null, ("", "")));
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            foreach (bool gone in new[] {false, true})
+            {
+                SynchronizationContext.SetSynchronizationContext(gone ? new Gone() : new Immediate());
+                var commands = new List<string>();
+                var fake = new Fake { FailEnqueue = true };
+                int prepared = 0;
+                using var c = new VoiceController(false, cmd => {commands.Add(cmd);return Task.CompletedTask;},
+                    () => {}, (_,_) => {prepared++; return fake;});
+                c.Connected(true);
+                c.Start(VoiceMode.Talk);
+                Verify(!c.Handle(null, null));
+                foreach (string? invalid in new[] {null, "", ":", ":1", "1:", "00:1", "1:01", "1:1:2",
+                    "1\0:1", "1:1\0", "1:1\n", "-1:1", "1:+1", "2147483648:1", new string('9',10000)})
+                {
+                    Verify(c.Handle("voiceOffer", invalid));
+                    Verify(c.Handle("voiceReady", invalid));
+                    Verify(c.Handle("voiceEnded", invalid));
+                }
+                Verify(prepared == 0 && commands.SequenceEqual(["voice dial:1"]));
+                c.Handle("voiceOffer", "1:1");
+                c.Handle("voiceReady", "1:1");
+                Verify(c.Live && prepared == 1);
+                c.Receive(null);
+                c.Receive("");
+                c.Receive("1:" + new string('?',856));
+                c.Receive("1:" + Convert.ToBase64String(new byte[641]));
+                Verify(c.Live && fake.Frames == 0);
+                c.Receive("1:" + Convert.ToBase64String(new byte[640]));
+                if (!gone)
+                {
+                    Verify(!c.Live && fake.Closed && commands.Last() == "voice clear:0");
+                    Verify(!c.Notice.Contains("private detail"));
+                }
+                c.Dispose();
+                var before = commands.Count;
+                c.HangUp();
+                fake.Fail!();
+                Verify(fake.Closed && !c.Live && commands.Count == before);
+            }
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        foreach (bool trusted in new[] {true, false})
+        {
+            using var bad = new VoiceController(false, _ => Task.CompletedTask, () => {},
+                (_,_) => throw (trusted ? new VoiceRouteException("local notice") :
+                    new InvalidOperationException("driver {private detail}")));
+            bad.Connected(true);
+            bad.Start(VoiceMode.Talk);
+            bad.Handle("voiceOffer", "1:1");
+            Verify(!bad.Busy && !bad.Notice.Contains("private detail"));
+            Verify((bad.Notice == "local notice") == trusted);
+        }
+    }
+
+    private static void MessageFormats()
+    {
+        using var resource = typeof(UiText).Assembly.GetManifestResourceStream("LinkDesk.English")!;
+        using var reader = new StreamReader(resource);
+        var translations = new Dictionary<string, string>();
+        while (reader.ReadLine() is { } line)
+        {
+            if (line.Length == 0) continue;
+            var pair = line.Split('\t', 2);
+            translations.Add(pair[0], pair[1]);
+        }
+        foreach (var key in new[] {"静音", "取消静音", "取消授权", "取消", "确认开启麦克风",
+            "允许一次语音通话", "允许一次远程麦克风", "本机正在接受其他远程连接，已阻止语音。",
+            "本机正在接受远程连接，AI 协作已停用。",
+            "请先结束连接或取消语音授权，再切换界面语言。",
+            "停止被控将断开接收中的连接、结束语音并撤销 AI 授权。已配对设备会保留。是否继续？"})
+            Verify(!string.IsNullOrWhiteSpace(translations[key]));
+        const string label = "Headset & mic {0} / {demo}";
+        foreach (var key in new[] {"已允许一次{0}，仅对 5 分钟内的下一次连接有效。", "本机输入 · {0}",
+            "请在会议软件中选择「{0}」。"})
+        {
+            Verify(UiText.F(key, label).Contains(label));
+            Verify(string.Format(translations[key], label).Contains(label));
+        }
+    }
+
+    private sealed class FakeDialog(Action close) : IDisposable
+    {
+        public bool Closed { get; private set; }
+        public void Dispose()
+        {
+            if (Closed) return;
+            Closed = true;
+            close();
+        }
+    }
+
+    private sealed class LanguageChoice : ComboBox
+    {
+        public void Commit(int selection)
+        {
+            SelectedIndex = selection;
+            OnSelectionChangeCommitted(EventArgs.Empty);
+        }
+    }
+
+    private static void LanguageChange()
+    {
+        foreach (int original in new[] {0, 1})
+        {
+            using var choice = new LanguageChoice { DropDownStyle = ComboBoxStyle.DropDownList };
+            using var grant = new VoiceController(true, _ => Task.CompletedTask, () => {},
+                (_, _) => throw new InvalidOperationException("Unexpected audio preparation"));
+            int target = 1 - original, probes = 0, writes = 0;
+            var notices = new List<string>();
+            string? saved = null;
+            bool transfer = true, denied = false;
+            MainWindow.BindInterfaceLanguage(choice, original == 0 ? UiText.Chinese : UiText.English,
+                () => { probes++; return transfer || grant.Busy; },
+                next =>
+                {
+                    writes++;
+                    if (denied) throw new UnauthorizedAccessException();
+                    saved = next;
+                }, notices.Add);
+            Verify(choice.SelectedIndex == original && !choice.IsHandleCreated);
+            choice.Commit(original);
+            Verify(probes == 0 && writes == 0 && notices.Count == 0);
+            choice.Commit(target);
+            Verify(probes == 1 && writes == 0 && choice.SelectedIndex == original);
+            Verify(notices.Single() == "请先结束连接或取消语音授权，再切换界面语言。");
+            transfer = false;
+            grant.Start(VoiceMode.Talk);
+            grant.Handle("voiceArmed", "1");
+            choice.Commit(target);
+            Verify(grant.Stage == VoiceStage.Armed && probes == 2 && writes == 0);
+            Verify(choice.SelectedIndex == original && notices.Count == 2);
+            grant.HangUp();
+            denied = true;
+            choice.Commit(target);
+            Verify(probes == 3 && writes == 1 && saved == null && choice.SelectedIndex == original);
+            Verify(notices.Count == 3 && notices.Last() == "无法保存语言设置。");
+            denied = false;
+            choice.Commit(target);
+            Verify(probes == 4 && writes == 2 && choice.SelectedIndex == target);
+            Verify(saved == (target == 0 ? UiText.Chinese : UiText.English));
+            Verify(notices.Count == 3 && !choice.IsHandleCreated);
+        }
+    }
+
+    private static void SessionShutdown()
+    {
+        Verify(MainWindow.MinimizeToTray(CloseReason.UserClosing, false, false));
+        Verify(!MainWindow.MinimizeToTray(CloseReason.UserClosing, true, false));
+        Verify(!MainWindow.MinimizeToTray(CloseReason.UserClosing, false, true));
+        Verify(!MainWindow.MinimizeToTray(CloseReason.WindowsShutDown, false, false));
+        foreach (bool exit in new[] {false, true})
+        {
+            var boundary = new MainWindow.SessionBoundary();
+            var start = new TaskCompletionSource<string>();
+            var inFlight = boundary.TrackAsync(start.Task);
+            int captured = boundary.Generation;
+            Verify(boundary.CanComplete(captured) && boundary.CanRestore(true, false));
+            Verify(!boundary.CanRestore(true, true) && !boundary.CanRestore(false, false));
+            var commands = new List<string>();
+            Task Send(string line) { commands.Add(line); return Task.CompletedTask; }
+            using var reserved = new VoiceController(true, Send, () => {},
+                (_,_) => throw new Exception("unused grant must not open devices"));
+            reserved.Start(VoiceMode.Microphone);
+            reserved.Handle("voiceArmed", "2");
+            var mic = new Fake();
+            using var active = new VoiceController(false, Send, () => {}, (_,_) => mic);
+            active.Connected(true);
+            active.Start(VoiceMode.Talk);
+            active.Handle("voiceOffer", "1:1");
+            active.Handle("voiceReady", "1:1");
+            Verify(active.Live && reserved.Stage == VoiceStage.Armed);
+            var calls = new List<VoiceController> {reserved, active};
+            bool granted = true, sharing = true, serviceStopped = false;
+            var receiver = new FakeDialog(() => { reserved.Dispose(); calls.Remove(reserved); });
+            var outgoing = new FakeDialog(() => { active.Dispose(); calls.Remove(active); });
+            var iroh = new FakeDialog(() => {});
+            var stop = boundary.StopAsync(exit, () => granted = false, calls, receiver, iroh, outgoing,
+                () => sharing = false, () =>
+                {
+                    Verify(!granted && !sharing && !active.Busy && !reserved.Busy && !mic.Running);
+                    Verify(receiver.Closed && iroh.Closed && outgoing.Closed == exit);
+                    serviceStopped = true;
+                    return Task.CompletedTask;
+                });
+            Verify(!stop.IsCompleted && boundary.Stopping && !serviceStopped);
+            Verify(!granted && !sharing && !reserved.Busy && mic.Closed);
+            Verify(!boundary.CanComplete(captured) && !boundary.CanRestore(true, false));
+            Verify(commands.Count(x => x == "voice clear:0") == 2);
+            int before = commands.Count;
+            reserved.Handle("voiceOffer", "2:2");
+            mic.Push!(new byte[640]);
+            Verify(commands.Count == before);
+            // The receiver started concurrently with cleanup. Its late
+            // completion must be retired before stopping the service.
+            sharing = true;
+            start.SetResult("test");
+            Verify(inFlight.GetAwaiter().GetResult() == "test");
+            stop.GetAwaiter().GetResult();
+            Verify(!boundary.Stopping && !boundary.CanComplete(captured));
+            Verify(boundary.CanComplete(boundary.Generation) && boundary.CanRestore(true, false));
+            Verify(serviceStopped && !sharing && !granted && calls.Count == (exit ? 0 : 1));
+        }
+
+        var gate = new MainWindow.SessionBoundary();
+        var delayed = new TaskCompletionSource();
+        var startup = gate.TrackAsync(delayed.Task);
+        int stopped = 0;
+        var shutdown = gate.StopAsync(false, null, [], null, null, null, () => {},
+            () => { stopped++; return Task.CompletedTask; });
+        delayed.SetException(new InvalidOperationException("failed startup"));
+        try { startup.GetAwaiter().GetResult(); Verify(false); }
+        catch (InvalidOperationException) { }
+        shutdown.GetAwaiter().GetResult();
+        Verify(stopped == 1 && !gate.Stopping);
+
+        var denied = new FakeDialog(() => {});
+        bool permission = true;
+        try
+        {
+            gate.StopAsync(true, () => permission = false, [], null, null, denied, () => {},
+                () => Task.FromException(new UnauthorizedAccessException("simulated denial")))
+                .GetAwaiter().GetResult();
+            Verify(false);
+        }
+        catch (UnauthorizedAccessException) { }
+        Verify(!permission && denied.Closed && !gate.Stopping);
+
+        var broken = new FakeDialog(() => throw new InvalidOperationException("simulated cleanup failure"));
+        var other = new FakeDialog(() => {});
+        try
+        {
+            gate.StopAsync(true, null, [], broken, other, null, () => {},
+                () => { stopped++; return Task.CompletedTask; }).GetAwaiter().GetResult();
+            Verify(false);
+        }
+        catch (InvalidOperationException) { }
+        Verify(broken.Closed && other.Closed && stopped == 2 && !gate.Stopping);
+    }
+
+    private static void Interrupt()
+    {
+        var previous=SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new Immediate());
+            var commands=new List<string>();
+            var fake=new Fake();
+            using var c=new VoiceController(false, cmd=>{commands.Add(cmd);return Task.CompletedTask;},()=>{},(_,_)=>fake);
+            c.Connected(true);
+            for (int n=1;n<=8;n++)
+            {
+                var old=fake;
+                fake=new Fake {FailStart=n==1,FailMute=n==2,InterruptStart=n==7,InterruptMute=n==8};
+                c.Connected(true);
+                c.Start(VoiceMode.Talk);
+                c.Handle("voiceOffer",$"{n}:1");
+                if (n==4) c.Connected(false); // disconnect between preparation and ready
+                c.Handle("voiceReady",$"{n}:1");
+                if (n is not (1 or 4 or 7)) Verify(c.Live);
+                if (n is 2 or 8) c.ToggleMute();
+                if (n==3) fake.Fail!();
+                if (n==4) c.Connected(true);
+                if (n==5) c.Handle("voiceEnded",$"{n}:0");
+                if (n==6)
+                {
+                    var before=commands.Count;
+                    old.Push!(new byte[640]);
+                    old.Fail!();
+                    c.Handle("voiceEnded","5:0");
+                    Verify(c.Live && commands.Count==before);
+                    c.Connected(false);
+                }
+                Verify(!c.Busy && fake.Closed);
+            }
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    }
+
+    private static void RejectBrokenRoutes()
+    {
+        foreach (var mode in new[]{VoiceMode.Talk,VoiceMode.Microphone})
+        {
+            var fake=new Fake {HasMicrophone=mode==VoiceMode.Microphone};
+            var commands=new List<string>();
+            using var c=new VoiceController(true,cmd=>{commands.Add(cmd);return Task.CompletedTask;},()=>{},(_,_)=>fake);
+            c.Start(mode);
+            c.Handle("voiceArmed",((int)mode).ToString());
+            c.Connected(true);
+            c.Handle("voiceOffer",$"7:{(int)mode}");
+            Verify(!c.Busy && fake.Closed && !fake.Running);
+            Verify(commands.Last()=="voice unavailable:7");
+            c.Handle("voiceReady",$"7:{(int)mode}");
+            Verify(!c.Busy && !fake.Running);
+        }
+
+        foreach (int code in new[] {0,3,4,5,6})
+        {
+            var device=new Fake();
+            using var client=new VoiceController(false,_=>Task.CompletedTask,()=>{},(_,_)=>device);
+            client.Connected(true);
+            client.Start(VoiceMode.Talk);
+            client.Handle("voiceOffer","1:1");
+            client.Handle("voiceEnded",$"1:{code}");
+            client.Handle("voiceReady","1:1");
+            Verify(device.Closed && !device.Running && !client.Busy);
+        }
+        using var closed=new VoiceController(true,_=>Task.FromException(new IOException()),()=>{},
+            (_,_)=>throw new Exception("failed helper must not start devices"));
+        closed.Start(VoiceMode.Talk);
+        Verify(!closed.Busy);
+    }
+
+    private static void UnmuteConsent()
+    {
+        var clock=new Clock();
+        var device=new Fake();
+        var commands=new List<string>();
+        using var c=new VoiceController(true,cmd=>{commands.Add(cmd);return Task.CompletedTask;},
+            ()=>{},(_,_)=>device,clock);
+        c.Start(VoiceMode.Talk);
+        c.Handle("voiceArmed","1");
+        c.Connected(true);
+        c.Handle("voiceOffer","1:1");
+        c.Handle("voiceReady","1:1");
+        Verify(c.Live && !c.ConfirmingUnmute);
+        var count=commands.Count;
+        c.ToggleMute();
+        c.ConfirmUnmute(); // no confirmation request
+        Verify(device.Muted && !c.ConfirmingUnmute);
+        c.ToggleMute();
+        Verify(device.Muted && c.ConfirmingUnmute);
+        c.ToggleMute(); // same button twice must remain muted
+        c.ConfirmUnmute();
+        Verify(device.Muted && !c.ConfirmingUnmute);
+        c.ToggleMute();
+        clock.Advance(8);
+        c.ConfirmUnmute(); // no timer tick needed to expire the request
+        Verify(device.Muted && !c.ConfirmingUnmute);
+        device.Push!(new byte[640]);
+        Verify(commands.Count==count);
+        c.ToggleMute();
+        clock.Advance(7);
+        c.ConfirmUnmute();
+        Verify(!device.Muted && c.Live && !c.ConfirmingUnmute);
+        device.Push!(new byte[640]);
+        Verify(commands.Count==count+1);
+        c.ToggleMute();
+        c.ToggleMute();
+        c.Connected(false);
+        c.ConfirmUnmute();
+        Verify(device.Muted && device.Closed && !c.Busy && !c.ConfirmingUnmute);
+    }
+
+    private static void CrossSession()
+    {
+        var sessions=new List<VoiceController>();
+        var commands=new List<string>();
+        var blocked=false;
+        var fake=new Fake();
+        using var incoming=new VoiceController(true,_=>Task.CompletedTask,()=>{},(_,_)=>new Fake());
+        VoiceController? current=null;
+        using var outgoing=new VoiceController(false,cmd=>{commands.Add(cmd);return Task.CompletedTask;},
+            ()=>{},(_,_)=>fake,conflictingHost:()=>VoiceController.HasOtherHost(sessions,current,blocked));
+        current=outgoing;
+        sessions.Add(incoming);
+        sessions.Add(outgoing);
+        outgoing.Connected(true);
+        Verify(!VoiceController.HasOtherHost(sessions,incoming,false));
+        Verify(!VoiceController.HasOtherHost(sessions,outgoing,false));
+        incoming.Connected(true);
+        Verify(!VoiceController.HasOtherHost(sessions,incoming,false));
+        Verify(VoiceController.HasOtherHost(sessions,outgoing,false));
+        outgoing.Start(VoiceMode.Microphone);
+        Verify(!outgoing.Busy && commands.Count==0);
+        incoming.Connected(false);
+        blocked=true;
+        outgoing.Start(VoiceMode.Talk);
+        Verify(!outgoing.Busy && commands.Count==0);
+        blocked=false;
+        outgoing.Start(VoiceMode.Talk);
+        outgoing.Handle("voiceOffer","1:1");
+        outgoing.Handle("voiceReady","1:1");
+        Verify(fake.Running && outgoing.Live);
+        incoming.Connected(true);
+        outgoing.CheckTimeout();
+        Verify(!outgoing.Busy && fake.Closed && commands.Last()=="voice clear:0");
+        incoming.Dispose();
+        Verify(!VoiceController.HasOtherHost(sessions,outgoing,false));
+    }
+
+    private static void Deny()
+    {
+        int prepared=0;
+        using var c = new VoiceController(true, _=>Task.CompletedTask, ()=>{},
+            (_,_)=>{prepared++;return new Fake();});
+        c.Connected(true);
+        c.Start(VoiceMode.Talk);
+        c.Handle("voiceArmed","1");
+        c.Handle("voiceOffer","1:1");
+        c.Handle("voiceReady","1:1");
+        Verify(prepared==0 && !c.Busy);
+        c.Connected(false);
+        c.Start(VoiceMode.Microphone);
+        c.Handle("voiceArmed","2");
+        c.Connected(true);
+        c.Handle("voiceOffer","2:1");
+        Verify(prepared==0);
+        c.HangUp();
+        c.Handle("voiceOffer","2:2");
+        Verify(prepared==0);
+        c.Dispose();
+        c.Handle("voiceReady","2:2");
+        Verify(!c.Busy);
+    }
+
+    private static void Formats()
+    {
+        var data=Enumerable.Range(0,640*6).Select(i=>(byte)(i%251)).ToArray();
+        foreach (int size in new[]{2,78,128,320,440,638,640,960,1920})
+        {
+            var split = new VoiceCaptureFrames();
+            var result = new List<byte>();
+            foreach(var part in data.Chunk(size)) split.Push(part,x=>result.AddRange(x));
+            Verify(data.SequenceEqual(result));
+            split.Push(data.AsSpan(0,17),_=>Verify(false));
+            split.Reset();
+            split.Push(data.AsSpan(17,623),_=>Verify(false));
+            var provider=new VoicePlayout();
+            foreach(var frame in data.Chunk(640)) provider.Enqueue(frame.ToArray());
+            var played=new byte[640*3+13];
+            for(int i=0;i<played.Length;i+=size)
+            {
+                var n=Math.Min(size,played.Length-i);
+                Verify(provider.Read(played,i,n)==n);
+            }
+            Verify(played.AsSpan(0,1920).SequenceEqual(data.AsSpan(1920)));
+            Verify(played.AsSpan(1920).IndexOfAnyExcept((byte)0)<0);
+            provider.Reset();
+        }
+    }
+
+    private static void Routes()
+    {
+        const string steam=@"{0}.ROOT\STEAMSTREAMINGMICROPHONE\0000";
+        var steamOut=new VoiceEndpoint("r","Steam Streaming Microphone","R",steam);
+        var steamIn=new VoiceEndpoint("c","Steam Streaming Microphone","C",steam.ToLowerInvariant());
+        var speaker=new VoiceEndpoint("speaker","Steam Streaming Speakers","Speakers");
+        var real=new VoiceEndpoint("real","Realtek","Headphones");
+        Verify(VoiceRoutes.Cable([speaker,real],[steamIn])==null);
+        Verify(VoiceRoutes.Cable([steamOut],[real])==null);
+        Verify(VoiceRoutes.Cable([steamOut,steamOut],[steamIn])==null);
+        Verify(VoiceRoutes.Cable([speaker,real,steamOut],[real,steamIn])?.Input.Id=="c");
+        Verify(VoiceRoutes.Cable([real with {Label="Speakers (Steam Streaming Microphone)"}],[steamIn])==null);
+        Verify(VoiceRoutes.Cable([steamOut with {Controller=""}],[steamIn])==null);
+        Verify(VoiceRoutes.Cable([steamOut],[steamIn with {Controller=steam+"1"}])==null);
+        Verify(VoiceRoutes.Cable([steamOut],[steamIn with {Id=steamOut.Id}])==null);
+        Verify(VoiceRoutes.Cable([steamOut with {Id=""}],[steamIn])==null);
+        foreach(var wrong in new[]{@"ROOT\STEAMSTREAMINGSPEAKERS\0000",@"USB\REALTEK\0001",
+            @"HDAUDIO\REALTEK\0000",@"ROOT\STEAMSTREAMINGMICROPHONE\", " ", "unverified"})
+            Verify(VoiceRoutes.Cable([steamOut with {Controller=wrong}],[steamIn with {Controller=wrong}])==null);
+        var vbOut=new VoiceEndpoint("r","VB-Audio Virtual Cable","CABLE Input (VB-Audio Virtual Cable)",@"ROOT\MEDIA\0001");
+        var vbIn=new VoiceEndpoint("c","VB-Audio Virtual Cable","CABLE Output (VB-Audio Virtual Cable)",@"ROOT\MEDIA\0001");
+        Verify(VoiceRoutes.Cable([vbOut],[vbIn])?.Input.Id=="c");
+        Verify(VoiceRoutes.Cable([vbOut with {Device=""}],[vbIn])==null);
+        Verify(VoiceRoutes.Cable([vbOut],[vbIn with {Controller=""}])==null);
+        Verify(VoiceRoutes.Cable([vbOut],[vbIn with {Device="VB-Audio Cable A"}])==null);
+        Verify(VoiceRoutes.IsVirtual(vbOut with {Device=""}));
+        Verify(!VoiceRoutes.IsVirtual(real));
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        try { return Run(args); }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
+    private static int Run(string[] args)
+    {
+        WindowsFormsSynchronizationContext.AutoInstall = false;
+        foreach(bool host in new[]{true,false}) foreach(var mode in new[]{VoiceMode.Talk,VoiceMode.Microphone})
+        {
+            Call(host,mode);
+            ButtonEvents(host,mode);
+        }
+        Deny();
+        Reopen();
+        Interrupt();
+        MalformedAndShutdown();
+        MessageFormats();
+        LanguageChange();
+        SessionShutdown();
+        RejectBrokenRoutes();
+        UnmuteConsent();
+        CrossSession();
+        Formats();
+        Routes();
+        Console.WriteLine($"{passed} checks passed. All PCM in memory; no devices started.");
+        if (args.Contains("--inventory"))
+        {
+            using var devices=new MMDeviceEnumerator();
+            var renders=VoiceRoutes.Active(devices,DataFlow.Render);
+            var inputs=VoiceRoutes.Active(devices,DataFlow.Capture);
+            var cable=VoiceRoutes.Cable(renders,inputs);
+            Console.WriteLine($"Detected {renders.Count} output and {inputs.Count} input endpoints.");
+            Console.WriteLine(cable != null ? $"Virtual microphone pair found: {cable.Value.Input.Label}" : "No compatible active virtual cable pair.");
+        }
+        return 0;
+    }
+}

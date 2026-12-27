@@ -1,4 +1,5 @@
 import moonbridge from 'libmoonbridge.so';
+import { VoiceBridge } from '../common/VoiceSession';
 
 export class BridgeEventItem {
   id: number;
@@ -25,7 +26,7 @@ export interface MoonBridgeHostProbe {
   serverinfo: string;
 }
 
-export class MoonBridgeService {
+export class MoonBridgeService implements VoiceBridge {
   static readonly DIRECT_HOST: string = '127.0.0.2';
   private static instance: MoonBridgeService | null = null;
   private initialized: boolean = false;
@@ -33,9 +34,16 @@ export class MoonBridgeService {
 
   // Owned by the device page. Only the existing process can resume a tunnel.
   resumeTunnel: ((identity: string, reset: boolean) => boolean) | undefined = undefined;
+  directGeneration: number = 0;
+  directIroh: boolean = false;
 
-  directStart(code: string): number {
-    return moonbridge.directStart(code);
+  directStart(code: string, temporary: boolean = false): number {
+    const result = moonbridge.directStart(code, temporary);
+    if (result === 0) {
+      this.directGeneration++;
+      this.directIroh = code.startsWith('LD-I1-');
+    }
+    return result;
   }
 
   probeFixedInvitation(code: string): Promise<number> {
@@ -54,7 +62,29 @@ export class MoonBridgeService {
     return moonbridge.directPoll();
   }
 
+  requestVoice(mode: number): number {
+    return moonbridge.directVoice(1, mode);
+  }
+
+  voiceState(id: number): number {
+    return moonbridge.directVoice(2, id);
+  }
+
+  openVoice(id: number): boolean {
+    return moonbridge.directVoice(3, id) === 1;
+  }
+
+  muteVoice(id: number, muted: boolean): boolean {
+    return moonbridge.directVoice(4, id, muted ? 1 : 0) === 1;
+  }
+
+  endVoice(id: number): void {
+    moonbridge.directVoice(5, id);
+  }
+
   directStop(): void {
+    this.directGeneration++;
+    this.directIroh = false;
     moonbridge.directStop();
   }
 

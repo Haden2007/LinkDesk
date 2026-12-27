@@ -1,0 +1,7 @@
+<Project>
+  <!-- Opt in from Test-WindowsViewOnly.ps1 only. The app's default source
+       glob must not include a second entry point in a production build. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)LaunchChecks.cs.txt" />
+  </ItemGroup>
+</Project>

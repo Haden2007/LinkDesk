@@ -46,3 +46,13 @@ func LDDirectFilePoll() *C.char { return C.CString(pollMobileFile()) }
 
 //export LDDirectFileCancel
 func LDDirectFileCancel() { cancelMobileFile(true) }
+
+var tabletDirectTransfers tabletTransfers
+
+//export LDDirectTransfer
+func LDDirectTransfer(request *C.char) *C.char {
+	mobile.Lock()
+	conn := mobile.conn
+	mobile.Unlock()
+	return C.CString(tabletDirectTransfers.command(conn, C.GoString(request)))
+}

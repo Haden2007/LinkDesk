@@ -3,7 +3,7 @@
 $ErrorActionPreference='Stop'
 $dir=Join-Path ([IO.Path]::GetTempPath()) ("LinkDesk-agent-test-"+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $dir | Out-Null
-Copy-Item -LiteralPath "$PSScriptRoot\..\..\AgentSession.cs" -Destination $dir
+Copy-Item -LiteralPath "$PSScriptRoot\..\..\AgentSession.cs","$PSScriptRoot\..\..\AgentSession.Windows.cs" -Destination $dir
 @'
 <Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup>
@@ -34,7 +34,7 @@ class Fixture : Form {
           await Task.Delay(300);
           try {
             using var process = Process.GetCurrentProcess();
-            using var service = new AgentSession(process);
+            using var service = new AgentSession(process, AgentAccess.Control);
             await Task.Run(async ()=>{
                 async Task<JsonElement> Call(object value) {
                     using var pipe=new NamedPipeClientStream(".", $"LinkDesk.Agent.v1.{Environment.ProcessId}", PipeDirection.InOut,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);

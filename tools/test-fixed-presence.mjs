@@ -70,6 +70,37 @@ for (const error of [false,true]) {
 }
 console.log('Fixed presence and stale tunnel verification passed')
 
+// The tunnel can be ready before the Windows video driver. Exercise real
+// page code with a deterministic clock, including a disconnect in backoff.
+const { Probe } = await load(`const MoonBridgeService = { DIRECT_HOST: "test" };
+const Date = { now: () => 0 };
+const setTimeout = fn => fn();
+export class Probe { ${methods} }`)
+for (const [mode, expectedReads] of [['ready',1],['warming',3],['changed',1],['cancel',1],['timeout',22]]) {
+  const p = new Probe()
+  let count = 0
+  p.directEpoch = 4
+  p.directActive = true
+  p.bridge = {
+    getHostInfo: async () => {
+      count++
+      if (mode === 'warming' && count === 1) throw new Error('warming up')
+      if (mode === 'timeout' || mode === 'cancel' || (mode === 'warming' && count === 2)) return '{"online":false}'
+      return JSON.stringify({online:true,pairedIdentity:mode === 'changed' ? 'different' : 'saved'})
+    },
+    directPoll: () => {
+      if (mode === 'cancel') p.directEpoch++
+      return '{"State":"connected"}'
+    }
+  }
+  const result = await p.directHostInfo(4)
+  assert.equal(count,expectedReads,mode)
+  assert.equal(!!p.streamStartupTimedOut,mode === 'timeout')
+  assert.equal(result?.pairedIdentity,['cancel','timeout'].includes(mode) ? undefined :
+    mode === 'changed' ? 'different' : 'saved')
+}
+console.log('Host warm-up, bounded retry, cancellation and identity hand-off passed')
+
 // The optional public origin check must not follow redirects or mistake
 // HTTP/3 preference for the protocol actually negotiated by the OS.
 const diagnostic = source('services/SignalDiagnostics.ets').replace(/^import .*NetworkKit.*$/m, '')

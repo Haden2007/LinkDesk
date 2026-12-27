@@ -76,11 +76,19 @@ public class ServerHelper {
 
     public static void doStart(Activity parent, NvApp app, ComputerDetails computer,
                                ComputerManagerService.ComputerManagerBinder managerBinder) {
-        if (computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
+        doStart(parent, app, computer, managerBinder, false);
+    }
+
+    public static void doStart(Activity parent, NvApp app, ComputerDetails computer,
+                               ComputerManagerService.ComputerManagerBinder managerBinder, boolean watchOnly) {
+        if (computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null ||
+                (LinkDeskDirect.ADDRESS.equals(computer.activeAddress.address) &&
+                        LinkDeskDirect.codeFor(computer.uuid) == null)) {
             Toast.makeText(parent, parent.getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
             return;
         }
-        parent.startActivity(createStartIntent(parent, app, computer, managerBinder));
+        parent.startActivity(createStartIntent(parent, app, computer, managerBinder)
+                .putExtra(Game.EXTRA_WATCH_ONLY, watchOnly));
     }
 
     public static void doNetworkTest(final Activity parent) {

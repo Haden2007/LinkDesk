@@ -3,8 +3,22 @@ $ErrorActionPreference = 'Stop'
 $kind = '__MODE__'
 $marker = '__MARKER__'
 if ($kind -notin 'ice','iroh' -or $marker -notmatch '^[0-9a-f]{32}$') { throw 'Use compare_remote.py' }
+function Get-LinkDeskCompareBase {
+    $selector = Join-Path $env:ProgramFiles 'LinkDesk\host\linkdesk-stream.port'
+    try { $file = [IO.File]::OpenRead($selector) }
+    catch [IO.FileNotFoundException] { return 47989 }
+    catch [IO.DirectoryNotFoundException] { return 47989 }
+    try {
+        $bytes = [byte[]]::new(5)
+        if ($file.Read($bytes, 0, 5) -ne 5 -or $file.ReadByte() -ne -1) { throw 'Invalid host stream selector' }
+        $value = [Text.Encoding]::ASCII.GetString($bytes)
+        if ($value -cnotin '47989','42989','40989','31989','29989') { throw 'Invalid host stream selector' }
+        return [int]$value
+    } finally { $file.Dispose() }
+}
+$serviceBase = Get-LinkDeskCompareBase
 $done = Join-Path $env:TEMP "ld-comparison-$marker.stop"
-$xml = [xml](& curl.exe -fsS --max-time 4 --noproxy '*' 'http://127.0.0.1:47989/serverinfo?uniqueid=0')
+$xml = [xml](& curl.exe -fsS --max-time 4 --noproxy '*' "http://127.0.0.1:$serviceBase/serverinfo?uniqueid=0")
 if (!$xml.root.uniqueid) { throw 'Host not ready' }
 $sha = [Security.Cryptography.SHA256]::Create()
 $device = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($xml.root.uniqueid))).Replace('-','')
@@ -20,7 +34,7 @@ $p.StartInfo.RedirectStandardInput = $true
 $p.StartInfo.RedirectStandardOutput = $true
 $udp = New-Object Net.Sockets.UdpClient
 $udp.ExclusiveAddressUse = $true
-$ep = [Net.IPEndPoint]::new([Net.IPAddress]::Loopback,48002)
+$ep = [Net.IPEndPoint]::new([Net.IPAddress]::Loopback, ($serviceBase + 13))
 $udp.Client.Bind($ep)
 $sentLoad = $false
 $watch = [Diagnostics.Stopwatch]::StartNew()

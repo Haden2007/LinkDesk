@@ -1,0 +1,175 @@
+diff --git a/src/linkdesk_pairing.h b/src/linkdesk_pairing.h
+new file mode 100644
+--- /dev/null
++++ b/src/linkdesk_pairing.h
+@@ -0,0 +1,47 @@
++#pragma once
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++namespace linkdesk_pairing {
++  inline bool has_id(std::string_view value) {
++    return value != "null" && value.find_first_not_of(" \r\n\t") != std::string_view::npos;
++  }
++
++  // Older records may omit the label or enabled field. A missing identity
++  // cannot authenticate, but its certificate must still block re-enrollment.
++  template<class Record, class Tree>
++  Record read_record(const Tree &entry) {
++    Record record {};
++    record.name = entry.template get<std::string>("name", "");
++    record.cert = entry.template get<std::string>("cert", "");
++    record.uuid = entry.template get<std::string>("uuid", "");
++    record.enabled = entry.count("cert") == 1 && !record.cert.empty() &&
++                     entry.count("uuid") == 1 && has_id(record.uuid) &&
++                     (!entry.count("enabled") || (entry.count("enabled") == 1 &&
++                                                  entry.template get<bool>("enabled", false)));
++    return record;
++  }
++
++  // Both persisted and incoming PEMs have already been canonicalized by
++  // nvhttp. No match means insert. Empty means refuse, never enable, rename,
++  // delete, or merge a disabled/ambiguous identity.
++  template<class Records>
++  std::optional<std::string> lookup(const Records &records, std::string_view canonical) {
++    if (canonical.empty()) {
++      return std::string {};
++    }
++    std::optional<std::string> existing;
++    for (const auto &record : records) {
++      if (record.cert != canonical) {
++        continue;
++      }
++      if (existing || !record.enabled || !has_id(record.uuid)) {
++        return std::string {};
++      }
++      existing = record.uuid;
++    }
++    return existing;
++  }
++}  // namespace linkdesk_pairing
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -31,6 +31,7 @@
+ #include "logging.h"
+ #include "network.h"
+ #include "linkdesk_ports.h"
++#include "linkdesk_pairing.h"
+ #include "nvhttp.h"
+ #include "platform/common.h"
+ #include "process.h"
+@@ -312,7 +313,7 @@
+   void rebuild_client_cert_chain() {
+     cert_chain.clear();
+     for (const auto &named_cert : client_root.named_devices) {
+-      if (!named_cert.enabled) {
++      if (!named_cert.enabled || !linkdesk_pairing::has_id(named_cert.uuid)) {
+         continue;
+       }
+ 
+@@ -340,7 +341,7 @@
+         continue;
+       }
+ 
+-      if (matched || !named_cert.enabled) {
++      if (matched || !named_cert.enabled || !linkdesk_pairing::has_id(named_cert.uuid)) {
+         return false;
+       }
+       matched = true;
+@@ -396,7 +397,7 @@
+     if (root.get_child_optional("devices")) {
+       auto device_nodes = root.get_child("devices");
+       for (auto &[_, device_node] : device_nodes) {
+-        auto uniqID = device_node.get<std::string>("uniqueid");
++        auto uniqID = device_node.get<std::string>("uniqueid", "");
+ 
+         if (device_node.count("certs")) {
+           for (auto &[_, el] : device_node.get_child("certs")) {
+@@ -404,6 +405,7 @@
+             named_cert.name = ""s;
+             named_cert.cert = el.get_value<std::string>();
+             named_cert.uuid = uuid_util::uuid_t::generate().string();
++            named_cert.enabled = linkdesk_pairing::has_id(uniqID);
+             client.named_devices.emplace_back(named_cert);
+           }
+         }
+@@ -412,11 +414,10 @@
+ 
+     if (root.count("named_devices")) {
+       for (auto &[_, el] : root.get_child("named_devices")) {
+-        named_cert_t named_cert;
+-        named_cert.name = el.get_child("name").get_value<std::string>();
+-        named_cert.cert = el.get_child("cert").get_value<std::string>();
+-        named_cert.uuid = el.get_child("uuid").get_value<std::string>();
+-        named_cert.enabled = el.get<bool>("enabled", true);
++        auto named_cert = linkdesk_pairing::read_record<named_cert_t>(el);
++        if (!linkdesk_pairing::has_id(named_cert.uuid) || named_cert.cert.empty()) {
++          BOOST_LOG(warning) << "LinkDeskPairingV2: incomplete pairing entry disabled"sv;
++        }
+         client.named_devices.emplace_back(named_cert);
+       }
+     }
+@@ -425,6 +426,8 @@
+       auto canonical_certificate = canonical_certificate_pem(named_cert.cert);
+       if (!canonical_certificate.empty()) {
+         named_cert.cert = std::move(canonical_certificate);
++      } else {
++        named_cert.enabled = false;
+       }
+     }
+ 
+@@ -438,9 +441,10 @@
+    *
+    * @param name Human-readable name to assign.
+    * @param cert Certificate data or object used by the operation.
+-   * @return Persistent UUID for the added client, or an empty string when the certificate is invalid.
+-   */
+-  std::string add_authorized_client(const std::string &name, std::string &&cert) {
++   * @param verified_pairing True for a completed client handshake, false for raw test fixtures.
++   * @return Existing or newly issued UUID, or an empty string on rejection.
++   */
++  std::string add_authorized_client(const std::string &name, std::string &&cert, bool verified_pairing) {
+     auto canonical_certificate = canonical_certificate_pem(cert);
+     if (canonical_certificate.empty()) {
+       return {};
+@@ -452,6 +456,18 @@
+     named_cert.uuid = uuid_util::uuid_t::generate().string();
+ 
+     std::lock_guard lock {client_auth_mutex()};
++    // Only after the full pairing exchange has succeeded. A guest can
++    // legitimately be using the same installation over a different tunnel.
++    // Keep this decision and insert under the same client_auth_mutex.
++    if (verified_pairing) {
++      auto existing = linkdesk_pairing::lookup(client_root.named_devices, named_cert.cert);
++      if (existing) {
++        if (existing->empty()) {
++          BOOST_LOG(warning) << "LinkDeskPairingV1: disabled or ambiguous client identity"sv;
++        }
++        return *existing;
++      }
++    }
+     client_root.named_devices.emplace_back(std::move(named_cert));
+     rebuild_client_cert_chain();
+ 
+@@ -877,7 +893,7 @@
+     bool paired = false;
+     if (same_hash && verify) {
+       // The client is now successfully paired and will be authorized to connect
+-      paired = !add_authorized_client(client.name, std::move(client.cert)).empty();
++      paired = !add_authorized_client(client.name, std::move(client.cert), true).empty();
+     }
+ 
+     tree.put("root.paired", paired ? 1 : 0);
+@@ -1860,7 +1876,8 @@
+     }
+ 
+     std::string add_client(const std::string &name, std::string cert, bool enabled) {
+-      auto uuid = add_authorized_client(name, std::move(cert));
++      // The upstream fixture also seeds old snapshots with duplicate identities.
++      auto uuid = add_authorized_client(name, std::move(cert), false);
+       if (!uuid.empty() && !enabled) {
+         set_client_enabled(uuid, false);
+       }

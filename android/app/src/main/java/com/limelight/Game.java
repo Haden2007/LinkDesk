@@ -5,6 +5,7 @@ import com.limelight.binding.PlatformBinding;
 import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardTranslator;
+import com.limelight.binding.input.ScrollAxis;
 import com.limelight.binding.input.capture.InputCaptureManager;
 import com.limelight.binding.input.capture.InputCaptureProvider;
 import com.limelight.binding.input.touch.AbsoluteTouchContext;
@@ -91,10 +92,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.Switch;
-import android.util.Base64;
-
-import org.json.JSONException;
-import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.lang.reflect.InvocationTargetException;
@@ -166,7 +163,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private static int activeFixedStreams;
     private boolean usingFixedStream;
     private boolean resumeOnStop;
+    public static final String EXTRA_WATCH_ONLY = "LinkDeskWatchOnly";
     static final String EXTRA_RESUME_VIEW_ONLY = "LinkDeskResumeViewOnly";
+    static final String EXTRA_RESUME_MUTED = "LinkDeskResumeMuted";
+    private final ScrollAxis verticalWheel = new ScrollAxis();
+    private final ScrollAxis horizontalWheel = new ScrollAxis();
 
     static boolean hasActiveFixedStream() {
         return activeFixedStreams != 0;
@@ -210,12 +211,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private FrameLayout computerKeyboardContainer;
     private ComputerKeyboardView computerKeyboard;
     private Switch viewOnlyToggle;
+    private StreamVoicePanel voicePanel;
     private boolean applyingQuality;
 
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        if (applyingQuality) {
+        if (viewOnlyToggle != null) {
             state.putBoolean("qualityViewOnly", viewOnlyToggle.isChecked());
             state.putBoolean("qualityMuted", !findViewById(R.id.linkdeskStreamSound).isSelected());
             state.putBoolean("qualityStretch", prefConfig.stretchVideo);
@@ -227,8 +229,26 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private AndroidAudioRenderer audioRenderer;
     private boolean manualOrientation;
     private boolean nativeTouchGesture;
-    private String clipboardInvitation;
-    private boolean clipboardRequestPending;
+    private String directInvitation;
+    private String directPeerUuid;
+    private long directTunnel;
+    private final StreamClipboard streamClipboard = new StreamClipboard(new StreamClipboard.Ui() {
+        @Override
+        public boolean canUse() {
+            return !applyingQuality && canUseDirectControls() && keyboardPanel.isShown() &&
+                    findViewById(R.id.linkdeskKeyboardShortcutPage).getVisibility() == View.VISIBLE;
+        }
+
+        @Override
+        public boolean post(Runnable task, int delayMs) {
+            return keyboardPanel.postDelayed(task, delayMs);
+        }
+
+        @Override
+        public void finish(boolean upload, int status, String text) {
+            finishClipboard(upload, status, text);
+        }
+    });
     private static final String NATIVE_TOUCH_PREF = "nativeTouchMode";
 
     private MediaCodecDecoderRenderer decoderRenderer;
@@ -368,6 +388,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
         updatePerformanceLabel();
         performanceOverlayView.setOnClickListener(view -> streamStatsToggle.setChecked(!performanceExpanded));
+        performanceOverlayView.setFocusable(false);
         streamControls = findViewById(R.id.linkdeskStreamControls);
         toolsToggle = findViewById(R.id.linkdeskToolsToggle);
         toolRail = findViewById(R.id.linkdeskToolRail);
@@ -380,6 +401,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         findViewById(R.id.linkdeskOperationClose).setOnClickListener(view -> showOperations(false));
         findViewById(R.id.linkdeskOperationBack).setOnClickListener(view -> showOperationSection(0, 0));
         bindOperationSection(R.id.linkdeskOpenDisplay, R.id.linkdeskDisplayPage, R.string.linkdesk_stream_display);
+        bindOperationSection(R.id.linkdeskOpenVoice, R.id.linkdeskVoicePage, R.string.linkdesk_voice_title);
         bindOperationSection(R.id.linkdeskOpenSecurity, R.id.linkdeskSecurityPage, R.string.linkdesk_stream_security);
         bindOperationSection(R.id.linkdeskOpenPeripherals, R.id.linkdeskPeripheralsPage, R.string.linkdesk_stream_peripherals);
         bindOperationSection(R.id.linkdeskOpenMore, R.id.linkdeskMorePage, R.string.linkdesk_stream_more);
@@ -419,7 +441,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     : ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
         });
         View sound = findViewById(R.id.linkdeskStreamSound);
-        sound.setSelected(savedInstanceState == null || !savedInstanceState.getBoolean("qualityMuted"));
+        boolean resumeMuted = getIntent().getBooleanExtra(EXTRA_RESUME_MUTED, false);
+        sound.setSelected(!(savedInstanceState == null ? resumeMuted :
+                savedInstanceState.getBoolean("qualityMuted", resumeMuted)));
         sound.setOnClickListener(view -> {
             view.setSelected(!view.isSelected());
             audioRenderer.setMuted(!view.isSelected());
@@ -462,8 +486,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         computerKeyboardContainer = findViewById(R.id.linkdeskComputerKeyboardContainer);
         configureKeyboard();
         viewOnlyToggle = findViewById(R.id.linkdeskViewOnly);
-        viewOnlyToggle.setOnCheckedChangeListener((button, enabled) -> setViewOnly(enabled));
-        findViewById(R.id.linkdeskViewOnlyTile).setOnClickListener(view -> viewOnlyToggle.toggle());
+        boolean watchOnly = getIntent().getBooleanExtra(EXTRA_WATCH_ONLY, false);
+        boolean resumeViewOnly = getIntent().getBooleanExtra(EXTRA_RESUME_VIEW_ONLY, false);
+        boolean selectedViewOnly = watchOnly || (savedInstanceState == null ? resumeViewOnly :
+                savedInstanceState.getBoolean("qualityViewOnly", resumeViewOnly));
+        isHidingOverlays = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode();
+        viewOnlyToggle.setChecked(selectedViewOnly);
+        viewOnlyToggle.setEnabled(!watchOnly);
+        View watchTile = findViewById(R.id.linkdeskViewOnlyTile);
+        watchTile.setEnabled(!watchOnly);
+        if (watchOnly) {
+            findViewById(R.id.linkdeskWatchOnlyHint).setVisibility(View.VISIBLE);
+        } else {
+            watchTile.setOnClickListener(view -> viewOnlyToggle.toggle());
+            viewOnlyToggle.setOnCheckedChangeListener((button, enabled) -> setViewOnly(enabled));
+        }
         nativeTouchToggle = findViewById(R.id.linkdeskNativeTouch);
         nativeTouchToggle.setChecked(getPreferences(MODE_PRIVATE).getBoolean(NATIVE_TOUCH_PREF, false));
         nativeTouchToggle.setOnCheckedChangeListener((button, enabled) -> {
@@ -527,8 +564,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         pcName = Game.this.getIntent().getStringExtra(EXTRA_PC_NAME);
 
         String host = Game.this.getIntent().getStringExtra(EXTRA_HOST);
-        if (LinkDeskDirect.ADDRESS.equals(host)) clipboardInvitation = LinkDeskDirect.currentCode();
-        usingFixedStream = LinkDeskDirect.isPersistentInvitation(clipboardInvitation);
+        if (LinkDeskDirect.ADDRESS.equals(host)) {
+            directPeerUuid = getIntent().getStringExtra(EXTRA_PC_UUID);
+            directInvitation = LinkDeskDirect.codeFor(directPeerUuid);
+            directTunnel = LinkDeskDirect.tunnel(directInvitation);
+            if (directInvitation == null || !LinkDeskDirect.ownsStream(directTunnel, directPeerUuid)) {
+                Toast.makeText(this, R.string.pair_pc_offline, Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
+        }
+        usingFixedStream = LinkDeskDirect.isPersistentInvitation(directInvitation);
         if (usingFixedStream) activeFixedStreams++;
         int port = Game.this.getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
         int httpsPort = Game.this.getIntent().getIntExtra(EXTRA_HTTPS_PORT, 0); // 0 is treated as unknown
@@ -688,6 +734,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setRemoteConfiguration(StreamConfiguration.STREAM_CFG_AUTO) // NvConnection will perform LAN and VPN detection
                 .setSupportedVideoFormats(supportedVideoFormats)
                 .setAttachedGamepadMask(gamepadMask)
+                .setViewOnly(selectedViewOnly || isHidingOverlays, watchOnly)
                 .setClientRefreshRateX100((int)(displayRefreshRate * 100))
                 .setAudioConfiguration(prefConfig.audioConfiguration)
                 .setColorSpace(decoderRenderer.getPreferredColorSpace())
@@ -720,22 +767,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         createTouchContexts();
         audioRenderer = new AndroidAudioRenderer(this, prefConfig.enableAudioFx);
         audioRenderer.setMuted(!sound.isSelected());
+        voicePanel = new StreamVoicePanel(this);
 
-        if (prefConfig.onscreenController) {
+        if (prefConfig.onscreenController && !watchOnly) {
             // create virtual onscreen controller
             virtualController = new VirtualController(controllerHandler,
                     (FrameLayout)streamView.getParent(),
                     this);
             virtualController.refreshLayout();
-            virtualController.show();
+            if (!conn.isViewOnly()) virtualController.show();
         }
 
-        boolean resumeViewOnly = getIntent().getBooleanExtra(EXTRA_RESUME_VIEW_ONLY, false);
-        if (savedInstanceState != null ? savedInstanceState.getBoolean("qualityViewOnly", resumeViewOnly) : resumeViewOnly) {
-            viewOnlyToggle.setChecked(true);
-        }
+        if (conn.isViewOnly()) setViewOnly(true);
 
-        if (prefConfig.usbDriver) {
+        if (prefConfig.usbDriver && !watchOnly) {
             // Start the USB driver
             bindService(new Intent(this, UsbDriverService.class),
                     usbDriverServiceConnection, Service.BIND_AUTO_CREATE);
@@ -816,7 +861,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public void onPictureInPictureModeChanged(boolean inPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig);
         isHidingOverlays = inPictureInPictureMode;
-        if (!connected) return;
+        if (inPictureInPictureMode && voicePanel != null) voicePanel.disconnect();
+        if (!connected) {
+            if (conn != null && connecting) setViewOnly(inPictureInPictureMode || viewOnlyToggle.isChecked());
+            return;
+        }
 
         if (inPictureInPictureMode) {
             // Keep the explicit view-only choice on the toggle. PiP suppresses
@@ -848,12 +897,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @TargetApi(Build.VERSION_CODES.O)
     private PictureInPictureParams getPictureInPictureParams(boolean autoEnter) {
-        PictureInPictureParams.Builder builder =
-                new PictureInPictureParams.Builder()
-                        .setAspectRatio(new Rational(prefConfig.width, prefConfig.height))
-                        .setSourceRectHint(new Rect(
-                                streamView.getLeft(), streamView.getTop(),
-                                streamView.getRight(), streamView.getBottom()));
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
+                .setSourceRectHint(new Rect(streamView.getLeft(), streamView.getTop(),
+                        streamView.getRight(), streamView.getBottom()));
+        // Custom resolutions can be wider or taller than the supported PiP range.
+        // Keep the stream size and let Android choose a valid window in that case.
+        if (prefConfig.width * 100 <= prefConfig.height * 239 && prefConfig.height * 100 <= prefConfig.width * 239) {
+            builder.setAspectRatio(new Rational(prefConfig.width, prefConfig.height));
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(autoEnter);
@@ -967,8 +1018,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // With Android native pointer capture, capture is lost when focus is lost,
         // so it must be requested again when focus is regained.
         inputCaptureProvider.onWindowFocusChanged(hasFocus);
-        if (!hasFocus) cancelNativeTouchGesture();
-        if (!hasFocus && computerKeyboard != null) computerKeyboard.reset();
+        if (hasFocus && voicePanel != null) voicePanel.tryStart();
+        if (!hasFocus) {
+            streamClipboard.cancel();
+            resetLocalInput();
+            if (connected) {
+                cancelScreenTouches();
+                conn.releaseInput();
+            }
+            if (computerKeyboard != null) computerKeyboard.reset();
+        }
     }
 
     private boolean isRefreshRateEqualMatch(float refreshRate) {
@@ -1254,6 +1313,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        streamClipboard.cancel();
+        if (voicePanel != null) voicePanel.disconnect();
+        // A stale direct stream can finish in onCreate, before onStop.
+        SpinnerDialog.closeDialogs(this);
         super.onDestroy();
         if (usingFixedStream) activeFixedStreams--;
 
@@ -1282,7 +1345,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (voicePanel != null) voicePanel.onResume();
+    }
+
+    @Override
     protected void onPause() {
+        if (voicePanel != null) voicePanel.onPause();
         // Surface destruction may clear connected before onStop. An explicit
         // exit (Back, Disconnect) is already finishing at this point.
         resumeOnStop = connected && !isFinishing() && !isHidingOverlays && !displayedFailureDialog;
@@ -1311,9 +1381,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onStop() {
+        if (voicePanel != null) voicePanel.disconnect();
         super.onStop();
         if (resumeOnStop && !applyingQuality && !isChangingConfigurations() && !isHidingOverlays) {
-            PcView.suspendDesktop(this, viewOnlyToggle.isChecked());
+            PcView.suspendDesktop(this, viewOnlyToggle.isChecked(),
+                    !findViewById(R.id.linkdeskStreamSound).isSelected());
         }
         resumeOnStop = false;
 
@@ -1387,9 +1459,27 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!applyingQuality || !isChangingConfigurations()) finish();
     }
 
+    private void resetLocalInput() {
+        modifierFlags = lastButtonState = 0;
+        waitingForAllModifiersUp = false;
+        specialKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+        verticalWheel.reset();
+        horizontalWheel.reset();
+        View decor = getWindow().getDecorView();
+        decor.removeCallbacks(toggleGrab);
+    }
+
     private void setViewOnly(boolean enabled) {
-        if (enabled) cancelScreenTouches();
-        conn.setViewOnly(enabled);
+        conn.setViewOnly(enabled || isHidingOverlays);
+        enabled = conn.isViewOnly();
+        if (voicePanel != null) {
+            if (enabled) voicePanel.disconnect();
+            else voicePanel.refresh();
+        }
+        if (enabled) {
+            streamClipboard.cancel();
+            cancelScreenTouches();
+        }
         refreshPointerControls();
         keyboardActionsButton.setEnabled(!enabled);
         findViewById(R.id.linkdeskStreamDesktop).setEnabled(!enabled);
@@ -1403,8 +1493,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 ? R.string.linkdesk_stream_view_only : R.string.linkdesk_stream_control);
         if (enabled) {
             hideComputerKeyboard();
-            modifierFlags = 0;
-            lastButtonState = 0;
+            resetLocalInput();
             controllerHandler.disableSensors();
             if (virtualController != null) virtualController.hide();
         } else if (!isHidingOverlays) {
@@ -1412,7 +1501,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (virtualController != null) virtualController.show();
         }
         if (!isHidingOverlays) streamView.requestFocus();
-        setInputGrabState(!enabled && !isHidingOverlays);
+        setInputGrabState(connected && !enabled && !isHidingOverlays);
     }
 
     private void cancelScreenTouches() {
@@ -1477,6 +1566,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         toolsToggle.setSelected(expanded);
         toolsToggle.setContentDescription(getString(expanded
                 ? R.string.linkdesk_stream_close_tools : R.string.linkdesk_stream_tools));
+        if (!expanded && connected && grabbedInput && !isHidingOverlays) streamView.requestFocus();
     }
 
     private void showOperations(boolean visible) {
@@ -1515,7 +1605,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         decoderRenderer.prepareForStop();
                         stopConnection();
                     });
-        }
+        } else if (section == R.id.linkdeskVoicePage) voicePanel.refresh();
         operationPanel.scrollTo(0, 0);
     }
 
@@ -1563,13 +1653,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             addKeyboardShortcut(shortcuts, shortcut.label, () -> sendShortcut(shortcut));
         }
         addKeyboardShortcut(shortcuts, R.string.linkdesk_stream_local_paste, this::pasteDeviceText);
-        if (clipboardInvitation != null) {
-            addKeyboardShortcut(shortcuts, R.string.linkdesk_stream_copy_host_clipboard, () -> {
-                if (!clipboardRequestPending) copyHostClipboard();
-            });
-            addKeyboardShortcut(shortcuts, R.string.linkdesk_stream_send_device_clipboard, () -> {
-                if (!clipboardRequestPending) shareDeviceClipboard();
-            });
+        if (directInvitation != null) {
+            addKeyboardShortcut(shortcuts, R.string.linkdesk_stream_copy_host_clipboard,
+                    () -> streamClipboard.start(null));
+            addKeyboardShortcut(shortcuts, R.string.linkdesk_stream_send_device_clipboard, this::shareDeviceClipboard);
         }
     }
 
@@ -1597,6 +1684,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void selectKeyboardTab(int tab) {
+        if (tab != 1) streamClipboard.cancel();
         if (computerKeyboard != null) computerKeyboard.reset();
         if (tab != 0) dismissKeyboardIme();
         findViewById(R.id.linkdeskKeyboardImeTab).setSelected(tab == 0);
@@ -1653,7 +1741,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private boolean hideComputerKeyboard() {
-        if (keyboardPanel.getVisibility() != View.VISIBLE) return false;
+        streamClipboard.cancel();
+        if (keyboardPanel == null || keyboardPanel.getVisibility() != View.VISIBLE) return false;
         if (computerKeyboard != null) computerKeyboard.reset();
         dismissKeyboardIme();
         keyboardPanel.setVisibility(View.GONE);
@@ -1663,11 +1752,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private CharSequence deviceClipboardText() {
         ClipboardManager manager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        ClipData clip = manager != null ? manager.getPrimaryClip() : null;
-        return clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+        try {
+            ClipData clip = manager != null ? manager.getPrimaryClip() : null;
+            return clip != null && clip.getItemCount() > 0 ? clip.getItemAt(0).getText() : null;
+        } catch (SecurityException denied) {
+            return null;
+        }
     }
 
     private void pasteDeviceText() {
+        if (!connected || conn.isViewOnly() || isHidingOverlays || applyingQuality) return;
         CharSequence text = deviceClipboardText();
         if (text == null || text.length() == 0) {
             displayTransientMessage(getString(R.string.linkdesk_stream_clipboard_empty));
@@ -1686,72 +1780,76 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
-    private boolean canUseDirectClipboard() {
-        return connected && !conn.isViewOnly() && !isHidingOverlays && !isFinishing() && !isDestroyed() &&
-                clipboardInvitation != null && clipboardInvitation.equals(LinkDeskDirect.currentCode());
+    boolean canRestoreRoute() {
+        // A one-time invitation must not silently resume over a different
+        // saved route, even if both have the same office PC UUID.
+        return directPeerUuid == null || (directInvitation != null &&
+                directInvitation.equals(LinkDeskDirect.savedCode(this, directPeerUuid)));
     }
 
-    private void copyHostClipboard() {
-        if (clipboardRequestPending || !canUseDirectClipboard()) return;
-        clipboardRequestPending = true;
-        new Thread(() -> {
-            int status = R.string.linkdesk_stream_host_clipboard_failed;
-            String text = null;
-            try {
-                JSONObject response = new JSONObject(LinkDeskDirect.nativeClipboardText());
-                switch (response.optString("State")) {
-                    case "clipboardText" -> {
-                        text = new String(Base64.decode(response.getString("Value"), Base64.DEFAULT), StandardCharsets.UTF_8);
-                        status = R.string.linkdesk_stream_host_clipboard_copied;
-                    }
-                    case "clipboardUnavailable" -> status = R.string.linkdesk_stream_host_clipboard_unavailable;
-                }
-            } catch (JSONException | IllegalArgumentException ignored) {
-                // An invalid response never replaces the device clipboard.
-            }
-            int message = status;
-            String result = text;
-            runOnUiThread(() -> {
-                clipboardRequestPending = false;
-                if (!canUseDirectClipboard()) return;
-                if (result != null) {
-                    ClipboardManager manager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (manager == null) {
-                        displayTransientMessage(getString(R.string.linkdesk_stream_host_clipboard_failed));
-                        return;
-                    }
-                    manager.setPrimaryClip(ClipData.newPlainText(getString(R.string.linkdesk_stream_copy_host_clipboard), result));
-                }
-                displayTransientMessage(getString(message));
-            });
-        }, "LinkDesk clipboard").start();
+    private boolean canUseDirectControls() {
+        return connected && !conn.isViewOnly() && !isHidingOverlays && !isFinishing() && !isDestroyed() &&
+                directInvitation != null && LinkDeskDirect.ownsStream(directTunnel, directPeerUuid);
+    }
+
+    int voiceBlockReason() {
+        if (conn.isViewOnly()) return R.string.linkdesk_voice_view_only;
+        if (applyingQuality || !canUseDirectControls()) return R.string.linkdesk_voice_direct_required;
+        return 0;
+    }
+
+    void onVoicePermissionPrompt(boolean shown) {
+        suppressPipRefCount += shown ? 1 : -1;
+        updatePipAutoEnter();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == StreamVoicePanel.MICROPHONE_REQUEST && voicePanel != null) {
+            voicePanel.onPermissionResult(results.length == 1 && results[0] == PackageManager.PERMISSION_GRANTED);
+        }
     }
 
     private void shareDeviceClipboard() {
-        if (clipboardRequestPending || !canUseDirectClipboard()) return;
+        if (!streamClipboard.canStart()) return;
         CharSequence text = deviceClipboardText();
         if (text == null || text.length() == 0) {
             displayTransientMessage(getString(R.string.linkdesk_stream_clipboard_empty));
             return;
         }
-        int maxBytes = 16 * 1024;
-        byte[] utf8 = text.length() <= maxBytes ? text.toString().getBytes(StandardCharsets.UTF_8) : null;
-        if (utf8 == null || utf8.length > maxBytes) {
+        byte[] utf8 = text.length() <= StreamClipboard.MAX_BYTES ? text.toString().getBytes(StandardCharsets.UTF_8) : null;
+        if (utf8 == null || utf8.length > StreamClipboard.MAX_BYTES) {
             displayTransientMessage(getString(R.string.linkdesk_stream_share_clipboard_too_large));
             return;
         }
-        clipboardRequestPending = true;
-        new Thread(() -> {
-            int description = switch (LinkDeskDirect.nativeSubmitClipboard(utf8)) {
+        streamClipboard.start(utf8);
+    }
+
+    private void finishClipboard(boolean upload, int status, String text) {
+        int message;
+        if (upload) {
+            message = switch (status) {
                 case 0 -> R.string.linkdesk_stream_send_device_clipboard_done;
-                case 1 -> R.string.linkdesk_stream_send_device_clipboard_denied;
+                case StreamClipboard.UNAVAILABLE -> R.string.linkdesk_stream_send_device_clipboard_denied;
                 default -> R.string.linkdesk_stream_send_device_clipboard_failed;
             };
-            runOnUiThread(() -> {
-                clipboardRequestPending = false;
-                if (canUseDirectClipboard()) displayTransientMessage(getString(description));
-            });
-        }, "LinkDesk clipboard send").start();
+        } else {
+            message = status == StreamClipboard.UNAVAILABLE ? R.string.linkdesk_stream_host_clipboard_unavailable
+                    : R.string.linkdesk_stream_host_clipboard_failed;
+            if (status == 0 && text != null) {
+                ClipboardManager manager = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (manager != null) {
+                    try {
+                        manager.setPrimaryClip(ClipData.newPlainText(getString(R.string.linkdesk_stream_copy_host_clipboard), text));
+                        message = R.string.linkdesk_stream_host_clipboard_copied;
+                    } catch (SecurityException ignored) {
+                        // A background or managed device may deny clipboard access.
+                    }
+                }
+            }
+        }
+        displayTransientMessage(getString(message));
     }
 
     private void setInputGrabState(boolean grab) {
@@ -1842,7 +1940,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         break;
 
                     case KeyEvent.KEYCODE_V:
-                        if (connected) viewOnlyToggle.toggle();
+                        if (connected && viewOnlyToggle.isEnabled() && !isHidingOverlays) viewOnlyToggle.toggle();
                         break;
 
                     // Toggle cursor visibility
@@ -1934,6 +2032,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        // Tab can focus a local overlay before the surface receives it. Space
+        // would then click that overlay instead of reaching the remote editor.
+        int key = event.getKeyCode();
+        if (connected && grabbedInput && !conn.isViewOnly() && !isHidingOverlays &&
+                (key == KeyEvent.KEYCODE_TAB || key == KeyEvent.KEYCODE_SPACE) &&
+                event.isFromSource(InputDevice.SOURCE_KEYBOARD) &&
+                (event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) == 0 &&
+                toolRail.getVisibility() != View.VISIBLE && keyboardPanel.getVisibility() != View.VISIBLE) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) return handleKeyDown(event);
+            if (event.getAction() == KeyEvent.ACTION_UP) return handleKeyUp(event);
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyboardText != null && keyboardText.hasFocus()) return super.onKeyDown(keyCode, event);
         return handleKeyDown(event) || super.onKeyDown(keyCode, event);
@@ -1941,6 +2055,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        if (!connected) return false;
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -1968,7 +2083,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         boolean handled = false;
 
-        if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
+        if (!conn.isViewOnly() && ControllerHandler.isGameControllerDevice(event.getDevice())) {
             // Always try the controller handler first, unless it's an alphanumeric keyboard device.
             // Otherwise, controller handler will eat keyboard d-pad events.
             handled = controllerHandler.handleButtonDown(event);
@@ -2024,6 +2139,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyUp(KeyEvent event) {
+        if (!connected) return false;
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -2049,7 +2165,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         boolean handled = false;
-        if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
+        if (!conn.isViewOnly() && ControllerHandler.isGameControllerDevice(event.getDevice())) {
             // Always try the controller handler first, unless it's an alphanumeric keyboard device.
             // Otherwise, controller handler will eat keyboard d-pad events.
             handled = controllerHandler.handleButtonUp(event);
@@ -2090,6 +2206,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private boolean handleKeyMultiple(KeyEvent event) {
+        if (!connected || !grabbedInput || conn.isViewOnly()) return false;
         // We can receive keys from a software keyboard that don't correspond to any existing
         // KEYCODE value. Android will give those to us as an ACTION_MULTIPLE KeyEvent.
         //
@@ -2422,7 +2539,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // NB: View is only present if called from a view callback
     private boolean handleMotionEvent(View view, MotionEvent event) {
         // Pass through mouse/touch/joystick input if we're not grabbing
-        if (!grabbedInput) {
+        if (!connected || !grabbedInput || conn.isViewOnly()) {
             return false;
         }
 
@@ -2479,6 +2596,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     return true;
                 }
 
+                // Wheel-only events often omit the current button mask, or report
+                // synthetic clicks. Don't interpret them as a press, drag or release.
+                if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+                    short vertical = verticalWheel.consume(event.getAxisValue(MotionEvent.AXIS_VSCROLL));
+                    short horizontal = horizontalWheel.consume(event.getAxisValue(MotionEvent.AXIS_HSCROLL));
+                    if (vertical != 0) conn.sendMouseHighResScroll(vertical);
+                    if (horizontal != 0) conn.sendMouseHighResHScroll(horizontal);
+                    return true;
+                }
+
                 // Always update the position before sending any button events. If we're
                 // dealing with a stylus without hover support, our position might be
                 // significantly different than before.
@@ -2531,12 +2658,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 else if (view != null) {
                     // Otherwise send absolute position based on the view for SOURCE_CLASS_POINTER
                     updateMousePosition(view, event);
-                }
-
-                if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
-                    // Send the vertical scroll packet
-                    conn.sendMouseHighResScroll((short)(event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120));
-                    conn.sendMouseHighResHScroll((short)(event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120));
                 }
 
                 if ((changedButtons & MotionEvent.BUTTON_PRIMARY) != 0) {
@@ -2860,8 +2981,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        streamClipboard.cancel();
         if (connecting || connected) {
             connecting = connected = false;
+            if (voicePanel != null) voicePanel.disconnect();
+            conn.setViewOnly(true);
+            resetLocalInput();
+            cancelScreenTouches();
             hideStreamControls();
             updatePipAutoEnter();
 
@@ -2890,13 +3016,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void stageFailed(final String stage, final int portFlags, final int errorCode) {
-        // Perform a connection test if the failure could be due to a blocked port
-        // This does network I/O, so don't do it on the main thread.
-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
+        // External port checks cannot diagnose the loopback ports of a direct tunnel.
+        final int portTestResult = directInvitation != null || portFlags == 0 ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
+                MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
 
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (!connecting || isFinishing() || isDestroyed()) return;
                 if (spinner != null) {
                     spinner.dismiss();
                     spinner = null;
@@ -2913,7 +3040,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                     String dialogText = getResources().getString(R.string.conn_error_msg) + " " + stage +" (error "+errorCode+")";
 
-                    if (portFlags != 0) {
+                    if (portFlags != 0 && directInvitation == null) {
                         dialogText += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
                                 MoonBridge.stringifyPortFlags(portFlags, "\n");
                     }
@@ -2930,14 +3057,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void connectionTerminated(final int errorCode) {
-        // Perform a connection test if the failure could be due to a blocked port
-        // This does network I/O, so don't do it on the main thread.
+        // Never keep a voice call running during a port diagnostic.
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
-        final int portTestResult = MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER,443, portFlags);
+        final int portTestResult = directInvitation != null || portFlags == 0 ? MoonBridge.ML_TEST_RESULT_INCONCLUSIVE :
+                MoonBridge.testClientConnectivity(ServerHelper.CONNECTION_TEST_SERVER, 443, portFlags);
 
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if ((!connecting && !connected) || isDestroyed()) return;
                 // Let the display go to sleep now
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
@@ -2996,7 +3124,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                             }
                         }
 
-                        if (portFlags != 0) {
+                        if (portFlags != 0 && directInvitation == null) {
                             message += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
                                     MoonBridge.stringifyPortFlags(portFlags, "\n");
                         }
@@ -3047,6 +3175,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (!connecting || isFinishing() || isDestroyed()) return;
                 if (spinner != null) {
                     spinner.dismiss();
                     spinner = null;
@@ -3119,6 +3248,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void rumble(short controllerNumber, short lowFreqMotor, short highFreqMotor) {
+        if (conn.isViewOnly()) return;
         LimeLog.info(String.format((Locale)null, "Rumble on gamepad %d: %04x %04x", controllerNumber, lowFreqMotor, highFreqMotor));
 
         controllerHandler.handleRumble(controllerNumber, lowFreqMotor, highFreqMotor);
@@ -3126,6 +3256,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void rumbleTriggers(short controllerNumber, short leftTrigger, short rightTrigger) {
+        if (conn.isViewOnly()) return;
         LimeLog.info(String.format((Locale)null, "Rumble on gamepad triggers %d: %04x %04x", controllerNumber, leftTrigger, rightTrigger));
 
         controllerHandler.handleRumbleTriggers(controllerNumber, leftTrigger, rightTrigger);
@@ -3139,11 +3270,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void setMotionEventState(short controllerNumber, byte motionType, short reportRateHz) {
+        if (conn.isViewOnly()) return;
         controllerHandler.handleSetMotionEventState(controllerNumber, motionType, reportRateHz);
     }
 
     @Override
     public void setControllerLED(short controllerNumber, byte r, byte g, byte b) {
+        if (conn.isViewOnly()) return;
         controllerHandler.handleSetControllerLED(controllerNumber, r, g, b);
     }
 
@@ -3155,6 +3288,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (!attemptedConnection) {
             attemptedConnection = true;
+            connecting = true;
 
             // Update GameManager state to indicate we're "loading" while connecting
             UiHelper.notifyStreamConnecting(Game.this);
@@ -3211,13 +3345,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             throw new IllegalStateException("Surface destroyed before creation!");
         }
 
+        surfaceCreated = false;
         if (attemptedConnection) {
             // Let the decoder know immediately that the surface is gone
             decoderRenderer.prepareForStop();
 
-            if (connected) {
-                stopConnection();
-            }
+            stopConnection();
         }
     }
 

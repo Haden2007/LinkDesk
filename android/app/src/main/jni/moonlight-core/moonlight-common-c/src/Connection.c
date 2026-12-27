@@ -531,11 +531,14 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
     ListenerCallbacks.stageComplete(STAGE_INPUT_STREAM_START);
     Limelog("done\n");
     
-    // Wiggle the mouse a bit to wake the display up
-    LiSendMouseMoveEvent(1, 1);
-    PltSleepMs(10);
-    LiSendMouseMoveEvent(-1, -1);
-    PltSleepMs(10);
+    // The automatic display wake bypasses Android's input dispatch. It must
+    // never move the host cursor on a view-only launch or reconnect.
+    if (!StreamConfig.linkdeskViewOnly) {
+        LiSendMouseMoveEvent(1, 1);
+        PltSleepMs(10);
+        LiSendMouseMoveEvent(-1, -1);
+        PltSleepMs(10);
+    }
 
     ListenerCallbacks.connectionStarted();
 

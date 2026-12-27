@@ -1,4 +1,5 @@
 #include "nvhttp.h"
+#include "direct_profile.h"
 #include "diag.h"
 #include "Limelight.h"
 
@@ -48,6 +49,7 @@ bool g_rngReady = false;
 
 struct PairSession {
     bool active = false;
+    direct_profile::Token directToken;
     std::string host;
     bool useSha256 = true;
     std::string uniqueId;
@@ -91,9 +93,16 @@ std::string HostPinPath(const std::string& host) {
     return path + ".sha256";
 }
 
-bool SaveHostPin(const std::string& host, const mbedtls_x509_crt* certificate) {
-    const std::string path = HostPinPath(host);
-    const std::string fingerprint = CertificateFingerprint(certificate);
+std::string ReadHostPin(const std::string& host) {
+    return direct_profile::Read(host, [&]() {
+        std::ifstream file(HostPinPath(host));
+        std::string pin;
+        file >> pin;
+        return pin;
+    });
+}
+
+bool SaveFilePin(const std::string& path, const std::string& fingerprint) {
     if (path.empty() || fingerprint.empty()) {
         return false;
     }
@@ -106,6 +115,13 @@ bool SaveHostPin(const std::string& host, const mbedtls_x509_crt* certificate) {
     }
     unlink(pending.c_str());
     return false;
+}
+
+bool SaveHostPin(const std::string& host, const mbedtls_x509_crt* certificate) {
+    const std::string fingerprint = CertificateFingerprint(certificate);
+    return direct_profile::Save(host, fingerprint, [&]() {
+        return SaveFilePin(HostPinPath(host), fingerprint);
+    });
 }
 
 std::string HttpHost(const std::string& host) {
@@ -644,10 +660,8 @@ void SetDataDir(const std::string& dir) {
 
 bool VerifyPairedHost(const std::string& host, const mbedtls_ssl_context* ssl) {
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
-    const std::string path = HostPinPath(host);
-    std::ifstream file(path);
-    std::string expected;
-    file >> expected;
+    if (!direct_profile::Current(host)) return false;
+    const std::string expected = ReadHostPin(host);
     const auto* certificate = mbedtls_ssl_get_peer_cert(ssl);
     const std::string fingerprint = CertificateFingerprint(certificate);
     if (fingerprint.empty()) {
@@ -743,8 +757,7 @@ HostInfo GetServerInfo(const std::string& host, int timeoutMs, bool pairedOnly) 
     std::unique_lock<std::recursive_mutex> lock(g_mutex);
     HostInfo info;
     const auto loadPairedIdentity = [&]() {
-        std::ifstream pin(HostPinPath(host));
-        pin >> info.pairedIdentity;
+        info.pairedIdentity = ReadHostPin(host);
         if (info.pairedIdentity.size() != 64 ||
             info.pairedIdentity.find_first_not_of("0123456789abcdef") != std::string::npos) {
             info.pairedIdentity.clear();
@@ -844,6 +857,7 @@ std::vector<AppEntry> GetAppList(const std::string& host, std::string* errOut) {
 
 std::string PairBegin(const std::string& host, int timeoutMs) {
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    if (!direct_profile::Current(host)) return "FAILED:expired";
     if (!EnsureRng() || !EnsureClientCert(nullptr)) {
         return "FAILED:cert";
     }
@@ -919,12 +933,10 @@ std::string PairBegin(const std::string& host, int timeoutMs) {
     }
     g_pair.serverCrtValid = true;
 
-    FILE* f = fopen((g_dataDir + "/server.crt").c_str(), "w");
-    if (f != nullptr) {
-        fwrite(der.data(), 1, der.size(), f);
-        fclose(f);
-    }
-
+    // The verified identity is persisted by SaveHostPin only after pairing.
+    // Never dump a guest's or an expired request's certificate to disk.
+    if (!direct_profile::Current(host)) return "FAILED:expired";
+    g_pair.directToken = direct_profile::Direct(host) ? direct_profile::Capture() : nullptr;
     g_pair.active = true;
     mdiag::Log("pair", "server certificate received, waiting for PIN");
     return "READY";
@@ -932,6 +944,10 @@ std::string PairBegin(const std::string& host, int timeoutMs) {
 
 std::string PairComplete(const std::string& host, const std::string& pin) {
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    if (!direct_profile::Current(host) ||
+        (direct_profile::Direct(host) && g_pair.directToken != direct_profile::Capture())) {
+        return "FAILED:expired";
+    }
     if (!g_pair.active || g_pair.host != host || !g_pair.serverCrtValid || !EnsureRng()) {
         return "FAILED:no_session";
     }

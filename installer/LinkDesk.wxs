@@ -45,6 +45,10 @@
                               Start="demand" Type="ownProcess" ErrorControl="normal" />
               <ServiceControl Id="ControlLinkDeskHostService" Name="LinkDeskHostService"
                               Stop="both" Remove="uninstall" Wait="yes" />
+              <RemoveFile Id="RemoveStreamPort" Directory="LinkDeskHostDirectory"
+                          Name="linkdesk-stream.port" On="uninstall" />
+              <RemoveFile Id="RemovePendingStreamPort" Directory="LinkDeskHostDirectory"
+                          Name="linkdesk-stream.port.new" On="uninstall" />
             </Component>
           </Directory>
         </Directory>

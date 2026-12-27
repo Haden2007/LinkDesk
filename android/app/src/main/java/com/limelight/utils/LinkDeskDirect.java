@@ -2,21 +2,20 @@ package com.limelight.utils;
 
 import android.content.Context;
 import android.os.SystemClock;
-import android.util.AtomicFile;
 import android.util.Log;
 
 import com.limelight.R;
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class LinkDeskDirect {
     public static final String ADDRESS = "127.0.0.2";
     private static final boolean AVAILABLE;
-    private static volatile String activeCode;
+    private static final DirectPeer ACTIVE = new DirectPeer();
+    private static RouteStore saved;
 
     static {
         boolean loaded;
@@ -56,8 +55,7 @@ public final class LinkDeskDirect {
     }
 
     public static boolean isInvitation(String code) {
-        return code != null && code.length() <= 512 &&
-                (isFixedInvitation(code) || code.startsWith("LD-D-"));
+        return code != null && code.equals(DirectInvitation.parse(code));
     }
 
     private static boolean isFixedInvitation(String code) {
@@ -82,7 +80,47 @@ public final class LinkDeskDirect {
     }
 
     public static String currentCode() {
-        return isConnected() ? activeCode : null;
+        synchronized (ACTIVE) {
+            return ACTIVE.code() != null && isConnected() ? ACTIVE.code() : null;
+        }
+    }
+
+    public static String codeFor(String uuid) {
+        synchronized (ACTIVE) {
+            String code = ACTIVE.codeFor(uuid);
+            return code != null && isConnected() ? code : null;
+        }
+    }
+
+    public static long tunnel(String invitation) {
+        synchronized (ACTIVE) {
+            return isConnected() ? ACTIVE.generationFor(invitation) : 0;
+        }
+    }
+
+    /** HTTP traffic on the shared loopback address belongs to one live tunnel. */
+    public static long activeTunnel() {
+        synchronized (ACTIVE) {
+            return ACTIVE.code() != null && isConnected() ? ACTIVE.generationFor(ACTIVE.code()) : 0;
+        }
+    }
+
+    public static boolean bindPeer(String invitation, String uuid, long generation) {
+        synchronized (ACTIVE) {
+            return ACTIVE.current(generation) && isConnected() && ACTIVE.bind(invitation, uuid);
+        }
+    }
+
+    public static boolean canDiscover(String uuid) {
+        synchronized (ACTIVE) {
+            return ACTIVE.canDiscover(uuid) && isConnected();
+        }
+    }
+
+    public static boolean ownsStream(long generation, String uuid) {
+        synchronized (ACTIVE) {
+            return ACTIVE.ownsStream(generation, uuid) && isConnected();
+        }
     }
 
     @FunctionalInterface
@@ -101,8 +139,12 @@ public final class LinkDeskDirect {
 
     public static void connect(String code, NetworkCheck network, Runnable onChecking) throws IOException, InterruptedException {
         checkNetwork(network);
-        if (!AVAILABLE || !isInvitation(code) || nativeStart(code) != 0) {
-            throw new IOException("Direct invitation was not accepted");
+        long generation;
+        synchronized (ACTIVE) {
+            if (!AVAILABLE || !isInvitation(code) || nativeStart(code) != 0) {
+                throw new IOException("Direct invitation was not accepted");
+            }
+            generation = ACTIVE.begin();
         }
         boolean connected = false;
         boolean checking = false;
@@ -110,11 +152,17 @@ public final class LinkDeskDirect {
             long deadline = SystemClock.elapsedRealtime() + 55000;
             while (SystemClock.elapsedRealtime() < deadline) {
                 checkNetwork(network);
-                JSONObject status = new JSONObject(nativePoll());
+                JSONObject status;
+                synchronized (ACTIVE) {
+                    if (!ACTIVE.current(generation)) throw new IOException("Direct connection cancelled");
+                    status = new JSONObject(nativePoll());
+                }
                 String state = status.optString("State");
                 if ("connected".equals(state)) {
-                    activeCode = code;
-                    connected = true;
+                    synchronized (ACTIVE) {
+                        if (!ACTIVE.connected(generation, code)) throw new IOException("Direct connection cancelled");
+                        connected = true;
+                    }
                     return;
                 }
                 if ("error".equals(state)) throw new ConnectionException(status.optString("Value"));
@@ -129,13 +177,23 @@ public final class LinkDeskDirect {
         } catch (JSONException error) {
             throw new IOException("Direct state could not be read", error);
         } finally {
-            if (!connected) stop();
+            synchronized (ACTIVE) {
+                if (!connected && ACTIVE.current(generation)) stop();
+            }
         }
     }
 
     public static void stop() {
-        activeCode = null;
-        if (AVAILABLE) nativeStop();
+        synchronized (ACTIVE) {
+            ACTIVE.begin();
+            if (AVAILABLE) nativeStop();
+        }
+    }
+
+    public static void stopInvitation(String invitation, long generation) {
+        synchronized (ACTIVE) {
+            if (ACTIVE.current(generation) && invitation != null && invitation.equals(ACTIVE.code())) stop();
+        }
     }
 
     public static void disconnectAndWait() throws IOException, InterruptedException {
@@ -153,36 +211,37 @@ public final class LinkDeskDirect {
         throw new IOException("Previous direct connection is still closing");
     }
 
-    private static AtomicFile routeFile(Context context) {
-        return new AtomicFile(new File(context.getNoBackupFilesDir(), "linkdesk-direct-route.json"));
+    private static synchronized RouteStore routes(Context context) {
+        if (saved == null) {
+            saved = new RouteStore(new File(context.getNoBackupFilesDir(), "linkdesk-direct-route.json"));
+        }
+        return saved;
     }
 
-    public static JSONObject savedRoute(Context context) {
-        try {
-            return new JSONObject(new String(routeFile(context).readFully(), StandardCharsets.UTF_8));
-        } catch (IOException | JSONException error) {
-            return new JSONObject();
-        }
+    public static String savedCode(Context context, String uuid) {
+        return routes(context).snapshot().get(uuid);
+    }
+
+    public static List<String> savedPeers(Context context) {
+        return routes(context).snapshot().newestFirst();
+    }
+
+    public static String savedOwner(Context context, String invitation) {
+        return routes(context).snapshot().ownerOf(invitation);
     }
 
     public static void remember(Context context, String uuid, String code) {
-        if (uuid == null || !isFixedInvitation(code)) return;
-        AtomicFile file = routeFile(context);
-        FileOutputStream stream = null;
-        try {
-            JSONObject route = new JSONObject().put("uuid", uuid).put("code", code);
-            stream = file.startWrite();
-            stream.write(route.toString().getBytes(StandardCharsets.UTF_8));
-            file.finishWrite(stream);
-        } catch (IOException | JSONException error) {
-            if (stream != null) file.failWrite(stream);
+        synchronized (ACTIVE) {
+            if (!isFixedInvitation(code) || !code.equals(codeFor(uuid))) return;
+            routes(context).remember(uuid, code);
         }
     }
 
     public static void forget(Context context, String uuid) {
-        if (uuid != null && uuid.equals(savedRoute(context).optString("uuid"))) {
-            routeFile(context).delete();
-            stop();
+        if (uuid == null) return;
+        synchronized (ACTIVE) {
+            if (ACTIVE.codeFor(uuid) != null) stop();
+            routes(context).forget(uuid);
         }
     }
 
@@ -190,11 +249,21 @@ public final class LinkDeskDirect {
     private static native int nativeProbeFixedInvitation(String code);
     private static native String nativePoll();
     private static native void nativeStop();
-    static native int nativeFileStart(boolean upload, String path, String partialPath, boolean folder);
+    static int startFileFor(String uuid, String invitation, boolean upload, String path, String partialPath, boolean folder) {
+        synchronized (ACTIVE) {
+            return invitation.equals(codeFor(uuid)) ? nativeFileStart(upload, path, partialPath, folder) : 1;
+        }
+    }
+    private static native int nativeFileStart(boolean upload, String path, String partialPath, boolean folder);
     static native String nativeFilePoll();
     static native void nativeFileCancel(boolean discardPartial);
 
-    public static native String nativeClipboardText();
-
-    public static native int nativeSubmitClipboard(byte[] utf8);
+    public static native long nativeClipboardStart(boolean upload, byte[] utf8);
+    public static native int nativeClipboardPoll(long id, byte[] utf8);
+    public static native void nativeClipboardCancel(long id);
+    public static native int nativeVoiceStart(int mode);
+    public static native int nativeVoiceState(int id);
+    public static native void nativeVoiceStop(int id);
+    public static native boolean nativeVoiceWrite(int id, byte[] pcm);
+    public static native boolean nativeVoiceRead(int id, byte[] pcm);
 }

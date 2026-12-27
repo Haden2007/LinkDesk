@@ -1,0 +1,447 @@
+// Isolated console entry point for Test-VoiceTransport.ps1. No application
+// startup, account settings, real hardware, desktop or signaling service.
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net.NetworkInformation;
+using System.Text;
+
+namespace LinkDesk;
+
+internal static class VoiceTransport
+{
+    private static int checks;
+    private static string scenario = "preflight";
+    private sealed class Failure(string label) : Exception(label);
+    private static void Check(bool ok, string label)
+    {
+        if (!ok) throw new Failure(label);
+        checks++;
+    }
+
+    // As in the application, control transitions resume on one thread, but
+    // DirectConnection forwards voiceFrame on the actual pipe reader.
+    private sealed class Dispatcher : SynchronizationContext
+    {
+        private readonly BlockingCollection<(SendOrPostCallback, object?)> work = new();
+        public override void Post(SendOrPostCallback action, object? state) => work.Add((action, state));
+
+        public void Run(Task test)
+        {
+            while (!test.IsCompleted)
+                if (work.TryTake(out var action, 100)) action.Item1(action.Item2);
+            test.GetAwaiter().GetResult();
+        }
+    }
+
+    private static byte[] Frame(byte tag)
+    {
+        var bytes = new byte[VoiceCaptureFrames.Size];
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)(tag + i * 37);
+        return bytes;
+    }
+
+    private sealed class MemoryDevice(bool microphone) : IVoiceHardware
+    {
+        private readonly ConcurrentQueue<byte[]> frames = new();
+        private Action<byte[]>? capture;
+        public bool HasMicrophone => microphone;
+        public string Route => "Synthetic memory transport";
+        public bool Started, Muted;
+        public int Closes;
+        public bool Received(byte tag) => frames.Any(data => data.AsSpan().SequenceEqual(Frame(tag)));
+        public int Count => frames.Count;
+        public void Enqueue(byte[] frame) => frames.Enqueue(frame);
+        public void Start(Action<byte[]> send, Action failed)
+        {
+            if (Started || Closes != 0) throw new Failure("invalid device start");
+            capture = send;
+            Started = true;
+        }
+        // Keep the old delegate to model a driver callback racing mute,
+        // hangup, or teardown. Only the controller can reject this sample.
+        public void Push(byte tag) => capture!(Frame(tag));
+        public void SetMuted(bool muted)
+        {
+            Muted = muted;
+            if (muted) Push(240);
+        }
+        public void Dispose() => Closes++;
+    }
+
+    private sealed class Peer : IAsyncDisposable
+    {
+        private readonly Process watcher;
+        private readonly CancellationTokenSource lifetime;
+        private Task reader = Task.CompletedTask;
+        private bool closing;
+        private int sent, received;
+        private int offerId;
+        public readonly DirectConnection Pipe;
+        public readonly VoiceController Voice;
+        public readonly List<MemoryDevice> Devices = [];
+        public readonly List<int> EndReasons = [];
+        public TaskCompletionSource? DelayOffer;
+        public bool OfferHeld, Unavailable, Disconnected, ExpectDisconnect;
+        public int Prepared;
+        public MemoryDevice Device => Devices.Last();
+        public int Sent => Volatile.Read(ref sent);
+        public int Received => Volatile.Read(ref received);
+
+        public Peer(string helper, bool host, CancellationToken timeout)
+        {
+            var start = new ProcessStartInfo(helper)
+            {
+                WorkingDirectory = Path.GetDirectoryName(helper)!,
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8
+            };
+            // host6 with no signal origin uses only the helper's own IPv6
+            // candidates. Unlike "host", it does not contact a STUN server.
+            start.ArgumentList.Add(host ? "host6" : "client");
+            start.Environment.Clear();
+            foreach (var key in new[] { "SystemRoot", "WINDIR", "TEMP", "TMP" })
+                if (Environment.GetEnvironmentVariable(key) is { } value) start.Environment[key] = value;
+            var process = Process.Start(start) ?? throw new Failure("could not start test helper");
+            try
+            {
+                watcher = Process.GetProcessById(process.Id);
+                _ = watcher.SafeHandle;
+                process.ErrorDataReceived += (_, _) => { }; // Never forward private helper diagnostics.
+                process.BeginErrorReadLine();
+                lifetime = CancellationTokenSource.CreateLinkedTokenSource(timeout);
+                Pipe = new DirectConnection(process);
+                Voice = new VoiceController(host, Send, () => { }, (mode, incoming) =>
+                {
+                    Prepared++;
+                    if (incoming != host || Unavailable) throw new InvalidOperationException("no fake route");
+                    var device = new MemoryDevice(!incoming || mode == VoiceMode.Talk);
+                    Devices.Add(device);
+                    return device;
+                });
+                Pipe.OnVoiceFrame = value =>
+                {
+                    Interlocked.Increment(ref received);
+                    Voice.Receive(value);
+                };
+            }
+            catch
+            {
+                process.StandardInput.Close();
+                process.Dispose();
+                throw;
+            }
+        }
+
+        private Task Send(string command)
+        {
+            if (command.StartsWith("voice data:", StringComparison.Ordinal)) Interlocked.Increment(ref sent);
+            return Pipe.SendAsync(command);
+        }
+
+        public async Task Arm(VoiceMode mode)
+        {
+            Voice.Start(mode);
+            var value = await Pipe.WaitForAsync("voiceArmed", lifetime.Token);
+            Voice.Handle("voiceArmed", value);
+            Check(Voice.Stage == VoiceStage.Armed && Prepared == 0, "pre-connection grant starts no device");
+        }
+
+        public async Task Connected()
+        {
+            var route = await Pipe.WaitForAsync("connected", lifetime.Token);
+            Check(route.StartsWith("IPv6 host/host", StringComparison.Ordinal), "expected same-PC host candidates");
+            Voice.Connected(true);
+            reader = ReadEvents();
+        }
+
+        private async Task ReadEvents()
+        {
+            try
+            {
+                while (!closing)
+                {
+                    string state, value;
+                    try { (state, value) = await Pipe.ReadAsync(lifetime.Token); }
+                    catch (InvalidOperationException) when (ExpectDisconnect || closing) { break; }
+                    if (closing) break;
+                    if (state == "clipboardSession") continue;
+                    if (state == "closed")
+                    {
+                        Check(ExpectDisconnect, "transport closed during the scenario");
+                        break;
+                    }
+                    if (state == "voiceOffer")
+                    {
+                        offerId = int.Parse(value.Split(':')[0]);
+                        if (DelayOffer != null)
+                        {
+                            OfferHeld = true;
+                            await DelayOffer.Task.WaitAsync(lifetime.Token);
+                            if (closing) break;
+                        }
+                    }
+                    if (state == "voiceEnded") EndReasons.Add(int.Parse(value.Split(':')[1]));
+                    Check(Voice.Handle(state, value), "unexpected control event");
+                }
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            finally
+            {
+                Disconnected = true;
+                Voice.Connected(false);
+                Voice.Dispose();
+                Pipe.OnVoiceFrame = null;
+            }
+        }
+
+        // Test the helper's own one-way rule as well as the controller's.
+        public Task TryReverseMicFrame()
+        {
+            Check(offerId > 0, "no active mic offer");
+            return Pipe.SendAsync($"voice data:{offerId}:" + Convert.ToBase64String(Frame(243)));
+        }
+
+        public void Disconnect()
+        {
+            if (closing) return;
+            closing = true;
+            lifetime.Cancel();
+            Voice.Dispose();
+            Pipe.Dispose();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Disconnect();
+            try
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try { await watcher.WaitForExitAsync(deadline.Token); }
+                catch (OperationCanceledException)
+                {
+                    // Only the process created above, never a selected PID or
+                    // another running instance of LinkDesk.
+                    if (!watcher.HasExited) watcher.Kill();
+                    await watcher.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                    throw new Failure("helper did not shut down after closing input");
+                }
+                await reader.WaitAsync(TimeSpan.FromSeconds(2));
+                Check(Pipe.OnVoiceFrame == null && !Voice.Busy && Devices.All(d => d.Closes == 1),
+                    "release all memory routes and frame callbacks");
+            }
+            finally { watcher.Dispose(); lifetime.Dispose(); }
+        }
+    }
+
+    private static async Task Until(Func<bool> done, string label, int milliseconds = 5000)
+    {
+        long since = Stopwatch.GetTimestamp();
+        while (!done())
+        {
+            if (Stopwatch.GetElapsedTime(since).TotalMilliseconds >= milliseconds) throw new Failure(label);
+            await Task.Delay(8);
+        }
+        Check(true, label);
+    }
+
+    private static async Task Transfer(Peer sender, Peer sink, byte tag)
+    {
+        // The transport intentionally drops frames older than 100 ms.
+        // Give slow CI machines several fresh opportunities to deliver one.
+        for (int attempt = 0; attempt < 20 && !sink.Device.Received(tag); attempt++)
+        {
+            sender.Device.Push(tag);
+            await Task.Delay(30);
+        }
+        Check(sink.Device.Received(tag) && sender.Voice.Live && sink.Voice.Live,
+            "intact synthetic frame did not arrive at the other controller");
+    }
+
+    private static async Task Denied(Peer host, Peer client, VoiceMode mode, int reason = 3)
+    {
+        int attempts = host.Prepared, endings = client.EndReasons.Count;
+        client.Voice.Start(mode);
+        await Until(() => client.EndReasons.Count > endings && !client.Voice.Busy, "missing rejection");
+        Check(client.EndReasons.Last() == reason && !host.Disconnected && !client.Disconnected,
+            "unexpected voice rejection or transport loss");
+        Check(host.Prepared == attempts + (reason == 6 ? 1 : 0) &&
+            client.Devices.Count > 0 && !client.Device.Started && client.Device.Closes == 1,
+            "no device may start on a rejected request");
+    }
+
+    private static async Task Muted(Peer sender, Peer sink, bool host)
+    {
+        int before = sender.Sent;
+        sender.Voice.ToggleMute();
+        sender.Device.Push(241);
+        Check(sender.Device.Muted && sender.Voice.Stage == VoiceStage.Muted, "mute was not applied");
+        if (sink.Device.HasMicrophone) await Transfer(sink, sender, 72);
+        if (host)
+        {
+            sender.Voice.ToggleMute();
+            sender.Device.Push(242);
+            Check(sender.Voice.ConfirmingUnmute && sender.Device.Muted, "host unmute requires confirmation");
+        }
+        Check(sender.Sent == before, "muted capture crossed the pipe");
+        if (host) sender.Voice.ConfirmUnmute();
+        else sender.Voice.ToggleMute();
+        await Transfer(sender, sink, 73);
+        Check(!sender.Device.Muted && !sink.Device.Received(240) &&
+            !sink.Device.Received(241) && !sink.Device.Received(242), "late muted frame was delivered");
+    }
+
+    private static async Task Session(string helper, string name, VoiceMode grant, Func<Peer, Peer, Task> body)
+    {
+        scenario = name;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        await using var host = new Peer(helper, true, timeout.Token);
+        string offer = await host.Pipe.WaitForAsync("offer", timeout.Token);
+        Check(offer.StartsWith("LD6P-O-", StringComparison.Ordinal), "manual IPv6 offer required");
+        if (grant != VoiceMode.None) await host.Arm(grant);
+        await using var client = new Peer(helper, false, timeout.Token);
+        await client.Pipe.SendAsync(offer);
+        string answer = await client.Pipe.WaitForAsync("answer", timeout.Token);
+        Check(answer.StartsWith("LD6P-A-", StringComparison.Ordinal), "manual IPv6 answer required");
+        await host.Pipe.SendAsync(answer);
+        await Task.WhenAll(host.Connected(), client.Connected());
+        Check(!host.Voice.CanStart && client.Voice.CanStart, "only the client may dial once connected");
+        try { await body(host, client); }
+        finally
+        {
+            // Start both shutdowns before awaiting either process. A control
+            // failure in the body must not be mistaken for an expected EOF.
+            client.Disconnect();
+            host.Disconnect();
+        }
+    }
+
+    private static async Task Live(Peer host, Peer client, VoiceMode mode)
+    {
+        client.Voice.Start(mode);
+        await Until(() => host.Voice.Live && client.Voice.Live, "voice controllers did not reach ready");
+        Check(host.Device.Started && client.Device.Started && client.Device.HasMicrophone &&
+            host.Device.HasMicrophone == (mode == VoiceMode.Talk), "incorrect direction");
+        await Transfer(client, host, 32);
+    }
+
+    private static async Task Call(Peer host, Peer client, VoiceMode mode)
+    {
+        bool duplex = mode == VoiceMode.Talk;
+        if (duplex)
+        {
+            await Denied(host, client, VoiceMode.Microphone);
+            Check(host.Voice.Stage == VoiceStage.Armed, "wrong mode consumed the intended grant");
+        }
+        await Live(host, client, mode);
+        if (duplex)
+        {
+            await Transfer(host, client, 63);
+            // Hold both directions silent beyond the helper's 3 s idle
+            // deadline. Only protocol heartbeats can keep this call alive.
+            int sent = client.Sent, returned = host.Sent;
+            host.Voice.ToggleMute();
+            client.Voice.ToggleMute();
+            await Task.Delay(3400);
+            Check(host.Voice.Stage == VoiceStage.Muted && client.Voice.Stage == VoiceStage.Muted &&
+                host.Sent == returned && client.Sent == sent, "muted call failed to stay alive without media");
+            client.Voice.ToggleMute();
+            host.Voice.ToggleMute();
+            host.Voice.ConfirmUnmute();
+            await Transfer(client, host, 70);
+            await Transfer(host, client, 71);
+            await Muted(host, client, true);
+        }
+        else
+        {
+            host.Device.Push(243);
+            await host.TryReverseMicFrame();
+            Check(!host.Voice.CanMute && host.Sent == 0, "remote microphone opened reverse capture");
+        }
+        await Muted(client, host, false);
+        if (!duplex) Check(client.Received == 0 && client.Device.Count == 0, "reverse microphone frame leaked");
+        int ce = client.EndReasons.Count, he = host.EndReasons.Count;
+        var first = client.Device;
+        (duplex ? host : client).Voice.HangUp();
+        await Until(() => !host.Voice.Busy && !client.Voice.Busy &&
+            client.EndReasons.Count > ce && host.EndReasons.Count > he, "missing hangup acknowledgement");
+        Check(host.Device.Closes == 1 && first.Closes == 1, "hangup did not release both routes");
+        int before = client.Sent;
+        first.Push(244);
+        Check(client.Sent == before, "callback after hangup was accepted");
+        await Denied(host, client, mode);
+        Check(!host.Voice.Busy && host.Prepared == 1, "one-use grant was reusable");
+    }
+
+    private static async Task RunAll(string helper)
+    {
+        Check(NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses).Any(ip =>
+                ip.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 &&
+                (ip.Address.GetAddressBytes()[0] & 0xe0) == 0x20), "no local global IPv6 address");
+        Check(!IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
+            .Any(ep => ep.Port is 57984 or 57989 or 58010), "a LinkDesk client port is already in use");
+
+        await Session(helper, "no permission", VoiceMode.None, async (host, client) =>
+        {
+            host.Voice.Start(VoiceMode.Talk);
+            Check(!host.Voice.Busy, "late local grant accepted");
+            await Denied(host, client, VoiceMode.Talk);
+            await Denied(host, client, VoiceMode.Microphone);
+        });
+        await Session(helper, "duplex", VoiceMode.Talk, (h, c) => Call(h, c, VoiceMode.Talk));
+        await Session(helper, "one-way microphone", VoiceMode.Microphone, (h, c) => Call(h, c, VoiceMode.Microphone));
+        await Session(helper, "revoke during delayed offer", VoiceMode.Talk, async (host, client) =>
+        {
+            host.DelayOffer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.Voice.Start(VoiceMode.Talk);
+            await Until(() => host.OfferHeld, "missing delayed offer");
+            host.Voice.HangUp();
+            host.DelayOffer.SetResult();
+            await Until(() => !client.Voice.Busy && host.EndReasons.Count > 0, "delayed offer not revoked");
+            Check(host.Prepared == 0 && !client.Device.Started && !host.Voice.Busy,
+                "late offer opened a route after revocation");
+            await Denied(host, client, VoiceMode.Talk);
+        });
+        await Session(helper, "missing route", VoiceMode.Microphone, async (host, client) =>
+        {
+            host.Unavailable = true;
+            await Denied(host, client, VoiceMode.Microphone, 6);
+            Check(host.Devices.Count == 0 && !host.Voice.Busy, "missing route left permission active");
+            await Denied(host, client, VoiceMode.Microphone);
+        });
+        await Session(helper, "disconnect during call", VoiceMode.Talk, async (host, client) =>
+        {
+            await Live(host, client, VoiceMode.Talk);
+            host.ExpectDisconnect = true;
+            client.Disconnect();
+            await Until(() => host.Disconnected, "other endpoint failed to observe pipe close", 10000);
+            int sent = host.Sent;
+            host.Device.Push(245);
+            Check(host.Sent == sent && !host.Voice.Busy && !client.Voice.Busy &&
+                host.Device.Closes == 1 && client.Device.Closes == 1, "disconnect left a route open");
+        });
+    }
+
+    private static int Main(string[] args)
+    {
+        if (args.Length != 1) return 2;
+        var dispatcher = new Dispatcher();
+        SynchronizationContext.SetSynchronizationContext(dispatcher);
+        try
+        {
+            dispatcher.Run(RunAll(Path.GetFullPath(args[0])));
+            Console.WriteLine($"PASS: {checks} checks, six same-PC IPv6 ICE sessions, memory devices only.");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            // Only static assertion labels are printed, never private output,
+            // exception details, tickets, local addresses or frame contents.
+            Console.Error.WriteLine($"FAIL ({scenario}): " +
+                (error is Failure ? error.Message : error.GetType().Name));
+            return 1;
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(null); }
+    }
+}

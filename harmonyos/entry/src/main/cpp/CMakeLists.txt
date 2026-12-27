@@ -57,6 +57,7 @@ target_include_directories(mooncore PRIVATE
         ${TP}/nanors/deps/obl)
 
 target_compile_definitions(mooncore PRIVATE
+        LINKDESK_VIEW_ONLY
         USE_MBEDTLS
         HAS_SOCKLEN_T=1
         HAVE_CLOCK_GETTIME=1
@@ -72,6 +73,7 @@ add_library(moonbridge SHARED
         bridge/nvhttp.cpp
         bridge/videodec.cpp
         bridge/audiodec.cpp
+        bridge/voice_audio.cpp
         bridge/bridge_napi.cpp)
 
 target_include_directories(moonbridge PRIVATE

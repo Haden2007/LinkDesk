@@ -20,7 +20,7 @@ Windows 返回错误代码 {0}。请在 Windows 服务管理器中检查被控�
 请输入 Sunshine 中显示的应用名称，例如 Desktop。	Enter the app name listed in Sunshine, such as Desktop.
 请输入有效的网卡 MAC 地址。	Enter a valid network adapter MAC address.
 请输入 IPv4 广播地址。	Enter an IPv4 broadcast address.
-桌面鼠标模式	Desktop mouse mode
+桌面鼠标模式	Desktop mouse
 共享剪贴板文字	Share clipboard text
 清除共享文字	Clear shared text
 本机剪贴板没有可共享的文字。	This PC has no clipboard text to share.
@@ -36,8 +36,9 @@ Windows 返回错误代码 {0}。请在 Windows 服务管理器中检查被控�
 当前设备可发送一段剪贴板文字。	The connected device can send one text selection.
 已取消接收剪贴板文字。	Clipboard reception canceled.
 已收到设备共享的文字。	Text received from the connected device.
+收到的文字无效，请重新允许发送。	Invalid text received. Allow another transfer to try again.
 收到的文字已复制到本机剪贴板。	The received text was copied to this PC.
-同时在被控电脑播放声音	Also play audio on the host PC
+同时在被控电脑播放声音	Also play on host PC
 声音设置将在本次连接生效，但无法保存到下次启动。	The audio setting will apply to the next connection but could not be saved.
 暂无可用网络地址	No network address available
 无法读取设备列表，原文件已保留。	Could not read the device list. The original file was kept.
@@ -158,6 +159,7 @@ LinkDesk 自建中继	LinkDesk self-hosted relay
 复制连接码	Copy connection code
 停止共享	Stop sharing
 已停止共享。	Sharing stopped.
+无法停止中继，请重试。	Could not stop the relay. Try again.
 用连接码配对	Pair with code
 中继已建立。请在被控电脑批准首次配对。	Relay connected. Approve the first pairing on the host computer.
 进入远程桌面	Open remote desktop
@@ -362,7 +364,7 @@ IPv4 UDP 已直连（{0}）。点「进入桌面」开始。	IPv4 UDP connected 
 在邀请窗口展开「文件与剪贴板」，选择要共享的内容或允许接收。	Open Files & clipboard in the invitation window to choose what to share or receive.
 在鸿蒙 LinkDesk 的「我的设备」点加号扫码。也可以把连接码粘贴到另一台设备。	In LinkDesk for HarmonyOS, tap + under My devices to scan. You can also paste the code on another device.
 已从设备列表移除。原有授权仍有效。	Removed from the device list. Existing permissions remain active.
-已就绪，请选择邀请方式。	Ready. Choose how to share the invitation.
+邀请已生成，请只分享给可信设备。	Invitation created. Share it only with trusted devices.
 已断开连接。	Disconnected.
 已暂停接收连接	Incoming connections paused
 已连接，可以传输文件。	Connected. You can transfer files.
@@ -401,7 +403,7 @@ IPv4 UDP 已直连（{0}）。点「进入桌面」开始。	IPv4 UDP connected 
 邀请连接	Invite
 高级网络设置	Advanced network settings
 连接码	Code
-控制其他电脑时的画质	Streaming to this PC
+控制其他电脑时的画质	Remote display quality
 画质预设	Quality preset
 自定义	Custom
 动态码率	Adaptive bitrate
@@ -409,7 +411,7 @@ IPv4 UDP 已直连（{0}）。点「进入桌面」开始。	IPv4 UDP connected 
 高度	Height
 帧率	FPS
 码率	Bitrate
-帧率 (FPS)	Frame rate (FPS)
+帧率 (FPS)	FPS
 码率 (Mbps)	Bitrate (Mbps)
 修改后自动保存，下次连接生效。不会限制手机或平板连接本机。	Auto-saved for your next outgoing connection. Mobile clients use their own settings.
 网络变差时自动降低码率，恢复后逐步调高。需主机支持。	Compatible hosts reduce bitrate on weak networks and raise it as the link recovers.
@@ -438,3 +440,97 @@ iroh 已直连，正在接受远程控制。	Connected via iroh. Remote control 
 允许本机 AI 查看和操作远控窗口（10 分钟）	Allow local AI to view and control this stream for 10 minutes
 AI 协作需要一个桌面鼠标模式的远控窗口	AI requires a single stream in desktop mouse mode
 LinkDesk · AI 协作中，右键可停止	LinkDesk · AI active. Right-click to stop.
+仅观看	View only
+正在以仅观看模式连接 {0}。	Connecting to {0} in view-only mode.
+正在建立仅观看连接…	Connecting in view-only mode…
+串流组件不支持仅观看，请安装完整的新版 LinkDesk。	This streaming component does not support view-only mode. Install the full LinkDesk update.
+串流组件缺失或版本不匹配，请重新安装完整版 LinkDesk。	Streaming components are missing or incompatible. Reinstall the full version of LinkDesk.
+仅观看参数缺失，已取消连接。	Missing view-only flag. Connection cancelled.
+请先断开当前连接，再切换观看或控制模式。	Disconnect before switching between viewing and control.
+仅观看 · 不发送键鼠输入。按 Esc 退出画面，按 F11 切换全屏。	View only. Input stays local. Esc closes the stream. F11 toggles fullscreen.
+语音与麦克风	Voice & microphone
+LinkDesk · 语音	LinkDesk · Voice
+远程麦克风	Remote microphone
+语音通话	Voice call
+静音	Mute
+结束	End
+取消静音	Unmute
+麦克风已静音	Microphone muted
+允许一次语音通话	Allow one call
+允许一次远程麦克风	Allow remote mic once
+收起语音设置	Hide voice settings
+取消授权	Revoke access
+请先结束另一端的语音或取消已有授权。	End the other call or revoke its access first.
+结束语音或取消授权	End voice or revoke access
+通话会使用电脑麦克风。远程麦克风只接收对方声音。授权仅限下一次连接，5 分钟有效。	Calls use this PC's microphone. Remote mic only receives the other person's voice. Access is valid for the next connection within 5 minutes.
+语音通话可双向交谈。远程麦克风只将本机声音送至对方的虚拟麦克风。	Talk both ways in a call, or send only your voice to the other PC's virtual microphone.
+正在准备一次性授权…	Preparing one-time access…
+连接已断开，语音授权已清除。	Disconnected. Voice access has been revoked.
+正在请求语音连接…	Requesting voice…
+语音通道已关闭。	The voice channel closed.
+语音授权已过期。	Voice access expired.
+语音连接超时。	Voice connection timed out.
+请在设备连接前允许一次语音。	Allow voice once before the device connects.
+已允许一次{0}，仅对 5 分钟内的下一次连接有效。	{0} allowed once, for the next connection within 5 minutes.
+对方未授权。请先在对方电脑的邀请窗口允许一次语音，再重新连接。	Voice access required. Allow it in the host's invitation window and reconnect.
+语音未连接。请检查两端版本和网络。	Could not connect voice. Check both versions and the network.
+另一通话正在使用此连接。	Another call is using this connection.
+对方的音频设备不可用。	The remote audio device is unavailable.
+语音已结束。	Voice ended.
+正在连接语音…	Connecting voice…
+音频设备不可用，请检查系统的默认通讯设备。	Audio unavailable. Check your default communications devices.
+无法启动音频设备。请检查麦克风权限及默认通讯设备。	Could not start audio. Check microphone permission and your default communications devices.
+音频设备已断开，语音已结束。	Audio device disconnected. Voice ended.
+无法切换麦克风，语音已结束。	Unable to switch microphone. Voice ended.
+未找到可用的虚拟麦克风。请检查 Steam Streaming Microphone 或 VB-CABLE。	No virtual microphone found. Check Steam Streaming Microphone or VB-CABLE.
+请在会议软件中选择「{0}」。	Select “{0}” in your conferencing app.
+请先将系统默认通讯输入设为本机麦克风。	Set your local microphone as the default communications input first.
+本机输入 · {0}	Local input · {0}
+请先将系统默认通讯输出设为耳机或扬声器。	Set headphones or speakers as the default communications output first.
+AI 授权已结束	AI access ended
+可查看和操作	can view and control
+仅查看	view only
+AI {0} · 剩余 {1:00}:{2:00}	AI {0} · {1:00}:{2:00} left
+停止协作 · {0}	Stop collaboration · {0}
+LinkDesk · {0}，右键可停止	LinkDesk · {0}. Right-click to stop.
+AI 协作仅支持单个桌面鼠标控制窗口	AI requires one controllable stream in desktop mouse mode
+允许本机 AI 仅查看远控窗口（10 分钟）	Allow local AI to view this stream only for 10 minutes
+正在检查串流服务…	Checking stream availability…
+串流未就绪，正在重试…	Stream unavailable. Retrying…
+确认开启麦克风	Confirm unmute
+本机正在接受其他远程连接，已阻止语音。	Voice blocked while this PC is receiving another remote connection.
+本机正在接受远程连接，AI 协作已停用。	AI collaboration is unavailable while this PC is receiving a remote connection.
+停止被控将断开接收中的连接、结束语音并撤销 AI 授权。已配对设备会保留。是否继续？	Stopping hosting will disconnect incoming sessions, end voice and revoke AI access. Paired devices will be kept. Continue?
+启动被控服务需要确认。请点击「恢复邀请」。	Hosting requires approval. Click Restore invitation.
+邀请登记被拒，请检查信令设置。	Invitation rejected. Check signaling settings.
+邀请已中断，{0} 秒后重试。	Invitation interrupted. Retrying in {0}s.
+恢复邀请需要确认，请打开「邀请连接」。	Open Invite to approve restoring access.
+邀请不可用，请打开「邀请连接」查看。	Invitation unavailable. Open Invite for details.
+设备已连接	Device connected
+串流已就绪，可创建邀请。	Stream ready. Create an invitation to connect.
+旧邀请撤销未完成，请打开「邀请连接」。	Open Invite to finish revoking the saved invitation.
+已停止本次接收。旧邀请可能在下次启动恢复，请检查文件权限和占用情况后重新读取并撤销。	Receiving stopped. The invitation may return at startup. Check file permissions and locks, then read again and revoke it.
+已停止本次接收，旧邀请仍在。请检查文件权限后再次点击「撤销邀请」。	Receiving stopped. The invitation is still saved. Check file permissions and click Revoke invitation again.
+上次邀请未就绪。请检查网络和被控服务后重试。	The invitation was unavailable. Check your network and host service, then try again.
+未找到启用的固定邀请。	No enabled saved invitation was found.
+自动恢复已取消。	Automatic recovery cancelled.
+无法读取邀请设置，请打开「邀请连接」重试。	Open Invite to retry reading invitation settings.
+无法读取邀请设置。请检查文件权限、占用或损坏情况，再点「重新读取」。	Cannot read invitation settings. Check for file permissions, locks or corruption, then click Read again.
+重新读取	Read again
+已找到固定邀请，请点击「恢复邀请」。	Saved invitation found. Click Restore invitation.
+邀请设置已更改，请确认后重试。	Invitation settings changed. Review them and try again.
+邀请服务繁忙，请稍后重试。	Invitation service busy. Try again later.
+邀请请求被拒，请检查连接码和信令设置。	Request denied. Check the code and signaling settings.
+检查本机	Check this PC
+检查本机的串流组件和被控服务，无需管理员权限。	Check the streaming components and host service on this PC without administrator privileges.
+本机检查结果	Local check results
+连接或语音仍在使用中。请先结束会话，再安装更新。	End the active connection or voice session before installing the update.
+正在检查本机…	Checking this PC…
+本机检查未能完成，请稍后重试。	The check could not finish. Try again later.
+串流和直连组件检查通过。	Streaming and direct connection components passed the check.
+请修复安装。缺失或不兼容的组件为 {0}。	Repair the installation. Missing or incompatible component: {0}.
+被控服务已就绪。	The host service is ready.
+服务已启动，串流端口尚未就绪。稍后再检查，若仍失败请修复安装。	The service is running, but its streaming ports are not ready. Check again shortly. If the problem persists, repair the installation.
+使用普通连接码时，请在连接前打开「邀请连接」里的「语音与麦克风」，允许一次通话或远程麦克风。授权仅对下一次连接有效，5 分钟后失效。	For a standard code, open Voice and microphone in Invite before connecting. Allow one call or remote microphone session. This applies to the next connection only and expires after 5 minutes.
+连接后，在控制端选择同一模式。远程麦克风需要被控电脑已有可用的虚拟音频设备。	Choose the same mode on the controller after connecting. Remote microphone requires a compatible virtual audio device on the host PC.
+请先结束连接或取消语音授权，再切换界面语言。	End the connection or cancel voice access before changing the language.

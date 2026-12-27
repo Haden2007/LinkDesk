@@ -10,7 +10,7 @@ import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.util.Base64;
+import com.limelight.utils.DirectInvitation;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
@@ -29,19 +29,14 @@ import com.journeyapps.barcodescanner.DefaultDecoderFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.regex.Pattern;
 
 /** Private, silent QR reader. Never put invitations in logs, saved state or the clipboard. */
 public final class InvitationScanner extends Activity {
     static final String RESULT_CODE = "linkdesk.invitation";
     private static final int CAMERA = 1, IMAGE = 2;
-    private static final Pattern FORMAT = Pattern.compile(
-            "LD-[DFR]-[A-Za-z0-9_-]{24}[.][A-Za-z0-9_-]+([.][A-Za-z0-9_-]{43})?");
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private BarcodeView preview;
     private TextView message;
@@ -49,25 +44,16 @@ public final class InvitationScanner extends Activity {
     private boolean foreground, reading, delivering, picking, cameraActive;
     private String imageCode;
 
+    // Codes use a reserved namespace. Never fall back to host discovery on
+    // a partial, unsupported or malformed invitation pasted into a text box.
+    static boolean looksLikeInvitation(String input) {
+        return input != null && input.trim().regionMatches(true, 0, "LD-", 0, 3);
+    }
+
     // Do not pass arbitrary QR contents to the manual address or URL handlers.
     // The native connection layer still validates the full credential and endpoint.
     static String invitation(String raw) {
-        if (raw == null) return null;
-        String code = raw.trim();
-        if (code.length() > 512 || !FORMAT.matcher(code).matches()) return null;
-        int end = code.indexOf('.', 30);
-        if (end < 0 && !code.startsWith("LD-D-")) return null;
-        try {
-            String endpoint = code.substring(30, end < 0 ? code.length() : end);
-            byte[] bytes = Base64.decode(endpoint, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
-            String url = new String(bytes, StandardCharsets.UTF_8);
-            URI uri = URI.create(url);
-            if (uri.getHost() == null || uri.getRawUserInfo() != null ||
-                    !url.equals("https://" + uri.getRawAuthority())) return null;
-            return code;
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
+        return DirectInvitation.parse(raw);
     }
 
     @Override protected void onCreate(Bundle state) {

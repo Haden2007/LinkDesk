@@ -9,6 +9,7 @@ internal sealed partial class MainWindow
 {
     private void ShowRelay()
     {
+        if (ClosingAccess) return;
         using var dialog = new Form
         {
             Text = T("LinkDesk 自建中继"),
@@ -40,7 +41,7 @@ internal sealed partial class MainWindow
 
         async Task RunAsync(Func<Task> action)
         {
-            if (busy) return;
+            if (busy || ClosingAccess) return;
             busy = true;
             notice.Text = T("正在建立中继连接…");
             try { await action(); }
@@ -65,8 +66,21 @@ internal sealed partial class MainWindow
             {
                 if (RemoteConnections.GetHostServiceStatus() != ServiceControllerStatus.Running)
                     throw new InvalidOperationException(T("请先在「远程连接」开启「允许被控」。"));
-                display.Text = await relay.ShareAsync();
-                notice.Text = T("连接码已生成。请只分享给你信任的人。");
+                var generation = sessions.Generation;
+                startingRelayShare = true;
+                try
+                {
+                    ReceivingControl();
+                    var code = await sessions.TrackAsync(relay.ShareAsync());
+                    if (Exiting || !sessions.CanComplete(generation) || dialog.IsDisposed)
+                    {
+                        relay.StopSharing();
+                        return;
+                    }
+                    display.Text = code;
+                    notice.Text = T("连接码已生成。请只分享给你信任的人。");
+                }
+                finally { startingRelayShare = false; }
             }), primary: true),
             RelayAction(T("复制连接码"), () =>
             {
@@ -75,26 +89,34 @@ internal sealed partial class MainWindow
             RelayAction(T("停止共享"), () =>
             {
                 if (busy) return;
-                relay.StopSharing();
+                try { relay.StopSharing(); }
+                catch (InvalidOperationException) { notice.Text = T("无法停止中继，请重试。"); return; }
                 display.Clear();
                 notice.Text = T("已停止共享。");
             }));
+        Task OpenRelayDesktopAsync(bool viewOnly) => RunAsync(async () =>
+        {
+            if (presetBox.SelectedItem is not StreamPreset preset) return;
+            var profile = await sessions.TrackAsync(relay.OpenAsync(input.Text));
+            if (Exiting || dialog.IsDisposed) return;
+            revokeAgentAccess?.Invoke();
+            var target = new RemoteDevice(T("中继设备"), RelayConnections.VisitorAddress, "Desktop", "", "255.255.255.255");
+            RelayConnections.LaunchStreamer(profile, RemoteConnections.StreamArguments(target, preset,
+                desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate, viewOnly));
+            notice.Text = T(viewOnly ? "仅观看 · 不发送键鼠输入。按 Esc 退出画面，按 F11 切换全屏。" : "中继已建立，正在打开远程桌面。");
+        });
         var viewControls = Row(
             RelayAction(T("用连接码配对"), async () => await RunAsync(async () =>
             {
-                var profile = await relay.OpenAsync(input.Text);
+                var profile = await sessions.TrackAsync(relay.OpenAsync(input.Text));
+                if (Exiting || dialog.IsDisposed) return;
+                revokeAgentAccess?.Invoke();
                 RelayConnections.LaunchStreamer(profile, "pair", "--", RelayConnections.VisitorAddress);
                 notice.Text = T("中继已建立。请在被控电脑批准首次配对。");
             }), primary: true),
-            RelayAction(T("进入远程桌面"), async () => await RunAsync(async () =>
-            {
-                if (presetBox.SelectedItem is not StreamPreset preset) return;
-                var profile = await relay.OpenAsync(input.Text);
-                var target = new RemoteDevice(T("中继设备"), RelayConnections.VisitorAddress, "Desktop", "", "255.255.255.255");
-                RelayConnections.LaunchStreamer(profile,
-                    RemoteConnections.StreamArguments(target, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate));
-                notice.Text = T("中继已建立，正在打开远程桌面。");
-            })));
+            RelayAction(T("仅观看"), async () => await OpenRelayDesktopAsync(true)),
+            RelayAction(T("进入远程桌面"), async () => await OpenRelayDesktopAsync(false)));
+        viewControls.WrapContents = true;
         var configure = RelayAction(T("导入中继配置"), async () => await RunAsync(() =>
         {
             using var picker = new OpenFileDialog { Filter = "JSON (*.json)|*.json", CheckFileExists = true };

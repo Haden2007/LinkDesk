@@ -30,7 +30,10 @@ internal sealed class RelayConnections : IDisposable
 
     public void StopSharing()
     {
-        host?.Dispose();
+        // Keep the handle if Windows refused to stop an active relay. The
+        // user can still see the sharing state and explicitly retry.
+        if (host is not null && !host.TryStop())
+            throw new InvalidOperationException(T("无法停止中继，请重试。"));
         host = null;
         code = null;
     }
@@ -44,7 +47,8 @@ internal sealed class RelayConnections : IDisposable
         if (string.Equals(ActiveCode, ticket.Trim(), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException(T("请在另一台设备输入此连接码。"));
 
-        visitor?.Dispose();
+        if (visitor is not null && !visitor.TryStop())
+            throw new InvalidOperationException(T("无法停止中继，请重试。"));
         visitor = null;
         var connection = await StartAsync(normalized[3..], receive: false);
         try
@@ -83,8 +87,11 @@ internal sealed class RelayConnections : IDisposable
 
     public void Dispose()
     {
-        StopSharing();
+        host?.Dispose();
+        host = null;
+        code = null;
         visitor?.Dispose();
+        visitor = null;
     }
 
     public static void ImportConfiguration(string source)
@@ -102,6 +109,19 @@ internal sealed class RelayConnections : IDisposable
         finally { File.Delete(pending); }
     }
 
+    internal static int LocalPortOffset(bool receive, Func<int> readHostBase)
+    {
+        if (!receive) return 0;
+        try { return readHostBase() - HostRoute.StandardBase; }
+        catch (Exception error) when (error is InvalidDataException or IOException or
+            UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // Only HostRoute may decide a missing marker means the standard
+            // ports. A damaged or locked marker must stop relay setup.
+            throw new InvalidOperationException(T("服务已启动，串流端口尚未就绪。稍后再检查，若仍失败请修复安装。"), error);
+        }
+    }
+
     private static async Task<RelayProcess> StartAsync(string secret, bool receive)
     {
         if (!File.Exists(ConfigurationPath))
@@ -112,13 +132,14 @@ internal sealed class RelayConnections : IDisposable
             throw new InvalidOperationException(T("当前安装缺少 LinkDesk 中继组件。"));
 
         var device = Convert.ToHexStringLower(SHA256.HashData(Convert.FromHexString(secret)))[..24];
+        var offset = LocalPortOffset(receive, HostRoute.ReadBase);
         var ports = TcpPorts.Select(port => (port, "stcp")).Concat(UdpPorts.Select(port => (port, "sudp"))).ToArray();
         var definitions = ports.Select(entry =>
         {
             var (port, type) = entry;
             var name = $"linkdesk-{device}-{port}";
             return receive
-                ? (object)new { name, type, secretKey = secret, localIP = "127.0.0.1", localPort = port }
+                ? (object)new { name, type, secretKey = secret, localIP = "127.0.0.1", localPort = port + offset }
                 : new { name, type, secretKey = secret, serverName = name, bindAddr = "::1", bindPort = port };
         });
         var document = new Dictionary<string, object>
@@ -188,28 +209,52 @@ internal sealed class RelayConnections : IDisposable
 
     private sealed record Settings(string? Server, int Port, string? Token, string? TrustedCaFile);
 
-    private sealed class RelayProcess(Process process, string file) : IDisposable
+    internal sealed class RelayProcess(Process process, string file) : IDisposable
     {
-        public bool Running => !process.HasExited;
-
-        public void Dispose()
+        private bool released;
+        public bool Running
         {
+            get
+            {
+                if (released) return false;
+                try { return !process.HasExited; }
+                catch (InvalidOperationException) { return false; }
+                catch (System.ComponentModel.Win32Exception) { return true; }
+            }
+        }
+
+        public bool TryStop()
+        {
+            if (released) return true;
             try
             {
                 if (Running)
                 {
                     process.Kill(entireProcessTree: true);
-                    process.WaitForExit(2000);
+                    if (!process.WaitForExit(2000)) return false;
                 }
             }
-            catch (InvalidOperationException) { }
-            finally
+            catch (Exception error) when (error is InvalidOperationException or
+                System.ComponentModel.Win32Exception or AggregateException)
             {
-                process.Dispose();
-                try { File.Delete(file); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                if (Running) return false;
             }
+            Release();
+            return true;
+        }
+
+        private void Release()
+        {
+            released = true;
+            process.Dispose();
+            try { File.Delete(file); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        public void Dispose()
+        {
+            if (!TryStop()) Release();
         }
     }
 }

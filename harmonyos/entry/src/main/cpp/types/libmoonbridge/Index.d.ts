@@ -13,12 +13,14 @@ export interface MoonBridgePortTest {
 }
 
 export interface MoonBridgeModule {
-  directStart(code: string): number;
+  directStart(code: string, temporary?: boolean): number;
+  directVoice(operation: number, idOrMode: number, muted?: number): number;
   probeFixedInvitation(code: string): Promise<number>;
   resetSignalNetwork(): void;
   fixedOrigin(code: string): string;
   directPoll(): string;
   directStop(): void;
+  directTransfer(request: string, streamStart?: boolean): string;
   directFileStart(upload: number, path: string): number;
   directFilePoll(): string;
   directFileCancel(): void;

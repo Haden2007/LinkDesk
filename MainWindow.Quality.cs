@@ -110,24 +110,37 @@ internal sealed partial class MainWindow
             input.TextChanged += (_, _) => EditQuality();
             input.Validated += (_, _) => LoadPreset();
         }
-        return SectionCard(286, Stack(Heading(T("控制其他电脑时的画质"), 14),
+        var fields = Grid(4, 2);
+        fields.BackColor = Color.White;
+        fields.AutoSize = true;
+        fields.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        fields.Dock = DockStyle.Top;
+        fields.Margin = new Padding(0, 0, 0, 8);
+        fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Field(0, Note(T("宽度")), width);
+        Field(1, Note(T("高度")), height);
+        Field(2, Note(T("帧率 (FPS)")), choices);
+        Field(3, rateLabel, rate);
+        return SettingsCard(Heading(T("控制其他电脑时的画质"), 14),
             Note(T("修改后自动保存，下次连接生效。不会限制手机或平板连接本机。")),
             Row(Editor(presetBox, 247), automatic),
-            Row(Field(Note(T("宽度")), width), Field(Note(T("高度")), height), Field(Note(T("帧率 (FPS)")), choices), Field(rateLabel, rate)),
-            hint, Row(desktopMouse, playAudioOnHost)));
+            fields, hint, Row(desktopMouse, playAudioOnHost));
 
         static TextBox Number(string name) => new()
         {
             AccessibleName = name, MaxLength = 4, BorderStyle = BorderStyle.None, TextAlign = HorizontalAlignment.Center,
             ForeColor = Ink, Margin = Padding.Empty
         };
-        static FlowLayoutPanel Field(Label label, Control input)
+        void Field(int column, Label label, Control input)
         {
-            var box = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(3, 0, 13, 0) };
-            label.Margin = new Padding(0, 0, 0, 4);
-            box.Controls.AddRange([label, Editor(input, 110)]);
-            return box;
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+            label.Margin = new Padding(3, 0, 3, 4);
+            fields.Controls.Add(label, column, 0);
+            var editor = Editor(input, 100);
+            editor.Dock = DockStyle.Top;
+            editor.Margin = new Padding(3, 3, column == 3 ? 3 : 9, 3);
+            fields.Controls.Add(editor, column, 1);
         }
     }
 

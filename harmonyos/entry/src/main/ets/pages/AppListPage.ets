@@ -10,12 +10,17 @@ struct AppListPage {
   @State hostOnline: boolean = false;
   @State checking: boolean = false;
   private hostAddress: string = '';
+  private guestGeneration: number = -1;
+  private expectedIdentity: string = '';
+  private requestVersion: number = 0;
   private bridge: MoonBridgeService = MoonBridgeService.get();
 
   aboutToAppear(): void {
     this.bridge.ensureInit(getContext(this).filesDir);
     const params = router.getParams() as RouteParams;
     this.hostAddress = params?.address ?? '';
+    this.guestGeneration = params?.guestGeneration ?? -1;
+    this.expectedIdentity = params?.pairedIdentity ?? '';
     const saved = HostStore.load().find((host) => host.address === this.hostAddress);
     this.hostName = saved?.name ?? this.hostAddress;
     this.hostOnline = saved?.online ?? false;
@@ -24,13 +29,36 @@ struct AppListPage {
     }
   }
 
+  onPageHide(): void {
+    this.requestVersion++;
+    this.checking = false;
+  }
+
   private async enterDesktop(viewOnly: boolean = false, fromDeviceList: boolean = false): Promise<void> {
     if (this.checking || this.hostAddress.length === 0) {
       return;
     }
     this.checking = true;
+    const request = ++this.requestVersion;
+    const tunnel = this.bridge.directGeneration;
+    const guest = this.hostAddress === MoonBridgeService.DIRECT_HOST && HostStore.isGuest();
+    if ((this.guestGeneration >= 0 && (!guest || tunnel !== this.guestGeneration)) ||
+      (this.guestGeneration < 0 && guest)) {
+      this.checking = false;
+      router.back();
+      return;
+    }
+    const current = (): boolean => request === this.requestVersion &&
+      (this.hostAddress !== MoonBridgeService.DIRECT_HOST || this.bridge.directGeneration === tunnel);
+    const expected = HostStore.load().find((host) => host.address === this.hostAddress)?.pairedIdentity ?? '';
+    if (this.expectedIdentity && this.expectedIdentity !== expected) {
+      this.checking = false;
+      router.back();
+      return;
+    }
     try {
       const info = JSON.parse(await this.bridge.getHostInfo(this.hostAddress)) as MoonHostInfo;
+      if (!current()) { return; }
       this.hostOnline = info.online;
       if (info.hostname.length > 0) {
         this.hostName = info.hostname;
@@ -39,12 +67,13 @@ struct AppListPage {
         promptAction.showToast({ message: '电脑离线，请检查网络后重试' });
         return;
       }
-      if (info.pairStatus !== 1) {
+      if (info.pairStatus !== 1 || (expected.length > 0 && info.pairedIdentity !== expected)) {
         promptAction.showToast({ message: info.pairStatus === 0 ? '此设备的配对已失效，请返回设备列表重新配对' :
           '暂时无法验证已配对的电脑，请检查网络后重试' });
         return;
       }
       const list = JSON.parse(await this.bridge.getAppList(this.hostAddress)) as MoonAppList;
+      if (!current()) { return; }
       const desktop = list.apps.find((item: MoonApp) =>
         item.title.toLowerCase() === 'desktop' || item.title === '桌面' || item.title === '进入桌面');
       if (desktop === undefined) {
@@ -66,15 +95,17 @@ struct AppListPage {
       route.appId = desktop.id;
       route.appTitle = desktop.title;
       route.viewOnly = viewOnly;
+      route.pairedIdentity = expected;
+      route.guestGeneration = this.guestGeneration;
       if (fromDeviceList) {
         await router.replaceUrl({ url: 'pages/StreamPage', params: route });
       } else {
         await router.pushUrl({ url: 'pages/StreamPage', params: route });
       }
     } catch (error) {
-      promptAction.showToast({ message: '进入桌面失败，请重试' });
+      if (current()) { promptAction.showToast({ message: '进入桌面失败，请重试' }); }
     } finally {
-      this.checking = false;
+      if (request === this.requestVersion) { this.checking = false; }
     }
   }
 

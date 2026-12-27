@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_][A-Za-z0-9_-]{3,99}$')][string]$Usb,
     [Parameter(Mandatory)][ValidateRange(1024,65535)][int]$WirelessPort,
     [Parameter(Mandatory)][string]$Hap,
-    [Parameter(Mandatory)][ValidateRange(160,199)][int]$VersionCode
+    [Parameter(Mandatory)][ValidateRange(160,299)][int]$VersionCode
 )
 $ErrorActionPreference = 'Stop'
 $hdc = (Resolve-Path -LiteralPath "$Studio\sdk\default\openharmony\toolchains\hdc.exe").Path

@@ -22,4 +22,6 @@ export class RouteParams {
   appTitle: string = '';
   enterDesktop: boolean = false;
   viewOnly: boolean = false;
+  guestGeneration: number = -1;
+  pairedIdentity: string = '';
 }

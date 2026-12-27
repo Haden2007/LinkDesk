@@ -11,7 +11,8 @@ param(
     [Parameter(Mandatory)][string]$Hap,
     [Parameter(Mandatory)][ValidateRange(1,2147483647)][long]$VersionCode,
     [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedDeviceHash,
-    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedPackageHash
+    [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedPackageHash,
+    [switch]$CheckLinkDeskVoice
 )
 $ErrorActionPreference = 'Stop'
 $hdc = (Resolve-Path -LiteralPath "$Studio\sdk\default\openharmony\toolchains\hdc.exe").Path
@@ -140,6 +141,15 @@ try {
             [IO.File]::Delete($artifact)
         }
         [IO.Directory]::Delete($check)
+    }
+    if ($CheckLinkDeskVoice) {
+        if ($Bundle -cne 'com.linkdesk.remote') { throw 'The voice check applies to the LinkDesk client only.' }
+        # A signed incremental build can contain an older native object.
+        # Inspect the final package while it is still held against replacement.
+        $verification = & "$PSScriptRoot\..\voice\Test-HapVoice.ps1" -Studio $Studio -Hap $path -ExpectedCode $VersionCode
+        if (!$verification.MicrophoneInUseOnly -or $verification.Synthetic) {
+            throw 'A production LinkDesk voice adapter is required.'
+        }
     }
     $before = Read-LabVersion
     if ($before -and $VersionCode -le $before.Code) { throw 'The installed version is equal or newer.' }

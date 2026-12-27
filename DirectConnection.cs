@@ -9,37 +9,37 @@ namespace LinkDesk;
 
 internal sealed class DirectConnection(Process process, bool iroh = false) : IDisposable
 {
+    // Keep permanent coordinator, profile and protocol failures distinct
+    // even when their translated messages happen to match a network error.
+    internal sealed class Interrupted(string message) : InvalidOperationException(message);
+    internal sealed class Rejected(bool busy) : InvalidOperationException(busy
+        ? T("邀请服务繁忙，请稍后重试。") : T("邀请请求被拒，请检查连接码和信令设置。"));
+
     public const string Address = "127.0.0.1:57989";
     private string? mediaBase;
     public bool IsIroh { get; } = iroh;
     public static bool IsIrohCode(string code) => code.StartsWith("LD-I1-", StringComparison.Ordinal);
     public const int MaxCodeLength = 12000;
     public const int MaxClipboardBytes = 16 * 1024;
+    private static readonly UTF8Encoding ClipboardEncoding = new(false, true);
+
+    public static bool TryReadClipboard(ReadOnlySpan<char> payload, out string text)
+    {
+        text = "";
+        if (payload.IsEmpty || payload.Length > ((MaxClipboardBytes + 2) / 3) * 4 ||
+            payload.Length % 4 != 0 || payload.ContainsAny(" \t\r\n")) return false;
+        var bytes = new byte[Math.Min(MaxClipboardBytes, payload.Length / 4 * 3)];
+        if (!Convert.TryFromBase64Chars(payload, bytes, out int length) || length == 0 ||
+            bytes.AsSpan(0, length).Contains((byte)0)) return false;
+        try { text = ClipboardEncoding.GetString(bytes, 0, length); }
+        catch (DecoderFallbackException) { return false; }
+        return true;
+    }
     public static string LocalInvitationProfile => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LinkDesk", "direct-invitation.dat");
-    public static string LocalInvitationPreference => Path.Combine(
+    private static string LocalInvitationPreference => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LinkDesk", "direct-invitation-enabled.dat");
-    public static bool HasSavedInvitation => File.Exists(LocalInvitationProfile) && KeepLocalInvitationByDefault;
-
-    public static bool KeepLocalInvitationByDefault
-    {
-        get
-        {
-            try
-            {
-                return !File.Exists(LocalInvitationPreference) ||
-                    File.ReadAllText(LocalInvitationPreference).Trim() == "1";
-            }
-            catch (IOException) { return true; }
-            catch (UnauthorizedAccessException) { return true; }
-        }
-    }
-
-    public static void SaveLocalInvitationPreference(bool enabled)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(LocalInvitationPreference)!);
-        File.WriteAllText(LocalInvitationPreference, enabled ? "1" : "0");
-    }
+    internal static InvitationStore Invitations { get; } = new(LocalInvitationProfile, LocalInvitationPreference);
 
     public static bool IsFixedCode(string code) => code.StartsWith("LD-R-", StringComparison.Ordinal) ||
         code.StartsWith("LD-F-", StringComparison.Ordinal);
@@ -47,6 +47,10 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
 
     private static readonly string SignalFile = Path.Combine(Path.GetDirectoryName(LocalInvitationProfile)!, "signal-origin.txt");
     private readonly SemaphoreSlim commandWriter = new(1, 1);
+    private int closing;
+    // Audio frames bypass the window message loop and are never logged or
+    // surfaced as status text. The subscriber may only queue PCM here.
+    public Action<string>? OnVoiceFrame { get; set; }
 
     public const string DefaultSignalOrigin = "https://linkdesk-fixed-haden2007.pages.dev";
 
@@ -139,8 +143,13 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
 
     public async Task SendAsync(string code)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref closing) != 0, this);
         await commandWriter.WaitAsync().ConfigureAwait(false);
-        try { await process.StandardInput.WriteLineAsync(code).ConfigureAwait(false); }
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref closing) != 0, this);
+            await process.StandardInput.WriteLineAsync(code).ConfigureAwait(false);
+        }
         finally { commandWriter.Release(); }
     }
 
@@ -159,17 +168,57 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
 
     public async Task<(string State, string Value)> ReadAsync(CancellationToken token)
     {
-        var line = await process.StandardOutput.ReadLineAsync(token);
-        var notification = line is null ? null : JsonSerializer.Deserialize<Notification>(line);
-        if (notification is null || notification.State == "error")
-            throw new InvalidOperationException(notification is null
-                ? T(IsIroh ? "iroh 实验连接已结束。" : "UDP 直连已断开。") : Explain(notification.Value));
-        if (notification.State == "connected")
+        while (true)
         {
-            var suffix = notification.Value.Split(' ')[^1];
-            mediaBase = suffix is "media=37998" or "media=35998" or "media=33998" ? suffix[6..] : null;
+            Notification? notification;
+            try
+            {
+                var line = await process.StandardOutput.ReadLineAsync(token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (line is null) throw Closed(interrupted: true);
+                notification = JsonSerializer.Deserialize<Notification>(line);
+            }
+            catch (Exception e) when (e is JsonException or IOException or ObjectDisposedException ||
+                (Volatile.Read(ref closing) != 0 && e is InvalidOperationException or ArgumentException))
+            {
+                token.ThrowIfCancellationRequested();
+                throw Closed(interrupted: e is IOException);
+            }
+            token.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref closing) != 0 || string.IsNullOrWhiteSpace(notification?.State))
+                throw Closed();
+            var state = notification.State;
+            var value = notification.Value ?? "";
+            if (state == "voiceFrame")
+            {
+                if (value.Length != 0) OnVoiceFrame?.Invoke(value);
+                continue;
+            }
+            if (state == "error")
+            {
+                var reason = value.Split(':', 2)[0];
+                if (!IsIroh && reason == "signalingRejected")
+                    throw new Rejected(value is "signalingRejected: HTTP 429" or "signalingRejected: HTTP 503");
+                var notice = Explain(value);
+                if (!IsIroh && reason is "signalingUnavailable" or "signalingSavedAddress" or
+                    "iceDiscovery" or "iceFailed")
+                    throw new Interrupted(notice);
+                throw new InvalidOperationException(notice);
+            }
+            if (state == "connected")
+            {
+                var suffix = value.Split(' ')[^1];
+                mediaBase = suffix is "media=37998" or "media=35998" or "media=33998" ? suffix[6..] : null;
+            }
+            return (state, value);
         }
-        return (notification.State, notification.Value);
+    }
+
+    private InvalidOperationException Closed(bool interrupted = false)
+    {
+        var message = T(IsIroh ? "iroh 实验连接已结束。" : "UDP 直连已断开。");
+        return interrupted && !IsIroh && Volatile.Read(ref closing) == 0
+            ? new Interrupted(message) : new InvalidOperationException(message);
     }
 
     private static string Explain(string value) => value.Split(':')[0] switch
@@ -232,10 +281,35 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
 
     public void Dispose()
     {
-        try { process.StandardInput.Close(); }
-        catch (IOException) { }
-        finally { process.Dispose(); }
+        if (Interlocked.Exchange(ref closing, 1) != 0) return;
+        OnVoiceFrame = null;
+        _ = CloseAfterWritesAsync();
     }
 
-    private sealed record Notification(string State, string Value);
+    // StreamWriter.Close cannot race WriteLineAsync. In particular a final
+    // microphone packet can be in flight when a user closes the window.
+    // Never wait on the UI thread for a helper whose input pipe is full.
+    private async Task CloseAfterWritesAsync()
+    {
+        bool acquired = false;
+        try
+        {
+            acquired = await commandWriter.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            if (!acquired)
+            {
+                if (!process.HasExited) process.Kill();
+                await commandWriter.WaitAsync().ConfigureAwait(false);
+                acquired = true;
+            }
+            process.StandardInput.Close();
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        finally
+        {
+            process.Dispose();
+            if (acquired) commandWriter.Release();
+        }
+    }
+
+    private sealed record Notification(string? State, string? Value);
 }

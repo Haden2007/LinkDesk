@@ -1,6 +1,7 @@
 package com.limelight.computers;
 
 import java.io.IOException;
+import java.security.cert.X509Certificate;
 import java.io.OutputStream;
 import java.io.StringReader;
 import java.net.Inet4Address;
@@ -290,6 +291,57 @@ public class ComputerManagerService extends Service {
             return ComputerManagerService.this.addComputerBlocking(fakeDetails);
         }
 
+        // Read both sources before any automatic first pair. The current
+        // polling row can be incomplete immediately after discovery.
+        public X509Certificate directCertificate(String uuid) throws IOException {
+            if (uuid == null || uuid.isEmpty() || !getLocalDatabaseReference()) {
+                throw new IOException("Missing direct identity");
+            }
+            try {
+                ComputerDetails row = getComputer(uuid);
+                ComputerDetails saved = dbManager.getComputerByUUID(uuid);
+                X509Certificate memory = row != null ? row.serverCert : null;
+                X509Certificate disk = saved != null ? saved.serverCert : null;
+                if (memory != null && disk != null && !memory.equals(disk)) {
+                    throw new IOException("Conflicting desktop certificates");
+                }
+                return disk != null ? disk : memory;
+            } finally {
+                releaseLocalDatabaseReference();
+            }
+        }
+
+        // Only an authenticated, still-selected tunnel may reach this path.
+        // Unlike discovery, this must not perform another unpinned HTTP poll
+        // after verifying the certificate or before saving the desktop.
+        public boolean addVerifiedDirect(ComputerDetails verified) {
+            if (verified == null || verified.uuid == null || verified.serverCert == null ||
+                    verified.pairState != PairingManager.PairState.PAIRED || verified.state != ComputerDetails.State.ONLINE ||
+                    verified.activeAddress == null || !LinkDeskDirect.ADDRESS.equals(verified.activeAddress.address) ||
+                    LinkDeskDirect.codeFor(verified.uuid) == null || !getLocalDatabaseReference()) return false;
+            try {
+                synchronized (pollingTuples) {
+                    ComputerDetails row = getComputer(verified.uuid);
+                    ComputerDetails saved = dbManager.getComputerByUUID(verified.uuid);
+                    if ((row != null && row.serverCert != null && !row.serverCert.equals(verified.serverCert)) ||
+                            (saved != null && saved.serverCert != null && !saved.serverCert.equals(verified.serverCert))) {
+                        return false;
+                    }
+                    // A direct invitation must not erase a working manual LAN address.
+                    if (saved != null && saved.manualAddress != null) verified.manualAddress = saved.manualAddress;
+                    ComputerDetails merged = saved != null ? saved : new ComputerDetails();
+                    merged.update(verified);
+                    if (!dbManager.updateComputer(merged)) return false;
+                    addTuple(merged);
+                }
+                ComputerManagerListener current = listener;
+                if (current != null) current.notifyComputerUpdated(verified);
+                return true;
+            } finally {
+                releaseLocalDatabaseReference();
+            }
+        }
+
         public void removeComputer(ComputerDetails computer) {
             ComputerManagerService.this.removeComputer(computer);
         }
@@ -566,6 +618,8 @@ public class ComputerManagerService extends Service {
     }
 
     private ComputerDetails tryPollIp(ComputerDetails details, ComputerDetails.AddressTuple address) {
+        if (LinkDeskDirect.ADDRESS.equals(address.address) &&
+                (details.serverCert == null || !LinkDeskDirect.canDiscover(details.uuid))) return null;
         try {
             // If the current address's port number matches the active address's port number, we can also assume
             // the HTTPS port will also match. This assumption is currently safe because Sunshine sets all ports
@@ -594,10 +648,7 @@ public class ComputerManagerService extends Service {
             }
 
             return newDetails;
-        } catch (XmlPullParserException e) {
-            e.printStackTrace();
-            return null;
-        } catch (IOException e) {
+        } catch (XmlPullParserException | IOException | IllegalArgumentException e) {
             return null;
         }
     }
@@ -655,8 +706,17 @@ public class ComputerManagerService extends Service {
         ParallelPollTuple ipv6Info = new ParallelPollTuple(details.ipv6Address, details);
 
         // Keep pairing and streaming on the authenticated tunnel while it is open.
-        boolean direct = details.manualAddress != null &&
-                LinkDeskDirect.ADDRESS.equals(details.manualAddress.address) && LinkDeskDirect.isConnected();
+        boolean tunnelAddress = details.manualAddress != null &&
+                LinkDeskDirect.ADDRESS.equals(details.manualAddress.address);
+        boolean direct = tunnelAddress ? LinkDeskDirect.canDiscover(details.uuid)
+                : LinkDeskDirect.codeFor(details.uuid) != null;
+        if (direct && !tunnelAddress) {
+            manualInfo = new ParallelPollTuple(
+                    new ComputerDetails.AddressTuple(LinkDeskDirect.ADDRESS, NvHTTP.DEFAULT_HTTP_PORT), details);
+        }
+        // All saved direct peers share this loopback address. Never use a
+        // different PC's active tunnel as this computer's polling target.
+        if (tunnelAddress && !direct) manualInfo = new ParallelPollTuple(null, details);
         ParallelPollTuple[] byPriority = direct
                 ? new ParallelPollTuple[]{manualInfo, localInfo, remoteInfo, ipv6Info}
                 : new ParallelPollTuple[]{localInfo, manualInfo, remoteInfo, ipv6Info};

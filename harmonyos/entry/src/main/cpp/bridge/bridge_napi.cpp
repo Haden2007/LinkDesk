@@ -38,8 +38,10 @@ extern "C" void LDDirectFileCancel();
 
 #include "diag.h"
 #include "nvhttp.h"
+#include "direct_profile.h"
 #include "videodec.h"
 #include "audiodec.h"
+#include "voice_audio.h"
 #include "Limelight.h"
 
 extern "C" unsigned long long LiDiagGetUdpRxBytes(void);
@@ -80,7 +82,7 @@ extern "C" void LiDiagResetUdpRxBytes(void);
 namespace {
 
 std::mutex g_inputMutex;
-bool g_viewOnly = false;
+std::atomic<bool> g_viewOnly{false};
 std::map<short, char> g_pressedKeys;
 std::set<char> g_pressedMouseButtons;
 bool g_controllerActive = false;
@@ -220,6 +222,13 @@ std::mutex g_statsMutex;
 std::mutex g_statsThreadMutex;
 std::condition_variable g_statsCv;
 
+// ENet's roundTripTime and its variance come from enet_time_get() in
+// milliseconds. Keep the bridge's existing microsecond fields consistent.
+constexpr unsigned long long EnetMicros(bool available, uint32_t ms) {
+    return available ? 1000ULL * ms : 0ULL;
+}
+static_assert(EnetMicros(true, 13) == 13000 && EnetMicros(false, 13) == 0);
+
 void StopStatsThread() {
     std::lock_guard<std::mutex> lock(g_statsThreadMutex);
     g_statsRunning.store(false);
@@ -246,6 +255,8 @@ const char* VideoFormatName(int format) {
 int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void*, int drFlags) {
     g_frameProgress.store(0);
     g_lastAssemblyUs.store(0);
+    g_lastFrameUs.store(0);
+    g_lastHostLatencyTenthsMs.store(0);
     {
         std::lock_guard<std::mutex> lock(g_stateMutex);
         g_videoFormatName = VideoFormatName(videoFormat);
@@ -421,11 +432,11 @@ void BridgeClConnectionStarted(void) {
                 char buf[512];
                 snprintf(buf, sizeof(buf),
                          "{\"fps\":%.2f,\"frames\":%llu,\"bytes\":%llu,\"audioPackets\":%llu,"
-                         "\"rttUs\":%u,\"rttVarianceUs\":%u,\"pendingVideoFrames\":%d,\"pendingAudioMs\":%d}",
+                         "\"rttUs\":%llu,\"rttVarianceUs\":%llu,\"pendingVideoFrames\":%d,\"pendingAudioMs\":%d}",
                          fps, static_cast<unsigned long long>(frames),
                          static_cast<unsigned long long>(g_videoBytes.load()),
                          static_cast<unsigned long long>(g_audioPackets.load()),
-                         haveRtt ? rtt : 0, haveRtt ? variance : 0,
+                         EnetMicros(haveRtt, rtt), EnetMicros(haveRtt, variance),
                          LiGetPendingVideoFrames(), LiGetPendingAudioDuration());
                 mdiag::Log("stats", "%s", buf);
                 Emit("stats", buf);
@@ -437,6 +448,7 @@ void BridgeClConnectionStarted(void) {
 
 void BridgeClConnectionTerminated(int errorCode) {
     g_connected.store(false);
+    ldvoice::End();
     StopStatsThread();
     mdiag::Log("conn", "connection terminated errorCode=%d", errorCode);
     Emit("terminated", "{\"errorCode\":" + std::to_string(errorCode) + "}");
@@ -1034,6 +1046,7 @@ napi_value JsMarkStreamPaused(napi_env env, napi_callback_info info) {
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     int paused = GetInt(env, args[0], 0);
     if (paused != 0) {
+        ldvoice::End();
         FILE* f = fopen(PauseMarkerPath().c_str(), "w");
         if (f != nullptr) {
             fputc('1', f);
@@ -1207,6 +1220,7 @@ void VoidAsyncComplete(napi_env env, napi_status, void* data) {
 }
 
 napi_value JsStopConnection(napi_env env, napi_callback_info) {
+    ldvoice::End();
     VoidAsyncData* d = new VoidAsyncData();
     d->env = env;
     napi_value promise;
@@ -1308,6 +1322,7 @@ napi_value JsSetViewOnly(napi_env env, napi_callback_info info) {
     const bool enabled = GetInt(env, arg, 0) != 0;
     std::lock_guard<std::mutex> lock(g_inputMutex);
     if (enabled && !g_viewOnly) {
+        ldvoice::End();
         // Release only inputs this connection held before blocking new events.
         for (auto [key, flags] : g_pressedKeys) {
             LiSendKeyboardEvent2(key, KEY_ACTION_UP, 0, flags);
@@ -1364,7 +1379,7 @@ napi_value JsGetStats(napi_env env, napi_callback_info) {
     snprintf(buf, sizeof(buf),
              "{\"connected\":%s,\"framesSubmitted\":%llu,\"bytesSubmitted\":%llu,\"audioPackets\":%llu,"
              "\"sourceFrame\":%u,\"sessionFrames\":%u,"
-             "\"rttUs\":%u,\"rttVarianceUs\":%u,\"pendingVideoFrames\":%d,\"pendingAudioMs\":%d,"
+             "\"rttUs\":%llu,\"rttVarianceUs\":%llu,\"pendingVideoFrames\":%d,\"pendingAudioMs\":%d,"
              "\"lastFrameAgeMs\":%llu,\"framesRendered\":%llu,\"lastRenderAgeMs\":%llu,\"peakRenderGapMs\":%llu,"
              "\"assemblyMs\":%.1f,\"localDecodeUs\":%lld,\"hostLatencyMs\":%.1f,\"videoFormat\":\"%s\",\"width\":%d,\"height\":%d,\"fps\":%d}",
              g_connected.load() ? "true" : "false",
@@ -1372,7 +1387,7 @@ napi_value JsGetStats(napi_env env, napi_callback_info) {
              static_cast<unsigned long long>(g_videoBytes.load()),
              static_cast<unsigned long long>(g_audioPackets.load()),
              static_cast<unsigned>(progress >> 32), static_cast<unsigned>(progress),
-             haveRtt ? rtt : 0, haveRtt ? variance : 0,
+             EnetMicros(haveRtt, rtt), EnetMicros(haveRtt, variance),
              LiGetPendingVideoFrames(), LiGetPendingAudioDuration(),
              static_cast<unsigned long long>(ageMs),
              static_cast<unsigned long long>(videodec::RenderedFrames()),
@@ -1389,8 +1404,8 @@ napi_value JsGetEstimatedRtt(napi_env env, napi_callback_info) {
     uint32_t variance = 0;
     bool ok = LiGetEstimatedRttInfo(&rtt, &variance);
     char buf[256];
-    snprintf(buf, sizeof(buf), "{\"available\":%s,\"rttUs\":%u,\"varianceUs\":%u}",
-             ok ? "true" : "false", rtt, variance);
+    snprintf(buf, sizeof(buf), "{\"available\":%s,\"rttUs\":%llu,\"varianceUs\":%llu}",
+             ok ? "true" : "false", EnetMicros(ok, rtt), EnetMicros(ok, variance));
     return MakeString(env, buf);
 }
 
@@ -1649,6 +1664,7 @@ napi_value JsEmitTestEvent(napi_env env, napi_callback_info info) {
 // Pairing / NvHTTP async exports
 // ---------------------------------------------------------------------------
 struct NvAsyncData {
+    direct_profile::Token directToken = direct_profile::Capture();
     bool pairedProbe = false;
     bool checkOldTunnel = false;
     napi_async_work work = nullptr;
@@ -1684,16 +1700,23 @@ void NvStringComplete(napi_env env, napi_status, void* data) {
 
 void PairBeginExecute(napi_env, void* data) {
     NvAsyncData* d = static_cast<NvAsyncData*>(data);
+    direct_profile::Operation operation(d->directToken);
     d->resultJson = nvhttp::PairBegin(d->host, 120000);
 }
 
 void PairCompleteExecute(napi_env, void* data) {
     NvAsyncData* d = static_cast<NvAsyncData*>(data);
+    direct_profile::Operation operation(d->directToken);
     d->resultJson = nvhttp::PairComplete(d->host, d->pin);
 }
 
 void HostInfoExecute(napi_env, void* data) {
     NvAsyncData* d = static_cast<NvAsyncData*>(data);
+    direct_profile::Operation operation(d->directToken);
+    if (!direct_profile::Current(d->host)) {
+        d->resultJson = R"({"online":false,"pairStatus":-1,"pairedIdentity":"","error":"closed"})";
+        return;
+    }
     // On foregrounding, only the already-open local forward gets a fast liveness check.
     const int timeout = !d->pairedProbe ? 5000 : (d->checkOldTunnel ? 450 : 1800);
     nvhttp::HostInfo info = nvhttp::GetServerInfo(d->host, timeout, d->pairedProbe);
@@ -1710,6 +1733,11 @@ void HostInfoExecute(napi_env, void* data) {
 
 void AppListExecute(napi_env, void* data) {
     NvAsyncData* d = static_cast<NvAsyncData*>(data);
+    direct_profile::Operation operation(d->directToken);
+    if (!direct_profile::Current(d->host)) {
+        d->resultJson = R"({"error":"closed","apps":[]})";
+        return;
+    }
     std::string err;
     std::vector<nvhttp::AppEntry> apps = nvhttp::GetAppList(d->host, &err);
     std::string json = "{\"error\":\"" + mdiag::JsonEscape(err) + "\",\"apps\":[";
@@ -1728,6 +1756,11 @@ void AppListExecute(napi_env, void* data) {
 
 void LaunchExecute(napi_env, void* data) {
     NvAsyncData* d = static_cast<NvAsyncData*>(data);
+    direct_profile::Operation operation(d->directToken);
+    if (!direct_profile::Current(d->host)) {
+        d->resultJson = R"({"ok":false,"sessionUrl":"","error":"closed"})";
+        return;
+    }
     nvhttp::LaunchResult r = nvhttp::LaunchApp(d->host, d->appId, d->width, d->height, d->fps,
                                                d->bitrate, d->riKeyHex, d->riKeyId,
                                                d->virtualDisplay != 0, d->audioConfiguration,
@@ -1930,12 +1963,38 @@ napi_value JsProbeFixedInvitation(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+napi_value JsDirectVoice(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3] = {};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc < 2) return MakeInt(env, 0);
+    const int op = GetInt(env, args[0], 0);
+    const int id = GetInt(env, args[1], 0);
+    if (op == 5) {
+        ldvoice::End(id);
+        return MakeInt(env, 0);
+    }
+    if (!g_connected.load() || g_viewOnly.load()) return MakeInt(env, 0);
+#ifdef LINKDESK_IROH_OHOS
+    if (g_useIroh.load()) return MakeInt(env, 0);
+#endif
+    switch (op) {
+        case 1: return MakeInt(env, ldvoice::Start(id));
+        case 2: return MakeInt(env, ldvoice::State(id));
+        case 3: return MakeInt(env, ldvoice::Open(id));
+        case 4: return MakeInt(env, argc == 3 && ldvoice::Mute(id, GetInt(env, args[2], 1) != 0));
+        default: return MakeInt(env, 0);
+    }
+}
+
 napi_value JsDirectStart(napi_env env, napi_callback_info info) {
     int result = -1;
 #ifdef LINKDESK_DIRECT_OHOS
-    size_t argc = 1;
-    napi_value args[1];
+    size_t argc = 2;
+    napi_value args[2] = {};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    bool temporary = false;
+    if (argc > 1) napi_get_value_bool(env, args[1], &temporary);
     auto code = GetString(env, argc > 0 ? args[0] : nullptr);
     if (code.rfind("LD-I1-", 0) == 0) {
 #ifdef LINKDESK_IROH_OHOS
@@ -1948,6 +2007,7 @@ napi_value JsDirectStart(napi_env env, napi_callback_info info) {
         if (!result) g_useIroh = false;
 #endif
     }
+    if (result == 0) direct_profile::Start(temporary);
 #endif
     napi_value value;
     napi_create_int32(env, result, &value);
@@ -1973,6 +2033,8 @@ napi_value JsDirectPoll(napi_env env, napi_callback_info) {
 }
 
 napi_value JsDirectStop(napi_env env, napi_callback_info) {
+    direct_profile::Stop();
+    ldvoice::End();
 #ifdef LINKDESK_DIRECT_OHOS
 #ifdef LINKDESK_IROH_OHOS
     if (g_useIroh) LDIrohStop();
@@ -2027,6 +2089,8 @@ napi_value JsHapReview(napi_env env, napi_callback_info info) {
 }
 #endif
 
+#include "direct_transfer.hpp"
+
 napi_value JsDirectFileStart(napi_env env, napi_callback_info info) {
     int result = -1;
 #ifdef LINKDESK_DIRECT_OHOS
@@ -2073,9 +2137,11 @@ static napi_value ModuleInit(napi_env env, napi_value exports) {
             {"resetSignalNetwork", nullptr, JsResetSignalNetwork, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"fixedOrigin", nullptr, JsFixedOrigin, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directStart", nullptr, JsDirectStart, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"directVoice", nullptr, JsDirectVoice, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directPoll", nullptr, JsDirectPoll, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directStop", nullptr, JsDirectStop, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directRttMs", nullptr, JsDirectRttMs, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"directTransfer", nullptr, JsDirectTransfer, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directFileStart", nullptr, JsDirectFileStart, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directFilePoll", nullptr, JsDirectFilePoll, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directFileCancel", nullptr, JsDirectFileCancel, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -2145,6 +2211,8 @@ static napi_module g_module = {
         nullptr,
         {0},
 };
+
+extern "C" int LDViewOnlyEnabled(void) { return g_viewOnly.load() ? 1 : 0; }
 
 extern "C" __attribute__((constructor)) void RegisterMoonBridgeModule(void) {
     napi_module_register(&g_module);

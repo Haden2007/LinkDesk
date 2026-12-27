@@ -105,12 +105,16 @@
         <item name="android:textSize">11sp</item>
     </style>
     <style name="LinkDeskStreamTile" parent="LinkDeskStreamAction">
-        <item name="android:layout_width">68dp</item>
-        <item name="android:layout_height">68dp</item>
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minWidth">68dp</item>
+        <item name="android:minHeight">68dp</item>
         <item name="android:layout_marginEnd">6dp</item>
         <item name="android:background">@drawable/linkdesk_stream_choice</item>
         <item name="android:gravity">center</item>
         <item name="android:padding">5dp</item>
+        <item name="android:paddingStart">6dp</item>
+        <item name="android:paddingEnd">6dp</item>
         <item name="android:drawablePadding">4dp</item>
         <item name="android:drawableTint">#FFF1E8</item>
         <item name="android:textSize">12sp</item>
@@ -148,8 +152,8 @@
     <string name="linkdesk_search_devices">Search</string>
     <string name="linkdesk_search_started">Searching for devices…</string>
     <string name="linkdesk_partner_device">Control a partner device</string>
-    <string name="linkdesk_partner_code">Partner’s connection code</string>
-    <string name="linkdesk_partner_code_hint">Enter an invitation or computer address</string>
+    <string name="linkdesk_partner_code">Connection code</string>
+    <string name="linkdesk_partner_code_hint">Code or PC address</string>
     <string name="linkdesk_connect_computer">Connect to a computer</string>
     <string name="linkdesk_recent_connections">Recent connections</string>
     <string name="linkdesk_no_recent_connections">No recent connections</string>
@@ -162,7 +166,7 @@
     <string name="linkdesk_group_expanded">Expanded</string>
     <string name="linkdesk_group_collapsed">Collapsed</string>
     <string name="linkdesk_device_accessibility">%1$s, %2$s</string>
-    <string name="linkdesk_assistance_hint">A direct invitation pairs automatically. Adding a computer by address requires confirmation on the computer the first time.</string>
+    <string name="linkdesk_assistance_hint">Scan or enter a code to pair and open the desktop. Only connect to a PC you trust.</string>
     <string name="linkdesk_assistance_start">Start remote control</string>
     <string name="linkdesk_settings_video">Video</string>
     <string name="linkdesk_settings_video_codec">Video codec</string>
@@ -179,7 +183,7 @@
     <string name="linkdesk_stream_operations">Controls</string>
     <string name="linkdesk_stream_close_panel">Close controls</string>
     <string name="linkdesk_stream_rotate">Rotate</string>
-    <string name="linkdesk_stream_sound">Sound</string>
+    <string name="linkdesk_stream_sound">PC audio</string>
     <string name="linkdesk_stream_fullscreen">Full screen</string>
     <string name="linkdesk_stream_screen_touch">Screen touch</string>
     <string name="linkdesk_stream_pointer_mode">Mouse pointer</string>
@@ -209,7 +213,7 @@
     <string name="linkdesk_quality_hint">Supported hosts reduce bitrate on weak networks and raise it as the link recovers.</string>
     <string name="linkdesk_quality_apply">Apply and reconnect</string>
     <string name="linkdesk_scan_title">Scan QR code</string>
-    <string name="linkdesk_scan_hint">Scan the QR code shown under Invite on the computer.</string>
+    <string name="linkdesk_scan_hint">Scan a trusted PC’s invitation to pair and open its desktop.</string>
     <string name="linkdesk_scan_pick">Choose image</string>
     <string name="linkdesk_scan_permit">Enable camera</string>
     <string name="linkdesk_scan_denied">Camera unavailable. Choose a screenshot or paste the code on the previous screen.</string>

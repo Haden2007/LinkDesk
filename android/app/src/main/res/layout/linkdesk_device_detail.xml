@@ -33,6 +33,11 @@
                     android:textColor="@android:color/white" android:textStyle="bold" android:textSize="18sp"
                     android:textAllCaps="false" android:text="@string/linkdesk_open_desktop" />
             </FrameLayout>
+            <Button android:id="@+id/linkdeskDetailViewOnly" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:minHeight="50dp" android:layout_marginTop="10dp"
+                android:background="@drawable/linkdesk_card" android:foreground="?android:attr/selectableItemBackground"
+                android:textColor="@color/linkdesk_orange" android:textAllCaps="false"
+                android:text="@string/linkdesk_watch_desktop" android:visibility="gone" />
             <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="18dp"
                 android:text="@string/linkdesk_quick_launch" android:textSize="17sp" android:textStyle="bold"
                 android:textColor="@color/linkdesk_text" />

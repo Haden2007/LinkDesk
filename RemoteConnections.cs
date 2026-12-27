@@ -67,6 +67,9 @@ internal sealed record LocalSettings
 
 internal static class RemoteConnections
 {
+    internal sealed class HostApprovalRequired() : UnauthorizedAccessException(
+        T("启动被控服务需要确认。请点击「恢复邀请」。"));
+
     private const string SunshineServiceName = "SunshineService";
     private const string LinkDeskHostServiceName = "LinkDeskHostService";
     private const string ServicesRegistry = @"SYSTEM\CurrentControlSet\Services\";
@@ -97,7 +100,7 @@ internal static class RemoteConnections
 
     public static Task SetHostServiceRunningAsync(bool start) => SetServiceRunningAsync(HostServiceName(), start);
 
-    public static async Task EnsureHostServiceRunningAsync()
+    public static async Task EnsureHostServiceRunningAsync(bool allowElevation)
     {
         var serviceName = HostServiceName();
         using var service = new ServiceController(serviceName);
@@ -111,10 +114,10 @@ internal static class RemoteConnections
         }
         if (status == ServiceControllerStatus.StopPending)
             await Task.Run(() => service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(12)));
-        await SetServiceRunningAsync(serviceName, start: true);
+        await SetServiceRunningAsync(serviceName, start: true, allowElevation: allowElevation);
     }
 
-    private static async Task SetServiceRunningAsync(string serviceName, bool start)
+    private static async Task SetServiceRunningAsync(string serviceName, bool start, bool allowElevation = true)
     {
         if (start && serviceName == LinkDeskHostServiceName)
         {
@@ -146,6 +149,7 @@ internal static class RemoteConnections
             return true;
         })) return;
 
+        if (!allowElevation) throw new HostApprovalRequired();
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"))
         {
             UseShellExecute = true,
@@ -206,12 +210,13 @@ internal static class RemoteConnections
         DesktopStreams.Start(start);
     }
 
-    public static string[] StreamArguments(RemoteDevice device, StreamPreset preset, bool desktopMouse, bool playAudioOnHost, bool adaptiveRate) =>
+    public static string[] StreamArguments(RemoteDevice device, StreamPreset preset, bool desktopMouse,
+        bool playAudioOnHost, bool adaptiveRate, bool viewOnly = false) =>
     [
         "stream", "--resolution", preset.Resolution, "--fps", preset.Fps, "--bitrate", preset.Bitrate,
         adaptiveRate ? "--adaptive-rate" : "--no-adaptive-rate",
-        desktopMouse ? "--absolute-mouse" : "--no-absolute-mouse",
-        playAudioOnHost ? "--audio-on-host" : "--no-audio-on-host", "--", device.Address, device.App
+        viewOnly ? "--view-only" : desktopMouse ? "--absolute-mouse" : "--no-absolute-mouse",
+        playAudioOnHost || viewOnly ? "--audio-on-host" : "--no-audio-on-host", "--", device.Address, device.App
     ];
 
     public static async Task<ConnectionCheck> CheckHostAsync(string address)

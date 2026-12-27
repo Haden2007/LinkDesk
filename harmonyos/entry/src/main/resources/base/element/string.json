@@ -1,6 +1,10 @@
 {
   "string": [
     {
+      "name": "voice_mic_reason",
+      "value": "用于你主动开启的语音通话或远程麦克风"
+    },
+    {
       "name": "module_desc",
       "value": "LinkDesk remote desktop"
     },

@@ -68,13 +68,23 @@ public final class LinkDeskFiles {
         }
     }
 
-    private static final class UploadSelection {
-        final File file;
+    private static final class TransferPeer {
+        final String uuid;
         final String invitation;
 
-        UploadSelection(File file, String invitation) {
-            this.file = file;
+        TransferPeer(String uuid, String invitation) {
+            this.uuid = uuid;
             this.invitation = invitation;
+        }
+    }
+
+    private static final class UploadSelection {
+        final File file;
+        final TransferPeer peer;
+
+        UploadSelection(File file, TransferPeer peer) {
+            this.file = file;
+            this.peer = peer;
         }
     }
 
@@ -97,8 +107,9 @@ public final class LinkDeskFiles {
 
     public void show(String computerUuid) {
         if (isBusy() || computerUuid == null) return;
-        String invitation = LinkDeskDirect.currentCode();
+        String invitation = LinkDeskDirect.codeFor(computerUuid);
         if (invitation == null) return;
+        TransferPeer peer = new TransferPeer(computerUuid, invitation);
         File partial = transferCache(computerUuid, invitation, "linkdesk-downloads", ".part");
         File partialFolder = transferCache(computerUuid, invitation, "linkdesk-downloads", ".folder");
         File pendingUpload = transferCache(computerUuid, invitation, "linkdesk-uploads", ".upload");
@@ -107,23 +118,23 @@ public final class LinkDeskFiles {
         int downloadLabel = partial.length() > 0 ? R.string.linkdesk_file_download_resume : R.string.linkdesk_file_download;
         int folderLabel = partialFolder.length() > 0 ? R.string.linkdesk_folder_resume : R.string.linkdesk_folder_download;
         Map<Integer, Runnable> actions = new LinkedHashMap<>();
-        actions.put(downloadLabel, () -> transfer(false, null, partial, invitation, TransferType.FILE));
-        actions.put(folderLabel, () -> transfer(false, null, partialFolder, invitation, TransferType.FOLDER));
+        actions.put(downloadLabel, () -> transfer(false, null, partial, peer, TransferType.FILE));
+        actions.put(folderLabel, () -> transfer(false, null, partialFolder, peer, TransferType.FOLDER));
         if (pendingUpload.isFile()) {
             actions.put(R.string.linkdesk_file_upload_resume,
-                    () -> transfer(true, null, pendingUpload, invitation, TransferType.FILE));
+                    () -> transfer(true, null, pendingUpload, peer, TransferType.FILE));
         }
-        actions.put(R.string.linkdesk_file_upload, () -> chooseUpload(pendingUpload, invitation, OPEN_SOURCE));
+        actions.put(R.string.linkdesk_file_upload, () -> chooseUpload(pendingUpload, peer, OPEN_SOURCE));
         if (pendingFolder.isFile()) {
             actions.put(R.string.linkdesk_folder_upload_resume,
-                    () -> transfer(true, null, pendingFolder, invitation, TransferType.FOLDER));
+                    () -> transfer(true, null, pendingFolder, peer, TransferType.FOLDER));
         }
-        actions.put(R.string.linkdesk_folder_upload, () -> chooseUpload(pendingFolder, invitation, OPEN_FOLDER));
+        actions.put(R.string.linkdesk_folder_upload, () -> chooseUpload(pendingFolder, peer, OPEN_FOLDER));
         if (pendingBatch.isFile()) {
             actions.put(R.string.linkdesk_batch_upload_resume,
-                    () -> transfer(true, null, pendingBatch, invitation, TransferType.BATCH));
+                    () -> transfer(true, null, pendingBatch, peer, TransferType.BATCH));
         }
-        actions.put(R.string.linkdesk_batch_upload, () -> chooseUpload(pendingBatch, invitation, OPEN_BATCH));
+        actions.put(R.string.linkdesk_batch_upload, () -> chooseUpload(pendingBatch, peer, OPEN_BATCH));
         String[] options = new String[actions.size()];
         int index = 0;
         for (int label : actions.keySet()) options[index++] = activity.getString(label);
@@ -133,8 +144,8 @@ public final class LinkDeskFiles {
                 .setItems(options, (dialog, which) -> callbacks[which].run()).show();
     }
 
-    private void chooseUpload(File destination, String invitation, int request) {
-        uploadSelection = new UploadSelection(destination, invitation);
+    private void chooseUpload(File destination, TransferPeer peer, int request) {
+        uploadSelection = new UploadSelection(destination, peer);
         if (!choose(request == OPEN_FOLDER ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT, request)) {
             uploadSelection = null;
         }
@@ -190,7 +201,7 @@ public final class LinkDeskFiles {
                 if (!sources.isEmpty()) {
                     TransferType type = request == OPEN_BATCH ? TransferType.BATCH :
                             request == OPEN_FOLDER ? TransferType.FOLDER : TransferType.FILE;
-                    transfer(true, sources, selection.file, selection.invitation, type);
+                    transfer(true, sources, selection.file, selection.peer, type);
                 }
             }
         } else {
@@ -238,7 +249,7 @@ public final class LinkDeskFiles {
         return current;
     }
 
-    private void transfer(boolean upload, List<Uri> sources, File partial, String expectedInvitation, TransferType type) {
+    private void transfer(boolean upload, List<Uri> sources, File partial, TransferPeer peer, TransferType type) {
         if (isBusy()) return;
         int title = upload ? type.uploadTitle :
                 type.archive ? R.string.linkdesk_folder_download : R.string.linkdesk_file_download;
@@ -261,10 +272,11 @@ public final class LinkDeskFiles {
                     stage = File.createTempFile("linkdesk-transfer-", ".part", activity.getCacheDir());
                     if (!stage.delete()) throw new IOException("Could not reserve download file");
                 }
-                awaitDirectRoute(expectedInvitation, current, title);
+                awaitDirectRoute(peer, current, title);
                 File endpoint = upload ? partial : stage;
                 String resumePath = upload ? partial.getParent() : partial.getAbsolutePath();
-                if (LinkDeskDirect.nativeFileStart(upload, endpoint.getAbsolutePath(), resumePath, type.archive) != 0) {
+                if (current.cancelled.get() || LinkDeskDirect.startFileFor(peer.uuid, peer.invitation, upload,
+                        endpoint.getAbsolutePath(), resumePath, type.archive) != 0) {
                     throw new IOException("Direct transfer unavailable");
                 }
                 boolean cancelSent = false;
@@ -317,17 +329,17 @@ public final class LinkDeskFiles {
         }, "LinkDesk file transfer").start();
     }
 
-    private void awaitDirectRoute(String expectedInvitation, Job current, int title)
+    private void awaitDirectRoute(TransferPeer peer, Job current, int title)
             throws IOException, InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + DIRECT_RECONNECT_TIMEOUT_MS;
         boolean waiting = false;
         while (!current.cancelled.get()) {
             String invitation = LinkDeskDirect.currentCode();
-            if (expectedInvitation.equals(invitation)) {
+            if (peer.invitation.equals(LinkDeskDirect.codeFor(peer.uuid))) {
                 if (waiting) activity.runOnUiThread(() -> current.dialog.setTitle(title));
                 return;
             }
-            if (invitation != null || SystemClock.elapsedRealtime() >= deadline) break;
+            if ((invitation != null && !peer.invitation.equals(invitation)) || SystemClock.elapsedRealtime() >= deadline) break;
             if (!waiting) {
                 activity.runOnUiThread(() -> current.dialog.setTitle(R.string.linkdesk_direct_searching));
                 waiting = true;

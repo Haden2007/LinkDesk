@@ -24,6 +24,33 @@ internal sealed partial class MainWindow
             cards.Controls.Add(Spacer(12));
         }
 
+        var check = StyledButton(T("检查本机"));
+        var result = Note(T("检查本机的串流组件和被控服务，无需管理员权限。"));
+        result.AccessibleName = T("本机检查结果");
+        check.Click += async (_, _) =>
+        {
+            if (!check.Enabled) return;
+            check.Enabled = false;
+            result.Text = T("正在检查本机…");
+            try
+            {
+                var details = await Task.Run(LocalDiagnostics.Inspect);
+                if (!cards.IsDisposed) result.Text = details;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or
+                UnauthorizedAccessException or System.ComponentModel.Win32Exception or System.Security.SecurityException)
+            {
+                if (!cards.IsDisposed) result.Text = T("本机检查未能完成，请稍后重试。");
+            }
+            finally
+            {
+                if (!cards.IsDisposed) check.Enabled = true;
+            }
+        };
+        cards.Controls.Add(Heading("LinkDesk  " + Application.ProductVersion.Split('+')[0], 14));
+        cards.Controls.Add(result);
+        cards.Controls.Add(Row(check, Action(T("远程连接"), () => Navigate(assistancePage), primary: true)));
+        cards.Controls.Add(Spacer(12));
         Section("邀请手机或平板",
             "打开「远程连接」，开启「允许被控」。点「邀请连接」，首次使用时生成连接码。",
             "在鸿蒙 LinkDesk 的「我的设备」点加号扫码。也可以把连接码粘贴到另一台设备。");
@@ -32,7 +59,9 @@ internal sealed partial class MainWindow
         Section("管理邀请",
             "只向可信设备提供连接码。关闭二维码后，连接码依然有效。要停止使用当前邀请，请在邀请窗口撤销。",
             "在邀请窗口展开「文件与剪贴板」，选择要共享的内容或允许接收。");
-        cards.Controls.Add(Row(Action(T("远程连接"), () => Navigate(assistancePage), primary: true)));
+        Section("语音与麦克风",
+            "使用普通连接码时，请在连接前打开「邀请连接」里的「语音与麦克风」，允许一次通话或远程麦克风。授权仅对下一次连接有效，5 分钟后失效。",
+            "连接后，在控制端选择同一模式。远程麦克风需要被控电脑已有可用的虚拟音频设备。");
 
         return Page(T("使用说明"), cards);
     }

@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$Studio,
     [Parameter(Mandatory)][string]$Stage,
-    [ValidateRange(160,199)][int]$Code = 160,
+    [ValidateRange(160,299)][int]$Code = 160,
     [string]$ReviewNative,
     [switch]$Iroh,
     [switch]$VideoLab
@@ -109,5 +109,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Internal LinkDesk build failed.' }
     $apps = @(Get-ChildItem -Path "$Stage\build\outputs" -File -Recurse -Filter '*-unsigned.app')
     if ($apps.Count -ne 1) { throw 'Expected one unsigned internal APP.' }
+    $client = Join-Path $Stage 'entry\build\default\outputs\default\entry-default-unsigned.hap'
+    & "$PSScriptRoot\..\voice\Test-HapVoice.ps1" -Studio $Studio -Hap $client -ExpectedCode $Code
     Get-FileHash -LiteralPath $apps[0].FullName
 } finally { Pop-Location }

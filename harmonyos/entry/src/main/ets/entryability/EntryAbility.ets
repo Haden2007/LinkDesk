@@ -2,6 +2,7 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want, bundleManager 
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { HostStore } from '../services/HostStore';
+import moonbridge from 'libmoonbridge.so';
 import { fileIo as fs } from '@kit.CoreFileKit';
 
 const DOMAIN = 0x0000;
@@ -84,6 +85,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
+    AppStorage.setOrCreate('voiceForeground', true);
     // Ability has brought to foreground
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
     try {
@@ -93,6 +95,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    AppStorage.setOrCreate('voiceForeground', false);
+    // Never continue a voice call in the background, even in picture-in-picture.
+    moonbridge.directVoice(5, 0);
     // Ability has back to background
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }

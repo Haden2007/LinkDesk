@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="linkdesk_voice_title">Voice and microphone</string>
+    <string name="linkdesk_voice_requirements">On the PC, allow one call or remote microphone in the invitation window. Use that mode on the next direct connection within 5 minutes.</string>
+    <string name="linkdesk_voice_talk">Start voice call</string>
+    <string name="linkdesk_voice_talk_note">Talk with the person at the PC. Use headphones to reduce echo.</string>
+    <string name="linkdesk_voice_microphone">Share microphone</string>
+    <string name="linkdesk_voice_mic_note">Send your microphone to a virtual input on the PC. Select that input in the PC app.</string>
+    <string name="linkdesk_voice_policy">LinkDesk starts the microphone only after the PC accepts. It does not save recordings. Leaving the app, disconnecting, or switching to view only ends sharing.</string>
+    <string name="linkdesk_voice_view_only">The microphone is off in view only.</string>
+    <string name="linkdesk_voice_direct_required">Use a LinkDesk code or QR code to connect directly first.</string>
+    <string name="linkdesk_voice_waiting">Waiting for PC · Cancel</string>
+    <string name="linkdesk_voice_call_active">On call · Hang up</string>
+    <string name="linkdesk_voice_mic_active">Mic shared · Stop</string>
+    <string name="linkdesk_voice_call_state">Voice call in progress. Both microphones are live.</string>
+    <string name="linkdesk_voice_mic_state">Your microphone is streaming to the PC.</string>
+    <string name="linkdesk_voice_wait_state">Waiting for the PC. Your microphone is still off.</string>
+    <string name="linkdesk_voice_hang_up">Hang up</string>
+    <string name="linkdesk_voice_stop">Stop sharing</string>
+    <string name="linkdesk_voice_cancel">Cancel request</string>
+    <string name="linkdesk_voice_ended">Voice session ended.</string>
+    <string name="linkdesk_voice_permission">Microphone access is required. Allow it in Android app settings and try again.</string>
+    <string name="linkdesk_voice_denied">The PC has not authorized this mode. Allow it in the invitation window, then reconnect.</string>
+    <string name="linkdesk_voice_failed">Voice connection failed. Check the direct connection and update LinkDesk on the PC.</string>
+    <string name="linkdesk_voice_busy">The PC is already in another voice session.</string>
+    <string name="linkdesk_voice_no_device">Check the microphone and speakers on the PC.</string>
+    <string name="linkdesk_voice_no_input">The PC needs a compatible virtual microphone.</string>
+    <string name="linkdesk_voice_local_error">This device could not access its audio hardware. Check for another app using the microphone.</string>
+</resources>

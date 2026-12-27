@@ -269,11 +269,12 @@ internal sealed partial class MainWindow
 
     private Panel DirectoryRow(string name, string detail, string button, Action callback, string glyph = "\uE7F4", RemoteDevice? device = null)
     {
-        var inside = Grid(4, 1);
+        var inside = Grid(5, 1);
         inside.BackColor = Color.White;
         inside.Padding = new Padding(8, 0, 8, 0);
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 41));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        inside.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         inside.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var icon = new RoundedBadge
@@ -290,7 +291,13 @@ internal sealed partial class MainWindow
         inside.Controls.Add(icon, 0, 0);
         inside.Controls.Add(title, 1, 0);
         inside.Controls.Add(description, 2, 0);
-        inside.Controls.Add(action, 3, 0);
+        if (device is not null)
+        {
+            var watch = Action(T("仅观看"), () => OpenDesktop(device, viewOnly: true));
+            watch.Anchor = AnchorStyles.Right;
+            inside.Controls.Add(watch, 3, 0);
+        }
+        inside.Controls.Add(action, 4, 0);
         title.Cursor = Cursors.Hand;
         title.Click += (_, _) => Guard(callback);
         var card = Sheet(inside);
@@ -338,7 +345,7 @@ internal sealed partial class MainWindow
         moreButton.Disposed += (_, _) => more.Dispose();
         strip.Controls.Add(moreButton);
 
-        var actionBar = Row(checkButton, wakeButton);
+        var actionBar = Row(watchButton, checkButton, wakeButton);
         actionBar.Dock = DockStyle.Top;
         actionBar.Padding = new Padding(0, 12, 0, 0);
         return Page(null, heading, image, strip, actionBar);
@@ -392,7 +399,7 @@ internal sealed partial class MainWindow
             Dock = DockStyle.Fill, MaxLength = DirectConnection.MaxCodeLength, BorderStyle = BorderStyle.None,
             BackColor = Canvas, ForeColor = Ink, UseSystemPasswordChar = true, Margin = Padding.Empty
         };
-        var connect = Action(T("连接"), () =>
+        void JoinByCode(bool viewOnly)
         {
             var code = partner.Text.Trim();
             if (!DirectConnection.IsSignaledCode(code))
@@ -401,9 +408,14 @@ internal sealed partial class MainWindow
                 partner.Focus();
                 return;
             }
-            ShowDirect(invitation: code);
+            ShowDirect(invitation: code, watchOnly: viewOnly);
             partner.Clear();
-        }, primary: true);
+        }
+        var connect = Action(T("连接"), () => JoinByCode(false), primary: true);
+        var watch = Action(T("仅观看"), () => JoinByCode(true));
+        watch.Size = new Size(96, 39);
+        watch.Margin = new Padding(12, 0, 0, 0);
+        watch.Anchor = AnchorStyles.Right;
         connect.Size = new Size(96, 39);
         connect.Margin = new Padding(12, 0, 0, 0);
         connect.Anchor = AnchorStyles.Right;
@@ -427,7 +439,7 @@ internal sealed partial class MainWindow
         field.Controls.Add(hint);
         hint.Click += (_, _) => partner.Focus();
         field.Click += (_, _) => partner.Focus();
-        var entry = FullWidthRow(field, connect);
+        var entry = FullWidthRow(field, watch, connect);
         entry.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         field.Height = 40;
         field.Dock = DockStyle.Fill;
@@ -448,27 +460,40 @@ internal sealed partial class MainWindow
         updatingAssistance = false;
     }
 
+    internal static void BindInterfaceLanguage(ComboBox languages, string current, Func<bool> sessionInUse,
+        Action<string> apply, Action<string> notify)
+    {
+        languages.Items.AddRange(["简体中文", "English"]);
+        int original = current == UiText.English ? 1 : 0;
+        languages.SelectedIndex = original;
+        // Programmatic rollback does not raise SelectionChangeCommitted.
+        languages.SelectionChangeCommitted += (_, _) =>
+        {
+            if (languages.SelectedIndex == original || languages.SelectedIndex < 0) return;
+            if (sessionInUse())
+            {
+                languages.SelectedIndex = original;
+                notify(T("请先结束连接或取消语音授权，再切换界面语言。"));
+                return;
+            }
+            try { apply(languages.SelectedIndex == 1 ? UiText.English : UiText.Chinese); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                languages.SelectedIndex = original;
+                notify(T("无法保存语言设置。"));
+            }
+        };
+    }
+
     private Panel BuildSettingsPage()
     {
         var languages = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 184, AccessibleName = T("界面语言") };
-        languages.Items.AddRange(["简体中文", "English"]);
-        languages.SelectedIndex = UiText.Language == UiText.English ? 1 : 0;
-        languages.SelectionChangeCommitted += (_, _) =>
+        BindInterfaceLanguage(languages, UiText.Language, SessionInUse, language =>
         {
-            var language = languages.SelectedIndex == 1 ? UiText.English : UiText.Chinese;
-            if (language == UiText.Language) return;
-            try
-            {
-                UiText.ChangeLanguage(language);
-                ReopenForLanguage = true;
-                Close();
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                languages.SelectedIndex = UiText.Language == UiText.English ? 1 : 0;
-                state.Text = T("无法保存语言设置。");
-            }
-        };
+            UiText.ChangeLanguage(language);
+            ReopenForLanguage = true;
+            Close();
+        }, message => state.Text = message);
         var signalOrigin = new TextBox { Width = 240, UseSystemPasswordChar = true, PlaceholderText = "https://connect.example.com", MaxLength = 300 };
         try { signalOrigin.Text = DirectConnection.ReadSignalOrigin(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { state.Text = e.Message; }
@@ -480,11 +505,41 @@ internal sealed partial class MainWindow
             signalOrigin.Text = DirectConnection.ReadSignalOrigin();
             state.Text = T("信令设置已保存。新生成的固定设备邀请使用此设置。");
         });
-        return Page(T("设置"), SectionCard(110, Stack(Heading(T("界面语言"), 12), Editor(languages, 200))), Spacer(15),
+        return Page(T("设置"), SettingsCard(Heading(T("界面语言"), 12), Row(Editor(languages, 200))), Spacer(15),
             BuildQualityCard(),
-            Spacer(15), SectionCard(202, Stack(Heading(T("高级网络设置"), 12),
+            Spacer(15), SettingsCard(Heading(T("高级网络设置"), 12),
                 Note(T("已内置信令服务。留空保存可恢复默认地址，仅对新邀请生效。")), Row(Editor(signalOrigin, 220), saveSignal, showSignal),
-                Row(Action(T("自建中继"), ShowRelay)))));
+                Row(Action(T("自建中继"), ShowRelay))));
+    }
+
+    // The page owns scrolling. An inner scroll bar can cover the last field
+    // when a localized hint wraps at the minimum window width.
+    private static Panel SettingsCard(params Control[] rows)
+    {
+        var table = Grid(1, rows.Length);
+        table.BackColor = Color.White;
+        table.Dock = DockStyle.Top;
+        table.AutoSize = true;
+        table.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        table.Padding = new Padding(20, 19, 16, 12);
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int i = 0; i < rows.Length; i++)
+        {
+            table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            if (rows[i] is FlowLayoutPanel row)
+            {
+                row.Dock = DockStyle.Top;
+                row.WrapContents = true;
+            }
+            table.Controls.Add(rows[i], 0, i);
+        }
+        var sheet = Sheet(table);
+        sheet.Dock = DockStyle.Top;
+        void Fit() => sheet.Height = table.Height + sheet.Padding.Vertical;
+        table.SizeChanged += (_, _) => Fit();
+        sheet.PaddingChanged += (_, _) => Fit();
+        Fit();
+        return sheet;
     }
 
     private Button ToolbarAction(string text, Action? callback)

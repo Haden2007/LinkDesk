@@ -89,6 +89,7 @@ import org.xmlpull.v1.XmlPullParserException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.security.cert.X509Certificate;
 
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -103,12 +104,11 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private boolean openingRelay;
     private boolean openingDirect;
     private String restoringDirectUuid;
-    private enum DirectAction { DESKTOP, APPS, FILES }
+    private enum DirectAction { DESKTOP, WATCH_DESKTOP, APPS, FILES }
     private String pendingDirectUuid;
     private DirectAction pendingDirectAction;
     private int probingFixedRevision = -1;
-    private long nextPresenceCheck;
-    private int presenceMisses;
+    private final FixedPresence presence = new FixedPresence();
     private long nearbyUntil;
     private final Runnable hideNearby = this::hideNearbyRows;
     private void hideNearbyRows() {
@@ -127,11 +127,19 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private volatile int resumeGeneration;
     private android.app.ProgressDialog resumeProgress;
     private final Runnable resumeTimeout = () -> finishRestore(null);
-    private long fixedLastSeen;
     private boolean fixedChildActive;
     private boolean fixedGameLaunched;
     private static final int REQUEST_SCAN = 7351;
     private String pendingScan;
+    private InvitationRequest<X509Certificate> userInvitation;
+    private InvitationRequest<X509Certificate> invitationLaunch;
+    private android.app.ProgressDialog invitationProgress;
+    private final InvitationRequest.Session invitationSession = new InvitationRequest.Session() {
+        @Override public boolean foreground() { return resumed && inForeground && !isFinishing() && !isDestroyed(); }
+        @Override public int network() { return directNetworkRevision; }
+        @Override public long now() { return SystemClock.elapsedRealtime(); }
+        @Override public long tunnel(String code) { return LinkDeskDirect.tunnel(code); }
+    };
     private static final int REQUEST_FIXED_CHILD = 7350;
     private static final String RECENT_COMPUTERS = "linkdesk_recent_computers";
     private static final int MAX_RECENT_COMPUTERS = 8;
@@ -148,10 +156,11 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         @Override public void run() {
             if (!inForeground) return;
             refreshDirectNetworkState();
-            directHandler.postDelayed(this, presenceMisses > 0 && presenceMisses < 5 ? 1000 : 5000);
+            directHandler.postDelayed(this, presence.retrySoon() ? 1000 : 5000);
         }
     };
-    private boolean freezeUpdates, runningPolling, inForeground, completeOnCreateCalled;
+    private boolean freezeUpdates, runningPolling, completeOnCreateCalled;
+    private volatile boolean inForeground, resumed;
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
             final ComputerManagerService.ComputerManagerBinder localBinder =
@@ -245,19 +254,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         configureDirectoryTabs();
         findViewById(R.id.linkdeskLanguage).setOnClickListener(v -> LanguagePreference.showPicker(this, this::recreate));
         findViewById(R.id.linkdeskDetailBack).setOnClickListener(v -> closeDeviceDetails());
-        findViewById(R.id.linkdeskHeroAction).setOnClickListener(v -> {
-            ComputerDetails selected = detailComputer;
-            if (selected == null) return;
-            if (needsDirectReconnect(selected)) {
-                String invitation = savedDirectInvitation(selected);
-                if (invitation != null) {
-                    openDirectAction(selected, invitation, DirectAction.DESKTOP);
-                } else if (selected.state == ComputerDetails.State.OFFLINE && selected.macAddress != null) {
-                    doWakeOnLan(selected);
-                }
-            } else if (selected.pairState != PairState.PAIRED) doPair(selected);
-            else doOpenDesktop(selected);
-        });
+        findViewById(R.id.linkdeskHeroAction).setOnClickListener(v -> requestDesktop(false));
+        findViewById(R.id.linkdeskDetailViewOnly).setOnClickListener(v -> requestDesktop(true));
         findViewById(R.id.linkdeskDetailApps).setOnClickListener(v -> {
             ComputerDetails selected = detailComputer;
             if (selected == null || selected.pairState != PairState.PAIRED) return;
@@ -304,8 +302,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         findViewById(R.id.linkdeskSearchDevices).setOnClickListener(v -> {
             pcGridAdapter.expandGroups();
             nearbyUntil = SystemClock.elapsedRealtime() + 15000;
-            nextPresenceCheck = 0;
-            presenceMisses = 0;
+            presence.refresh();
             directHandler.removeCallbacks(hideNearby);
             directHandler.postDelayed(hideNearby, 15000);
             stopComputerUpdates(false);
@@ -454,17 +451,22 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             code.setError(getString(R.string.linkdesk_partner_code_hint));
             return;
         }
-        boolean direct = LinkDeskDirect.isInvitation(value);
-        if (direct && !LinkDeskDirect.isAvailable()) {
-            code.setError(getString(R.string.linkdesk_direct_code_invalid));
+        boolean direct = InvitationScanner.looksLikeInvitation(value);
+        if (direct && (InvitationScanner.invitation(value) == null || !LinkDeskDirect.isAvailable())) {
+            code.setError(getString(value.regionMatches(true, 0, "LD-I1-", 0, 6)
+                    ? R.string.linkdesk_iroh_unsupported : R.string.linkdesk_direct_code_invalid));
             return;
         }
-        if (managerBinder == null || openingDirect || pairingInProgress) return;
+        if (managerBinder == null || openingDirect || pairingInProgress || openingRelay || openingDesktop ||
+                (directFiles != null && directFiles.isBusy()) || Game.hasActiveFixedStream()) {
+            Toast.makeText(this, R.string.linkdesk_scan_busy, Toast.LENGTH_SHORT).show();
+            return;
+        }
         hideConnectionKeyboard(code);
         code.clearFocus();
         onSubmit.run();
         if (direct) {
-            openDirect(value, null);
+            openUserInvitation(value, InvitationRequest.Origin.PASTE);
         } else {
             startActivity(new Intent(this, AddComputerManually.class)
                     .putExtra(AddComputerManually.EXTRA_ADDRESS, value));
@@ -489,9 +491,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             if (!Objects.equals(active, directNetwork)) {
                 directNetwork = active;
                 directNetworkRevision++;
-                nextPresenceCheck = 0;
-                presenceMisses = 0;
-                fixedLastSeen = 0;
+                presence.reset();
                 setDirectStatus(null, 0);
             }
         }
@@ -501,7 +501,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             if (managerBinder == null || openingDirect || pairingInProgress || openingRelay) return;
             String invitation = pendingScan;
             pendingScan = null;
-            if (LinkDeskDirect.isAvailable()) openDirect(invitation, null);
+            if (LinkDeskDirect.isAvailable()) openUserInvitation(invitation, InvitationRequest.Origin.SCAN);
             else Toast.makeText(this, R.string.linkdesk_direct_code_invalid, Toast.LENGTH_LONG).show();
             return;
         }
@@ -510,25 +510,39 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
 
     private void restoreDirect() {
         ComputerManagerService.ComputerManagerBinder binder = managerBinder;
-        if (!inForeground || binder == null || openingDirect || !LinkDeskDirect.isAvailable() ||
-                LinkDeskDirect.isConnected()) return;
-        JSONObject route = LinkDeskDirect.savedRoute(this);
-        ComputerDetails saved = binder.getComputer(route.optString("uuid"));
-        String invitation = savedDirectInvitation(saved, route);
-        if (invitation != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && directNetwork == null) {
-                setDirectStatus(saved.uuid, R.string.linkdesk_direct_no_network);
-            } else if (LinkDeskDirect.isPersistentInvitation(invitation)) {
-                probeFixedPresence(saved.uuid, invitation);
-            } else {
+        if (!inForeground || binder == null || openingDirect || openingRelay || pairingInProgress ||
+                !LinkDeskDirect.isAvailable() || LinkDeskDirect.isConnected() ||
+                probingFixedRevision == directNetworkRevision) return;
+        List<String> peers = LinkDeskDirect.savedPeers(this);
+        if (peers.isEmpty()) return;
+        String selected = detailComputer == null ? null : detailComputer.uuid;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && directNetwork == null) {
+            setDirectStatus(peers.contains(selected) ? selected : peers.get(0), R.string.linkdesk_direct_no_network);
+            return;
+        }
+        List<String> fixed = new ArrayList<>();
+        for (String uuid : peers) {
+            ComputerDetails saved = binder.getComputer(uuid);
+            String invitation = savedDirectInvitation(saved);
+            if (LinkDeskDirect.isPersistentInvitation(invitation)) {
+                fixed.add(uuid);
+            } else if (invitation != null && peers.size() == 1) {
+                // Preserve the legacy single-PC reconnect flow. Never take
+                // the one live tunnel away from a different selected PC.
                 openDirect(invitation, saved);
+                return;
             }
+        }
+        String uuid = presence.next(fixed, selected, SystemClock.elapsedRealtime());
+        if (uuid != null) {
+            String invitation = LinkDeskDirect.savedCode(this, uuid);
+            if (LinkDeskDirect.isPersistentInvitation(invitation)) probeFixedPresence(uuid, invitation);
         }
     }
 
     private void probeFixedPresence(String uuid, String invitation) {
         int revision = directNetworkRevision;
-        if (probingFixedRevision == revision || SystemClock.elapsedRealtime() < nextPresenceCheck) return;
+        if (probingFixedRevision == revision) return;
         probingFixedRevision = revision;
         new Thread(() -> {
             int result = LinkDeskDirect.probeFixedInvitation(invitation);
@@ -536,44 +550,37 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 if (probingFixedRevision == revision) probingFixedRevision = -1;
                 if (!inForeground || isFinishing() || isDestroyed() || openingDirect ||
                         directNetworkRevision != revision || LinkDeskDirect.isConnected()) return;
-                JSONObject route = LinkDeskDirect.savedRoute(this);
-                if (!uuid.equals(route.optString("uuid")) || !invitation.equals(route.optString("code"))) return;
-                long now = SystemClock.elapsedRealtime();
-                presenceMisses = result > 0 ? 0 : Math.min(5, presenceMisses + 1);
-                nextPresenceCheck = now + (result > 0 ? 9000 : 800L * presenceMisses);
-                if (result > 0) {
-                    fixedLastSeen = now;
-                    setDirectStatus(uuid, R.string.linkdesk_pc_status_online);
-                } else if (uuid.equals(directStatusUuid) && directStatusMessage == R.string.linkdesk_pc_status_online &&
-                        (result == 0 || now - fixedLastSeen >= 20_000)) {
-                    fixedLastSeen = 0;
+                if (!invitation.equals(LinkDeskDirect.savedCode(this, uuid))) return;
+                boolean changed = presence.report(uuid, result, SystemClock.elapsedRealtime());
+                if (result > 0 && uuid.equals(directStatusUuid) && !hasRecentDirectFailure(uuid)) {
                     setDirectStatus(null, 0);
+                } else if (changed) {
+                    pcGridAdapter.notifyDataSetChanged();
+                    updateDeviceDetails();
                 }
+                // Discover another due peer without waiting for the 5 s UI
+                // refresh. Only one probe runs at a time on this network.
+                if (LinkDeskDirect.savedPeers(this).size() > 1) directHandler.postDelayed(refreshDirectNetwork, 100);
             });
         }, "LinkDesk fixed device discovery").start();
     }
 
     private String savedDirectInvitation(ComputerDetails computer) {
-        if (managerBinder == null || !LinkDeskDirect.isAvailable() || computer.serverCert == null ||
+        if (computer == null || managerBinder == null || !LinkDeskDirect.isAvailable() || computer.serverCert == null ||
                 (openingDirect && !computer.uuid.equals(restoringDirectUuid))) return null;
-        return savedDirectInvitation(computer, LinkDeskDirect.savedRoute(this));
-    }
-
-    private String savedDirectInvitation(ComputerDetails computer, JSONObject route) {
-        String invitation = route.optString("code");
-        return computer != null && computer.serverCert != null && computer.uuid.equals(route.optString("uuid")) &&
-                LinkDeskDirect.isInvitation(invitation) ? invitation : null;
+        String invitation = LinkDeskDirect.savedCode(this, computer.uuid);
+        return LinkDeskDirect.isInvitation(invitation) ? invitation : null;
     }
 
     private static boolean needsDirectReconnect(ComputerDetails computer) {
         return computer.state != ComputerDetails.State.ONLINE ||
                 (computer.activeAddress != null && LinkDeskDirect.ADDRESS.equals(computer.activeAddress.address) &&
-                        !LinkDeskDirect.isConnected());
+                        LinkDeskDirect.codeFor(computer.uuid) == null);
     }
 
     private static boolean hasDirectConnection(ComputerDetails computer) {
         return computer.activeAddress != null && LinkDeskDirect.ADDRESS.equals(computer.activeAddress.address) &&
-                LinkDeskDirect.isConnected();
+                LinkDeskDirect.codeFor(computer.uuid) != null;
     }
 
     private boolean canTransferFiles(ComputerDetails computer) {
@@ -589,7 +596,27 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         if (invitation != null) openDirectAction(computer, invitation, DirectAction.FILES);
     }
 
+    private void requestDesktop(boolean watchOnly) {
+        ComputerDetails selected = detailComputer;
+        if (selected == null || openingDesktop || pairingInProgress || pendingDirectAction != null) return;
+        if (needsDirectReconnect(selected)) {
+            // Cached computers may not have a live pairState before UDP reconnects.
+            // The direct action still verifies the saved certificate, UUID and pair state.
+            String invitation = savedDirectInvitation(selected);
+            if (invitation != null) {
+                openDirectAction(selected, invitation, watchOnly ? DirectAction.WATCH_DESKTOP : DirectAction.DESKTOP);
+            } else if (!watchOnly && selected.state == ComputerDetails.State.OFFLINE && selected.macAddress != null) {
+                doWakeOnLan(selected);
+            }
+        } else if (selected.pairState != PairState.PAIRED) {
+            if (!watchOnly) doPair(selected);
+        }
+        else doOpenDesktop(selected, watchOnly);
+    }
+
     private void openDirectAction(ComputerDetails computer, String invitation, DirectAction action) {
+        if (pairingInProgress || openingRelay || openingDesktop || directFiles.isBusy() ||
+                fixedChildActive || Game.hasActiveFixedStream()) return;
         if (openingDirect && !computer.uuid.equals(restoringDirectUuid)) return;
         pendingDirectUuid = computer.uuid;
         pendingDirectAction = action;
@@ -599,7 +626,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
 
     private void performDirectAction(DirectAction action, ComputerDetails computer) {
         switch (action) {
-            case DESKTOP -> doOpenDesktop(computer);
+            case DESKTOP, WATCH_DESKTOP -> doOpenDesktop(computer, action == DirectAction.WATCH_DESKTOP);
             case APPS -> doAppList(computer, false, false);
             case FILES -> directFiles.show(computer.uuid);
         }
@@ -620,93 +647,160 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         updateDeviceDetails();
     }
 
+    private void openUserInvitation(String supplied, InvitationRequest.Origin origin) {
+        InvitationRequest<X509Certificate> request = InvitationRequest.fromGesture(origin, supplied, invitationSession);
+        if (request == null || openingDirect || openingRelay || pairingInProgress || openingDesktop ||
+                managerBinder == null || (directFiles != null && directFiles.isBusy()) || Game.hasActiveFixedStream()) return;
+        userInvitation = request;
+        invitationProgress = android.app.ProgressDialog.show(this, null, getString(R.string.linkdesk_invitation_connecting),
+                true, true, dialog -> cancelUserInvitation());
+        directHandler.postDelayed(invitationTimeout, InvitationRequest.TIMEOUT_MS);
+        openDirect(request.invitation(), null, request);
+    }
+
+    private final Runnable invitationTimeout = () -> {
+        if (userInvitation == null) return;
+        cancelUserInvitation();
+        if (inForeground) Toast.makeText(this, R.string.linkdesk_direct_failed, Toast.LENGTH_SHORT).show();
+    };
+
+    private void dismissInvitationProgress() {
+        directHandler.removeCallbacks(invitationTimeout);
+        if (invitationProgress != null) invitationProgress.dismiss();
+        invitationProgress = null;
+    }
+
+    private void cancelUserInvitation() {
+        if (userInvitation == null) return;
+        userInvitation.cancel();
+        LinkDeskDirect.stopInvitation(userInvitation.invitation(), userInvitation.tunnel());
+        dismissInvitationProgress();
+    }
+
+    // Only called for explicit scan/paste requests after the direct bridge
+    // authenticated the invitation. Ordinary IP discovery never enters here.
+    private ComputerDetails authenticateInvitation(InvitationRequest<X509Certificate> request,
+                                                   ComputerManagerService.ComputerManagerBinder binder,
+                                                   ComputerDetails.AddressTuple address)
+            throws IOException, XmlPullParserException {
+        if (!request.live()) throw new IOException("Invitation closed");
+        NvHTTP client = new NvHTTP(address, 0, binder.getUniqueId(), null,
+                PlatformBinding.getCryptoProvider(getApplicationContext()));
+        String info = client.getServerInfo(true);
+        ComputerDetails announced = client.getComputerDetails(info);
+        X509Certificate certificate = binder.directCertificate(announced.uuid);
+        InvitationRequest.Step step = request.inspect(announced.uuid, certificate,
+                LinkDeskDirect.savedCode(this, announced.uuid) != null,
+                LinkDeskDirect.savedOwner(this, request.invitation()), announced.pairState == PairState.PAIRED);
+        if (step == InvitationRequest.Step.REJECT) throw new IOException("Unexpected direct identity");
+        if (step == InvitationRequest.Step.PAIR_NEW) {
+            PairingManager pairing = client.getPairingManager();
+            if (!request.live() || pairing.pair(info, "0000") != PairState.PAIRED) {
+                throw new IOException("Invitation pairing failed");
+            }
+            certificate = pairing.getPairedCert();
+        }
+        if (certificate == null || !request.live()) throw new IOException("Missing desktop proof");
+        ComputerDetails verified = verifyDirectDesktop(address, binder, certificate, announced.uuid);
+        if (!request.acceptProof(verified.uuid, certificate, verified.pairState == PairState.PAIRED)) {
+            throw new IOException("Invitation expired");
+        }
+        return verified;
+    }
+
+    private ComputerDetails verifyDirectDesktop(ComputerDetails.AddressTuple address,
+                                                 ComputerManagerService.ComputerManagerBinder binder,
+                                                 X509Certificate certificate, String uuid)
+            throws IOException, XmlPullParserException {
+        NvHTTP pinned = new NvHTTP(address, 0, binder.getUniqueId(), certificate,
+                PlatformBinding.getCryptoProvider(getApplicationContext()));
+        ComputerDetails result = pinned.getAuthenticatedComputerDetails();
+        if (!uuid.equals(result.uuid) || result.pairState != PairState.PAIRED) {
+            throw new IOException("Saved desktop could not be authenticated");
+        }
+        result.activeAddress = address;
+        result.manualAddress = address;
+        result.serverCert = certificate;
+        return result;
+    }
+
+    // Saved-device retries get the verify-only path even when the user
+    // explicitly clicked a device card. They can never start a new pairing.
     private void openDirect(String invitation, ComputerDetails expected) {
+        if (expected == null || expected.serverCert == null) return;
+        openDirect(invitation, expected, null);
+    }
+
+    private void openDirect(String invitation, ComputerDetails expected, InvitationRequest<X509Certificate> request) {
         ComputerManagerService.ComputerManagerBinder binder = managerBinder;
-        if (binder == null || openingDirect) return;
+        if (binder == null || openingDirect || (request == null) == (expected == null)) return;
         openingDirect = true;
         restoringDirectUuid = expected == null ? null : expected.uuid;
         int networkRevision = directNetworkRevision;
-        if (expected == null) {
-            Toast.makeText(this, R.string.linkdesk_direct_opening, Toast.LENGTH_SHORT).show();
-        } else if (!hasRecentDirectFailure(expected.uuid) &&
+        boolean userSelected = request != null || expected.uuid.equals(pendingDirectUuid);
+        if (expected != null && !hasRecentDirectFailure(expected.uuid) &&
                 (!expected.uuid.equals(directStatusUuid) || directStatusMessage != R.string.linkdesk_direct_no_offer)) {
             setDirectStatus(expected.uuid, R.string.linkdesk_direct_searching);
         }
         new Thread(() -> {
-            ComputerDetails computer = new ComputerDetails();
-            computer.manualAddress = new ComputerDetails.AddressTuple(LinkDeskDirect.ADDRESS, NvHTTP.DEFAULT_HTTP_PORT);
-            boolean connected = false;
-            boolean tunnelOpened = false;
+            ComputerDetails.AddressTuple address =
+                    new ComputerDetails.AddressTuple(LinkDeskDirect.ADDRESS, NvHTTP.DEFAULT_HTTP_PORT);
+            ComputerDetails verified = null;
             boolean networkChanged = false;
+            long connectedTunnel = 0;
             int errorMessage = R.string.linkdesk_direct_failed;
             try {
                 if (!invitation.equals(LinkDeskDirect.currentCode())) {
-                    if (LinkDeskDirect.isConnected() && expected == null) LinkDeskDirect.disconnectAndWait();
-                    LinkDeskDirect.connect(invitation, () -> expected == null || directNetworkRevision == networkRevision,
-                            () -> {
-                                if (expected == null) return;
-                                runOnUiThread(() -> {
-                                    if (!isFinishing() && !isDestroyed() && directNetworkRevision == networkRevision &&
-                                            expected.uuid.equals(restoringDirectUuid) && !hasRecentDirectFailure(expected.uuid)) {
-                                        setDirectStatus(expected.uuid, R.string.linkdesk_direct_checking_udp);
-                                    }
-                                });
-                            });
-                    tunnelOpened = true;
+                    if (LinkDeskDirect.isConnected() && userSelected) LinkDeskDirect.disconnectAndWait();
+                    LinkDeskDirect.connect(invitation, () -> request != null ? request.current() :
+                            directNetworkRevision == networkRevision, () -> {
+                        if (expected == null) return;
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed() && directNetworkRevision == networkRevision &&
+                                    expected.uuid.equals(restoringDirectUuid) && !hasRecentDirectFailure(expected.uuid)) {
+                                setDirectStatus(expected.uuid, R.string.linkdesk_direct_checking_udp);
+                            }
+                        });
+                    });
                 }
-                if (expected != null) {
-                    NvHTTP pinned = new NvHTTP(computer.manualAddress, 0, binder.getUniqueId(), expected.serverCert,
-                            PlatformBinding.getCryptoProvider(getApplicationContext()));
-                    ComputerDetails found = pinned.getAuthenticatedComputerDetails();
-                    if (!expected.uuid.equals(found.uuid) || found.pairState != PairState.PAIRED) {
-                        errorMessage = R.string.linkdesk_direct_secure_failed;
-                        throw new IOException("Saved computer could not be authenticated");
-                    }
-                    computer.uuid = expected.uuid;
-                    computer.serverCert = expected.serverCert;
-                }
-                connected = binder.addComputerBlocking(computer) && (expected == null ||
-                        (computer.pairState == PairState.PAIRED && expected.uuid.equals(computer.uuid)));
-                if (connected) {
-                    if (computer.pairState == PairState.PAIRED && computer.serverCert != null) {
-                        NvHTTP pinned = new NvHTTP(computer.manualAddress, 0, binder.getUniqueId(), computer.serverCert,
-                                PlatformBinding.getCryptoProvider(getApplicationContext()));
-                        ComputerDetails verified = pinned.getAuthenticatedComputerDetails();
-                        if (computer.uuid.equals(verified.uuid) && verified.pairState == PairState.PAIRED) {
-                            LinkDeskDirect.remember(this, computer.uuid, invitation);
-                        }
-                    }
+                errorMessage = R.string.linkdesk_direct_secure_failed;
+                connectedTunnel = LinkDeskDirect.tunnel(invitation);
+                if (connectedTunnel == 0) throw new IOException("Direct connection closed");
+                if (request != null) {
+                    request.attach(connectedTunnel);
+                    verified = authenticateInvitation(request, binder, address);
+                } else {
+                    verified = verifyDirectDesktop(address, binder, expected.serverCert, expected.uuid);
                 }
             } catch (InterruptedException error) {
-                connected = false;
                 Thread.currentThread().interrupt();
             } catch (LinkDeskDirect.NetworkChangedException error) {
                 networkChanged = true;
-                try {
-                    LinkDeskDirect.disconnectAndWait();
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                } catch (IOException closing) {
-                    // The periodic retry can start as soon as native teardown finishes.
-                }
             } catch (LinkDeskDirect.ConnectionException error) {
-                connected = false;
                 errorMessage = error.messageId;
-            } catch (IOException | XmlPullParserException error) {
-                connected = false;
-                // Never expose the invitation or its endpoints in the UI.
+            } catch (IOException | XmlPullParserException | IllegalArgumentException | IndexOutOfBoundsException error) {
+                // Never expose the invitation, endpoint or certificate.
             }
-            if (!connected && tunnelOpened) LinkDeskDirect.stop();
-            boolean success = connected;
-            boolean retryOnCurrentNetwork = networkChanged;
+            ComputerDetails computer = verified;
+            long tunnel = connectedTunnel;
+            boolean retryOnCurrentNetwork = networkChanged && request == null;
             int failureMessage = errorMessage;
             runOnUiThread(() -> {
                 openingDirect = false;
                 restoringDirectUuid = null;
-                if (retryOnCurrentNetwork && !isFinishing() && !isDestroyed()) {
-                    if (expected != null && isShowingDevice(expected) && expected.uuid.equals(pendingDirectUuid)) {
+                boolean current = inForeground && !isFinishing() && !isDestroyed() && binder == managerBinder &&
+                        directNetworkRevision == networkRevision;
+                if (request != null) {
+                    current = current && request == userInvitation && request.current();
+                    userInvitation = null;
+                    dismissInvitationProgress();
+                }
+                if (retryOnCurrentNetwork && inForeground && !isFinishing() && !isDestroyed()) {
+                    if (isShowingDevice(expected) && expected.uuid.equals(pendingDirectUuid)) {
                         openDirect(invitation, expected);
                     } else {
+                        pendingDirectUuid = null;
+                        pendingDirectAction = null;
                         restoreDirect();
                     }
                     return;
@@ -714,12 +808,19 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 DirectAction action = expected != null && expected.uuid.equals(pendingDirectUuid) ? pendingDirectAction : null;
                 pendingDirectUuid = null;
                 pendingDirectAction = null;
-                if (isFinishing() || isDestroyed()) return;
+                // Commit only after checking the current UI request, selected
+                // PC, certificate and connection. A stale callback saves nothing.
+                boolean success = current && computer != null && (request != null
+                        ? request.ready(computer.uuid, computer.serverCert)
+                        : invitation.equals(LinkDeskDirect.savedCode(this, expected.uuid)) &&
+                                expected.serverCert != null && expected.serverCert.equals(computer.serverCert)) &&
+                        LinkDeskDirect.bindPeer(invitation, computer.uuid, tunnel) && binder.addVerifiedDirect(computer);
+                if (!success) LinkDeskDirect.stopInvitation(invitation, tunnel);
+                if (!current) return;
                 if (expected != null) {
                     if (success) {
                         setDirectStatus(null, 0);
-                    } else if (directNetworkRevision == networkRevision &&
-                            (failureMessage != R.string.linkdesk_direct_no_offer || !hasRecentDirectFailure(expected.uuid))) {
+                    } else if (failureMessage != R.string.linkdesk_direct_no_offer || !hasRecentDirectFailure(expected.uuid)) {
                         setDirectStatus(expected.uuid, failureMessage);
                     }
                     if (isShowingDevice(expected)) {
@@ -729,15 +830,19 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                             if (success) performDirectAction(action, computer);
                             else Toast.makeText(this, failureMessage, Toast.LENGTH_LONG).show();
                         }
-                    } else if (success && (!inForeground || detailComputer == null)) {
+                    } else if (success && detailComputer == null) {
                         releaseIdleFixedConnection();
                     }
                     return;
                 }
                 if (success) {
+                    LinkDeskDirect.remember(this, computer.uuid, invitation);
                     EditText code = findViewById(R.id.linkdeskAssistanceCode);
                     if (invitation.equals(code.getText().toString().trim())) code.setText(null);
+                    setDirectStatus(null, 0);
                     showDeviceDetails(computer);
+                    invitationLaunch = request;
+                    doOpenDesktop(computer, false, request);
                 } else {
                     Toast.makeText(this, failureMessage, Toast.LENGTH_LONG).show();
                 }
@@ -871,9 +976,13 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     }
 
     public int deviceStatus(ComputerDetails computer) {
-        if (needsDirectReconnect(computer) && computer.uuid.equals(directStatusUuid)) return directStatusMessage;
+        boolean reconnect = needsDirectReconnect(computer);
+        if (reconnect && computer.uuid.equals(directStatusUuid)) return directStatusMessage;
+        if (reconnect && presence.online(computer.uuid, SystemClock.elapsedRealtime())) {
+            return R.string.linkdesk_pc_status_online;
+        }
         if (computer.state == ComputerDetails.State.UNKNOWN) return R.string.linkdesk_pc_status_checking;
-        if (needsDirectReconnect(computer)) return R.string.linkdesk_pc_status_offline;
+        if (reconnect) return R.string.linkdesk_pc_status_offline;
         return computer.pairState == PairState.PAIRED ? R.string.linkdesk_pc_status_online : R.string.linkdesk_pc_status_pair;
     }
 
@@ -889,6 +998,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     }
 
     private void closeDeviceDetails() {
+        if (invitationLaunch != null) invitationLaunch.cancel();
+        invitationLaunch = null;
         pendingDirectUuid = null;
         pendingDirectAction = null;
         detailComputer = null;
@@ -898,11 +1009,11 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     }
 
     private void releaseIdleFixedConnection() {
-        if (openingDirect || fixedChildActive || fixedGameLaunched || Game.hasActiveFixedStream() ||
+        if (openingDirect || pairingInProgress || fixedChildActive || fixedGameLaunched || Game.hasActiveFixedStream() ||
                 (directFiles != null && directFiles.isBusy()) ||
                 !LinkDeskDirect.isPersistentInvitation(LinkDeskDirect.currentCode())) return;
         LinkDeskDirect.stop();
-        fixedLastSeen = 0;
+        presence.refresh();
         setDirectStatus(null, 0);
         pcGridAdapter.notifyDataSetChanged();
         updateDeviceDetails();
@@ -918,26 +1029,28 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     }
 
     private void startRemoteStream(NvApp app, ComputerDetails computer,
-                                   ComputerManagerService.ComputerManagerBinder binder) {
+                                   ComputerManagerService.ComputerManagerBinder binder, boolean watchOnly) {
         rememberComputer(computer.uuid);
         fixedGameLaunched = hasDirectConnection(computer) &&
                 LinkDeskDirect.isPersistentInvitation(LinkDeskDirect.currentCode());
         launchedUuid = computer.uuid;
         streamOwner = new java.lang.ref.WeakReference<>(this);
-        ServerHelper.doStart(this, app, computer, binder);
+        ServerHelper.doStart(this, app, computer, binder, watchOnly);
     }
 
     // The ticket lives only on the original activity. No preferences or
     // saved instance state can trigger remote control after a cold launch.
-    static void suspendDesktop(Game game, boolean viewOnly) {
+    static void suspendDesktop(Game game, boolean viewOnly, boolean muted) {
         PcView owner = streamOwner.get();
         Intent previous = game.getIntent();
-        if (owner == null || owner.isDestroyed() || owner.isFinishing() || owner.inForeground ||
+        if (!game.canRestoreRoute() || owner == null || owner.isDestroyed() || owner.isFinishing() || owner.inForeground ||
                 owner.getTaskId() != game.getTaskId() || owner.launchedUuid == null ||
                 !owner.launchedUuid.equals(previous.getStringExtra(Game.EXTRA_PC_UUID)) ||
                 previous.getByteArrayExtra(Game.EXTRA_SERVER_CERT) == null) return;
         android.util.Log.i("LinkDeskResume", "Desktop suspended");
-        owner.suspendedDesktop = new Intent(previous).putExtra(Game.EXTRA_RESUME_VIEW_ONLY, viewOnly);
+        owner.suspendedDesktop = new Intent(previous)
+                .putExtra(Game.EXTRA_RESUME_VIEW_ONLY, viewOnly)
+                .putExtra(Game.EXTRA_RESUME_MUTED, muted);
         streamOwner.clear();
     }
 
@@ -1001,7 +1114,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                     int https = latest.httpsPort;
                     try {
                         if (direct) {
-                            if (!invitation.equals(savedDirectInvitation(latest, LinkDeskDirect.savedRoute(this)))) break;
+                            if (!invitation.equals(LinkDeskDirect.savedCode(this, uuid))) break;
                             if (!invitation.equals(LinkDeskDirect.currentCode())) {
                                 if (LinkDeskDirect.isConnected()) break;
                                 LinkDeskDirect.connect(invitation, () -> generation == resumeGeneration &&
@@ -1027,11 +1140,13 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                                     launch.getIntExtra(Game.EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT));
                             https = launch.getIntExtra(Game.EXTRA_HTTPS_PORT, 0);
                         }
+                        long tunnel = direct ? LinkDeskDirect.tunnel(invitation) : 0;
                         NvHTTP http = new NvHTTP(address, https, binder.getUniqueId(), pin,
                                 PlatformBinding.getCryptoProvider(getApplicationContext()));
                         ComputerDetails found = http.getAuthenticatedComputerDetails(direct ? 850 : 1800);
                         if (!uuid.equals(found.uuid) || found.pairState != PairState.PAIRED ||
                                 (found.runningGameId != 0 && found.runningGameId != launch.getIntExtra(Game.EXTRA_APP_ID, -1))) break;
+                        if (direct && !LinkDeskDirect.bindPeer(invitation, uuid, tunnel)) break;
                         if (!address.address.equals(launch.getStringExtra(Game.EXTRA_HOST)) ||
                                 address.port != launch.getIntExtra(Game.EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT)) {
                             launch.putExtra(Game.EXTRA_HOST, address.address).putExtra(Game.EXTRA_PORT, address.port)
@@ -1088,17 +1203,24 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 ? (paired ? R.string.linkdesk_open_desktop : R.string.linkdesk_pair)
                 : (reconnect ? (statusText == R.string.linkdesk_pc_status_online ? R.string.linkdesk_open_desktop
                         : R.string.linkdesk_reconnect_desktop) : canWake ? R.string.linkdesk_wake : statusText));
-        hero.setEnabled(!launchingAfterDirect && !openingDesktop && !pairingInProgress &&
-                (online || reconnect || canWake));
-        findViewById(R.id.linkdeskDetailApps).setEnabled(!launchingAfterDirect && paired && (online || reconnect));
+        boolean idle = !launchingAfterDirect && !openingDesktop && !pairingInProgress;
+        hero.setEnabled(idle && (online || reconnect || canWake));
+        View watch = findViewById(R.id.linkdeskDetailViewOnly);
+        watch.setVisibility(paired || reconnect ? View.VISIBLE : View.GONE);
+        watch.setEnabled(idle && ((online && paired) || reconnect));
+        findViewById(R.id.linkdeskDetailApps).setEnabled(idle && paired && (online || reconnect));
         findViewById(R.id.linkdeskDetailWake).setEnabled(canWake);
         View files = findViewById(R.id.linkdeskDetailFiles);
         boolean canUseFiles = canTransferFiles(computer);
         files.setVisibility(canUseFiles ? View.VISIBLE : View.GONE);
-        files.setEnabled(canUseFiles && !launchingAfterDirect && directFiles != null && !directFiles.isBusy());
+        files.setEnabled(canUseFiles && idle && directFiles != null && !directFiles.isBusy());
     }
 
-    private void doOpenDesktop(ComputerDetails computer) {
+    private void doOpenDesktop(ComputerDetails computer, boolean watchOnly) {
+        doOpenDesktop(computer, watchOnly, null);
+    }
+
+    private void doOpenDesktop(ComputerDetails computer, boolean watchOnly, InvitationRequest<X509Certificate> request) {
         ComputerManagerService.ComputerManagerBinder binder = managerBinder;
         if (binder == null || openingDesktop) return;
         openingDesktop = true;
@@ -1113,20 +1235,34 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             } catch (IOException | XmlPullParserException error) {
                 runOnUiThread(() -> {
                     finishDesktopLookup();
-                    if (isShowingDevice(computer)) {
-                        Toast.makeText(this, error.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+                    if (request == invitationLaunch) invitationLaunch = null;
+                    if (isShowingDevice(computer) && (request == null || request.current())) {
+                        Toast.makeText(this, request == null ? error.getLocalizedMessage() :
+                                getString(R.string.linkdesk_direct_failed), Toast.LENGTH_LONG).show();
                     }
                 });
                 return;
             }
             runOnUiThread(() -> {
                 finishDesktopLookup();
+                if (request != null) {
+                    if (invitationLaunch != request) return;
+                    invitationLaunch = null;
+                    if (binder != managerBinder || !isShowingDevice(computer) || !hasDirectConnection(detailComputer) ||
+                            !request.ready(detailComputer.uuid, detailComputer.serverCert)) return;
+                    if (detailComputer.runningGameId != 0 && desktop != null &&
+                            detailComputer.runningGameId != desktop.getAppId()) {
+                        Toast.makeText(this, R.string.linkdesk_invitation_busy, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                }
                 if (!isShowingDevice(computer)) return;
                 if (desktop == null) {
                     Toast.makeText(this, R.string.linkdesk_desktop_missing, Toast.LENGTH_LONG).show();
-                    performDirectAction(DirectAction.APPS, detailComputer);
+                    // The apps list normally launches with controls enabled.
+                    if (!watchOnly && request == null) performDirectAction(DirectAction.APPS, detailComputer);
                 } else {
-                    startRemoteStream(desktop, detailComputer, binder);
+                    startRemoteStream(desktop, detailComputer, binder, watchOnly);
                 }
             });
         }, "LinkDesk Desktop lookup").start();
@@ -1305,8 +1441,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         UiHelper.showDecoderCrashDialog(this);
 
         inForeground = true;
-        nextPresenceCheck = 0;
-        presenceMisses = 0;
+        resumed = true;
+        presence.refresh();
         directHandler.removeCallbacks(directRefresh);
         directHandler.postDelayed(directRefresh, 1000);
         if (restoreDesktop()) return;
@@ -1321,6 +1457,11 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         super.onPause();
 
         inForeground = false;
+        resumed = false;
+        pendingScan = null;
+        cancelUserInvitation();
+        if (invitationLaunch != null) invitationLaunch.cancel();
+        invitationLaunch = null;
         directHandler.removeCallbacks(hideNearby);
         if (nearbyUntil != 0) hideNearby.run();
         directNetworkRevision++;
@@ -1411,6 +1552,12 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             Toast.makeText(PcView.this, getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
             return;
         }
+        // A device card or context menu is not authority to re-pair an
+        // untrusted desktop. The invitation path verifies it separately.
+        if (LinkDeskDirect.ADDRESS.equals(computer.activeAddress.address)) {
+            Toast.makeText(this, R.string.linkdesk_direct_secure_failed, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (managerBinder == null) {
             Toast.makeText(PcView.this, getResources().getString(R.string.error_manager_not_running), Toast.LENGTH_LONG).show();
             return;
@@ -1429,7 +1576,11 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                     // Stop updates and wait while pairing
                     stopComputerUpdates(true);
 
-                    httpConn = new NvHTTP(ServerHelper.getCurrentAddressFromComputer(computer),
+                    ComputerDetails.AddressTuple target = ServerHelper.getCurrentAddressFromComputer(computer);
+                    if (LinkDeskDirect.ADDRESS.equals(target.address)) {
+                        throw new IOException(getString(R.string.linkdesk_direct_secure_failed));
+                    }
+                    httpConn = new NvHTTP(target,
                             computer.httpsPort, managerBinder.getUniqueId(), computer.serverCert,
                             PlatformBinding.getCryptoProvider(PcView.this));
                     if (httpConn.getPairState() == PairState.PAIRED) {
@@ -1438,16 +1589,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                         success = true;
                     }
                     else {
-                        boolean directPairing = LinkDeskDirect.isConnected() &&
-                                LinkDeskDirect.ADDRESS.equals(computer.activeAddress.address);
-                        // A long random invitation has already authenticated the direct peer.
-                        final String pinStr = directPairing ? "0000" : PairingManager.generatePinString();
-
-                        if (!directPairing) {
-                            Dialog.displayDialog(PcView.this, getResources().getString(R.string.pair_pairing_title),
-                                    getResources().getString(R.string.pair_pairing_msg)+" "+pinStr+"\n\n"+
-                                    getResources().getString(R.string.pair_pairing_help), false);
-                        }
+                        final String pinStr = PairingManager.generatePinString();
+                        Dialog.displayDialog(PcView.this, getResources().getString(R.string.pair_pairing_title),
+                                getResources().getString(R.string.pair_pairing_msg)+" "+pinStr+"\n\n"+
+                                getResources().getString(R.string.pair_pairing_help), false);
 
                         PairingManager pm = httpConn.getPairingManager();
 
@@ -1472,10 +1617,12 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                             success = true;
 
                             // Pin this certificate for later HTTPS use
-                            managerBinder.getComputer(computer.uuid).serverCert = pm.getPairedCert();
-                            if (computer.activeAddress != null && LinkDeskDirect.ADDRESS.equals(computer.activeAddress.address)) {
-                                LinkDeskDirect.remember(PcView.this, computer.uuid, LinkDeskDirect.currentCode());
+                            ComputerDetails pairedComputer = managerBinder.getComputer(computer.uuid);
+                            if (pairedComputer == null || !target.equals(pairedComputer.activeAddress)) {
+                                success = false;
+                                throw new IOException(getString(R.string.pair_pc_offline));
                             }
+                            pairedComputer.serverCert = pm.getPairedCert();
 
                             // Invalidate reachability information after pairing to force
                             // a refresh before reading pair state again
@@ -1671,7 +1818,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                     return true;
                 }
 
-                startRemoteStream(new NvApp("app", computer.details.runningGameId, false), computer.details, managerBinder);
+                startRemoteStream(new NvApp("app", computer.details.runningGameId, false), computer.details, managerBinder, false);
                 return true;
 
             case QUIT_ID:
@@ -1709,6 +1856,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     
     private void removeComputer(ComputerDetails details) {
         LinkDeskDirect.forget(this, details.uuid);
+        presence.forget(details.uuid);
         managerBinder.removeComputer(details);
         if (details.uuid.equals(directStatusUuid)) setDirectStatus(null, 0);
 

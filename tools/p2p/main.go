@@ -116,7 +116,7 @@ func run() error {
 		return errors.New("invalidRole")
 	}
 	host := os.Args[1] != "client"
-	files := filePermissions{}
+	files := filePermissions{voice: &desktopVoice{host: host, emit: report}}
 	if host {
 		files.clipboard = &clipboardShare{}
 		files.folder = &folderShare{}
@@ -167,6 +167,10 @@ func run() error {
 		input := bufio.NewScanner(os.Stdin)
 		input.Buffer(make([]byte, 4096), max(maxCode+64, base64.StdEncoding.EncodedLen(maxClipboard)+64))
 		for input.Scan() {
+			if command, ok := strings.CutPrefix(input.Text(), "voice "); ok {
+				files.voice.command(command)
+				continue
+			}
 			if command, clipboard := strings.CutPrefix(input.Text(), clipboardCommand); clipboard && files.clipboard != nil {
 				if generation, ok := files.clipboard.update(command); ok {
 					report("clipboardUpdated", generation)

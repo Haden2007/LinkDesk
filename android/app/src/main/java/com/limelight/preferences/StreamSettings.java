@@ -9,7 +9,6 @@ import android.media.MediaCodecInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.os.Handler;
 import android.os.Vibrator;
 import android.preference.CheckBoxPreference;
@@ -27,7 +26,6 @@ import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
-import android.widget.EditText;
 
 import com.limelight.LimeLog;
 import com.limelight.PcView;
@@ -234,43 +232,7 @@ public class StreamSettings extends Activity {
         }
 
         private void showCustomResolution(ListPreference preference) {
-            Activity activity = getActivity();
-            View form = activity.getLayoutInflater().inflate(R.layout.linkdesk_custom_resolution, null);
-            EditText width = form.findViewById(R.id.linkdeskResolutionWidth);
-            EditText height = form.findViewById(R.id.linkdeskResolutionHeight);
-            String current = preference.getValue();
-            width.setText(Integer.toString(PreferenceConfiguration.getWidthFromResolutionString(current)));
-            height.setText(Integer.toString(PreferenceConfiguration.getHeightFromResolutionString(current)));
-            AlertDialog dialog = new AlertDialog.Builder(activity)
-                    .setTitle(R.string.linkdesk_settings_custom_resolution)
-                    .setView(form)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .create();
-            dialog.show();
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-                int w = parseDimension(width);
-                int h = parseDimension(height);
-                boolean validWidth = w >= 320 && w <= 4096 && w % 2 == 0;
-                boolean validHeight = h >= 240 && h <= 4096 && h % 2 == 0;
-                if (!validWidth || !validHeight) {
-                    (!validWidth ? width : height).setError(getString(R.string.linkdesk_settings_resolution_error));
-                    return;
-                }
-                String value = w + "x" + h;
-                if (!value.equals(current)) {
-                    preference.setValue(value);
-                }
-                dialog.dismiss();
-            });
-        }
-
-        private int parseDimension(EditText field) {
-            try {
-                return Integer.parseInt(field.getText().toString().trim());
-            } catch (NumberFormatException invalid) {
-                return 0;
-            }
+            ResolutionDialog.show(getActivity(), preference.getValue(), preference::setValue);
         }
 
         private void removeUnsupported1600p(String fallback) {

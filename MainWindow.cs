@@ -17,8 +17,15 @@ internal sealed partial class MainWindow : Form
     private readonly Label selectedAddress = Note("");
     private readonly Label deviceCount = Note("");
     private readonly Label localStatus = Note("");
+    private int hostCheckVersion;
+    private bool? hostReady;
+    private string? hostServiceNotice;
+    private readonly InvitationRecovery receiver = new();
+    private Action? updateInvitationTray;
+    private bool changingHost;
     private readonly Button wakeButton;
     private readonly Button connectButton;
+    private readonly Button watchButton;
     private readonly Button checkButton;
     private readonly RelayConnections relay;
     private LocalSettings settings = new();
@@ -90,6 +97,7 @@ internal sealed partial class MainWindow : Form
             }
         };
         connectButton = Action(T("进入桌面"), OpenRemoteDesktop, primary: true);
+        watchButton = Action(T("仅观看"), () => { if (Selected is { } device) OpenDesktop(device, viewOnly: true); });
         wakeButton = Action(T("唤醒"), async () => await Wake());
         checkButton = Action(T("检测连接"), async () => await CheckConnection());
         BuildWorkspace();
@@ -120,6 +128,7 @@ internal sealed partial class MainWindow : Form
             {
                 if (IsDisposed || Disposing) return;
                 presenceTimer.Start();
+                RefreshHostStatus();
                 RestoreSavedDirectReceiver();
                 _ = RefreshDeviceStatusAsync();
             });
@@ -131,14 +140,22 @@ internal sealed partial class MainWindow : Form
             lastState = WindowState;
             QueueWindowRepaint();
         };
-        VisibleChanged += (_, _) => QueueWindowRepaint();
+        VisibleChanged += (_, _) =>
+        {
+            QueueWindowRepaint();
+            if (Visible && presenceTimer.Enabled) RefreshHostStatus();
+        };
         ResizeEnd += (_, _) => QueueWindowRepaint();
         DpiChanged += (_, _) =>
         {
             if (initialLayoutReady) BeginInvoke(UpdateDeviceDirectory);
             QueueWindowRepaint();
         };
-        presenceTimer.Tick += (_, _) => _ = RefreshDeviceStatusAsync();
+        presenceTimer.Tick += (_, _) =>
+        {
+            if (Visible && WindowState != FormWindowState.Minimized) RefreshHostStatus();
+            _ = RefreshDeviceStatusAsync();
+        };
         networkSettled.Tick += (_, _) =>
         {
             networkSettled.Stop();
@@ -196,13 +213,13 @@ internal sealed partial class MainWindow : Form
 
     private static Label Heading(string text, float size = 13) => new()
     {
-        Text = text, AutoSize = true, Font = new Font("Microsoft YaHei UI", size, FontStyle.Bold), ForeColor = Ink,
+        Text = text, UseMnemonic = false, AutoSize = true, Font = new Font("Microsoft YaHei UI", size, FontStyle.Bold), ForeColor = Ink,
         MaximumSize = new Size(680, 0), Margin = new Padding(0, 0, 0, 10)
     };
 
     private static Label Note(string text) => new()
     {
-        Text = text, AutoSize = true, ForeColor = Muted, MaximumSize = new Size(640, 0), Margin = new Padding(0, 0, 0, 8)
+        Text = text, UseMnemonic = false, AutoSize = true, ForeColor = Muted, MaximumSize = new Size(640, 0), Margin = new Padding(0, 0, 0, 8)
     };
 
     private static FlowLayoutPanel Stack(params Control[] controls)
@@ -274,7 +291,7 @@ internal sealed partial class MainWindow : Form
         selectedAddress.Text = selected is null ? T("未检测") : DeviceStatus(selected);
         selectedAddress.BackColor = Tint;
         selectedAddress.ForeColor = Muted;
-        connectButton.Enabled = checkButton.Enabled = selected is not null;
+        connectButton.Enabled = watchButton.Enabled = checkButton.Enabled = selected is not null;
         wakeButton.Enabled = selected is not null && selected.Mac.Length > 0;
     }
 
@@ -309,8 +326,13 @@ internal sealed partial class MainWindow : Form
 
     private void OpenRemoteDesktop()
     {
-        if (Selected is { DirectId: not null } fixedDevice) ShowDirect(saved: fixedDevice);
-        else if (Selected is { } entry) Connect(entry with { App = "Desktop" });
+        if (Selected is { } device) OpenDesktop(device, viewOnly: false);
+    }
+
+    private void OpenDesktop(RemoteDevice device, bool viewOnly)
+    {
+        if (device.DirectId.HasValue) ShowDirect(saved: device, watchOnly: viewOnly);
+        else Connect(device with { App = "Desktop" }, viewOnly);
     }
 
     private void RememberDirectDevice(Guid id, string name, string code)
@@ -384,21 +406,23 @@ internal sealed partial class MainWindow : Form
         if (Selected == device) selectedAddress.Text = DeviceStatus(device);
     }
 
-    private void Connect(RemoteDevice entry)
+    private void Connect(RemoteDevice entry, bool viewOnly)
     {
         if (presetBox.SelectedItem is StreamPreset preset &&
-            Launch(RemoteConnections.StreamArguments(entry, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate)))
-            state.Text = F("正在连接 {0}。", entry.Name);
+            Launch(RemoteConnections.StreamArguments(entry, preset, desktopMouse.Checked, playAudioOnHost.Checked, settings.AdaptiveRate, viewOnly)))
+            state.Text = F(viewOnly ? "正在以仅观看模式连接 {0}。" : "正在连接 {0}。", entry.Name);
     }
 
     private bool Launch(params string[] args)
     {
+        if (Exiting) return false;
         var path = RemoteConnections.FindStreamer();
         if (path is null)
         {
             state.Text = T("缺少串流组件。请运行完整的 LinkDesk 安装包。");
             return false;
         }
+        revokeAgentAccess?.Invoke();
         RemoteConnections.LaunchStreamer(path, args);
         return true;
     }
@@ -439,46 +463,108 @@ internal sealed partial class MainWindow : Form
         }
     }
 
+    private void RenderHostStatus()
+    {
+        if (IsDisposed || Disposing) return;
+        updateInvitationTray?.Invoke();
+        if (changingHost) return;
+        var status = receiver.Describe(hostServiceNotice, hostReady);
+        localStatus.ForeColor = status.Ready ? Accent : Muted;
+        if (localStatus.Text != status.Text) localStatus.Text = status.Text;
+    }
+
     private void RefreshHostStatus()
     {
+        if (changingHost || IsDisposed || Disposing) return;
+        int version = ++hostCheckVersion;
         try
         {
             var service = RemoteConnections.GetHostServiceStatus();
             UpdateAssistanceToggle(service);
-            localStatus.ForeColor = service == ServiceControllerStatus.Running ? Accent : Muted;
-            localStatus.Text = service switch
+            if (service == ServiceControllerStatus.Running)
             {
-                ServiceControllerStatus.Running => T("可以接收连接"),
+                hostServiceNotice = null;
+                RenderHostStatus();
+                if (IsHandleCreated && Visible) _ = CheckHostReadinessAsync(version);
+                return;
+            }
+            hostReady = null;
+            hostServiceNotice = service switch
+            {
                 ServiceControllerStatus.Stopped => T("已暂停接收连接"),
                 null => T("被控服务未安装"),
                 _ => T("被控服务正在切换")
             };
         }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            localStatus.Text = T("无法读取被控服务状态。");
-            localStatus.ForeColor = Muted;
+            hostReady = null;
+            hostServiceNotice = T("无法读取被控服务状态。");
             UpdateAssistanceToggle(null);
         }
+        RenderHostStatus();
+    }
+
+    private async Task CheckHostReadinessAsync(int version)
+    {
+        var token = presenceLifetime.Token;
+        try
+        {
+            // The service wrapper starts before the encoder and RTSP sockets.
+            // Keep the last result on screen during a background refresh.
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                if (attempt > 0) await Task.Delay(1000, token);
+                if (token.IsCancellationRequested || version != hostCheckVersion || !Visible) return;
+                var ready = await Task.Run(HostRoute.IsReady, token);
+                if (token.IsCancellationRequested || version != hostCheckVersion || !Visible) return;
+                if (ready || attempt == 4 || hostReady == true)
+                {
+                    hostReady = ready;
+                    RenderHostStatus();
+                }
+                if (ready) return;
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private async Task ChangeHostState(bool start)
     {
-        if (!start && MessageBox.Show(this, T("停止被控服务会断开正在进行的连接。是否继续？"), Text,
+        if (changingHost || ClosingAccess) return;
+        if (!start && MessageBox.Show(this, T("停止被控将断开接收中的连接、结束语音并撤销 AI 授权。已配对设备会保留。是否继续？"), Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        if (ClosingAccess) return;
 
+        changingHost = true;
+        hostCheckVersion++;
+        hostReady = null;
         if (acceptAssistance is not null) acceptAssistance.Enabled = false;
         localStatus.Text = start ? T("正在启动被控服务…") : T("正在停止被控服务…");
         try
         {
-            if (!start) irohInvitation?.Close();
-            await RemoteConnections.SetHostServiceRunningAsync(start);
-            if (start && !IsDisposed) RestoreSavedDirectReceiver();
+            if (!start)
+            {
+                pausedByUser = true;
+                receiver.Stop();
+                await StopSessionAccessAsync(exit: false);
+                return;
+            }
+            int generation = sessions.Generation;
+            await sessions.TrackAsync(RemoteConnections.SetHostServiceRunningAsync(true));
+            if (Exiting || !sessions.CanComplete(generation)) return;
+            pausedByUser = false;
+            RestoreSavedDirectReceiver();
         }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or System.ServiceProcess.TimeoutException)
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException or
+            UnauthorizedAccessException or System.ServiceProcess.TimeoutException)
         {
-            state.Text = error.Message;
+            if (!Exiting) state.Text = error.Message;
         }
-        finally { if (!IsDisposed) RefreshHostStatus(); }
+        finally
+        {
+            changingHost = false;
+            if (!IsDisposed) RefreshHostStatus();
+        }
     }
 }

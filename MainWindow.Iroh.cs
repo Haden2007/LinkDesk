@@ -11,6 +11,7 @@ internal sealed partial class MainWindow
 
     private void ShowIrohInvitation()
     {
+        if (ClosingAccess) return;
         if (irohInvitation is { IsDisposed: false } existing)
         {
             existing.Show();
@@ -106,6 +107,7 @@ internal sealed partial class MainWindow
             }
         };
         irohInvitation = dialog;
+        ReceivingControl();
         dialog.Show(this);
     }
 }
