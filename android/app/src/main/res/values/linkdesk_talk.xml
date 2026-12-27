@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="linkdesk_talk_title">Voice only</string>
-    <string name="linkdesk_talk_intro">On the PC, open Invite → Voice and microphone and allow one call. Call within 5 minutes.</string>
+    <string name="linkdesk_talk_intro">With an updated PC, reconnect using your saved paired code to call without repeated approval. If unpaired, allow one call on the PC under Invite → Voice and microphone, then call within 5 minutes.</string>
     <string name="linkdesk_talk_note">No screen sharing or remote control. Leaving this screen ends the call. Only share the reusable remote access code with trusted people.</string>
     <string name="linkdesk_talk_input">Microphone</string>
     <string name="linkdesk_talk_output">Speaker</string>
@@ -11,6 +11,7 @@
     <string name="linkdesk_talk_earpiece">Earpiece</string>
     <string name="linkdesk_talk_other">External device</string>
     <string name="linkdesk_talk_route_error">Selected device unavailable. Check your audio devices and try again.</string>
+    <string name="linkdesk_talk_route_restored">%1$s unavailable. Trying %2$s without ending the call.</string>
     <string name="linkdesk_talk_mute">Mute</string>
     <string name="linkdesk_talk_unmute">Unmute</string>
     <string name="linkdesk_talk_muted">Muted · Your voice is not being sent</string>

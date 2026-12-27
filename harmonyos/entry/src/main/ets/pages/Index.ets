@@ -75,6 +75,7 @@ struct HostMenuDialog {
   hostTitle: string = '';
   onOpen: () => void = () => {};
   onWatch: () => void = () => {};
+  onTalk?: () => void;
   onTest: () => void = () => {};
   onDelete: () => void = () => {};
   onDetails: () => void = () => {};
@@ -102,6 +103,14 @@ struct HostMenuDialog {
         if (this.controller !== undefined) { this.controller.close(); }
         this.onWatch();
       })
+      if (this.onTalk !== undefined) {
+        Button('仅语音').fontSize(16).fontColor($r('app.color.app_primary'))
+          .width('100%').height(46).borderRadius(14).backgroundColor($r('app.color.app_button_bg'))
+          .onClick(() => {
+            this.controller?.close();
+            this.onTalk?.();
+          })
+      }
       Row() {
         Text('测试网络连接').fontSize(16).fontColor($r('app.color.dialog_text'))
       }
@@ -1321,6 +1330,40 @@ struct Index {
     PageTransitionExit({ duration: 0, curve: Curve.Linear })
   }
 
+  private async openTalk(code: string): Promise<void> {
+    if (!code.startsWith('LD-F-') || this.fileBusy || this.checkingAddress || this.openingHost ||
+      this.directConfirming || this.guestConnection || this.bridge.pendingTalk) {
+      promptAction.showToast({ message: '请使用普通固定连接码，并先完成当前操作。' });
+      return;
+    }
+    if (this.directActive && this.directCode !== code) {
+      promptAction.showToast({ message: '请先断开当前直连。' });
+      return;
+    }
+    this.bridge.pendingTalk = code;
+    const paused = this.autoDirectPaused;
+    try {
+      if (this.directActive) {
+        this.disconnectByUser();
+        for (let i = 0; i < 50 && this.directActive && this.pageVisible; i++) {
+          await new Promise<void>((resolve) => { setTimeout(resolve, 100); });
+        }
+      }
+      if (!this.pageVisible || this.directActive || this.bridge.pendingTalk !== code) {
+        this.bridge.pendingTalk = '';
+        if (this.pageVisible) { promptAction.showToast({ message: '正在释放上次连接，请稍后重试。' }); }
+        return;
+      }
+      this.manualAddress = '';
+      await router.pushUrl({ url: 'pages/TalkPage' });
+    } catch (error) {
+      this.bridge.pendingTalk = '';
+      promptAction.showToast({ message: '无法打开语音通话。' });
+    } finally {
+      this.autoDirectPaused = paused;
+    }
+  }
+
   private openHostMenu(host: HostEntry): void {
     const epoch = this.directEpoch;
     const address = host.address;
@@ -1339,6 +1382,9 @@ struct Index {
         onWatch: () => {
           if (current()) { this.onHostClick(host, true); }
         },
+        onTalk: this.usesFixedInvitation(host) ? () => {
+          if (current() && this.usesFixedInvitation(host)) { this.openTalk(HostStore.directRoute()[1]); }
+        } : undefined,
         onTest: () => {
           if (current()) { this.testHost(host); }
         },
@@ -1660,6 +1706,13 @@ struct Index {
         .backgroundColor($r('app.color.app_primary'))
         .enabled(this.manualAddress.trim().length > 0 && !this.checkingAddress)
         .onClick(() => { this.addManualHost(true); })
+      if (!this.temporaryChoice && !this.guestConnection && (this.manualAddress.trim().startsWith('LD-F-') ||
+        (!this.manualAddress.trim() && HostStore.directRoute()[1]?.startsWith('LD-F-')))) {
+        Button(this.manualAddress.trim() ? '仅语音' : '与已配对电脑通话')
+          .width('100%').height(44).borderRadius(14).fontColor($r('app.color.app_primary'))
+          .backgroundColor($r('app.color.app_button_bg'))
+          .onClick(() => { this.openTalk(this.manualAddress.trim() || HostStore.directRoute()[1]); })
+      }
       if (this.directMessage.length > 0) {
         Text(this.directMessage).fontSize(14).fontColor($r('app.color.app_text_dim'))
       }

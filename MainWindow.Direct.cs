@@ -843,7 +843,7 @@ internal sealed partial class MainWindow
                 session = DirectConnection.Open(host, sharedFile, uploadDestination, savingInvitation,
                     useIroh: !host && DirectConnection.IsIrohCode(input.Text.Trim()), talkOnly: talkOnly);
                 if (host) pausedByUser = false;
-                if (!viewOnly) voice?.Attach(session);
+                voice?.Attach(session, talkOnly: viewOnly || talkOnly);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or
                 System.Runtime.InteropServices.ExternalException or InvalidOperationException or System.ServiceProcess.TimeoutException)
@@ -891,6 +891,22 @@ internal sealed partial class MainWindow
                 if (!DirectConnection.IsSignaledCode(codeToSend))
                     throw new InvalidOperationException(T("请粘贴完整的 LinkDesk 连接码。"));
                 fixedCode = DirectConnection.IsFixedCode(codeToSend) ? codeToSend : "";
+                if (talkOnly && fixedCode.Length > 0)
+                {
+                    // Voice-only never queries the streaming server. Match the
+                    // locally saved invitation or leave one-time access intact.
+                    foreach (var device in settings.Devices)
+                    {
+                        if (device.DirectId is not Guid id) continue;
+                        try
+                        {
+                            if (DirectConnection.ReadInvitation(device) != fixedCode) continue;
+                            voice?.SetProfile(DirectConnection.ProfilePath(id));
+                            break;
+                        }
+                        catch (InvalidOperationException) { }
+                    }
+                }
                 connectingQueueKey = current.IsIroh || viewOnly || talkOnly ? null : DirectTransferQueue.InvitationKey(codeToSend);
                 await current.SendAsync(codeToSend);
                 await FinishAsync(current);
@@ -940,6 +956,7 @@ internal sealed partial class MainWindow
             if (requested is not null && hostInfo?.Id != requested.DirectId)
                 throw new InvalidOperationException(T("未能确认已保存电脑的身份，请检查被控服务和邀请。"));
             profile = hostInfo?.Directory;
+            voice?.SetProfile(profile);
             peerName = hostInfo?.Name ?? "";
             peerId = hostInfo?.Id;
             SetActiveComputer(peerId);
@@ -972,8 +989,10 @@ internal sealed partial class MainWindow
                 var (state, value) = await current.ReadAsync(lifetimeToken);
                 if (!ReferenceEquals(current, session)) return;
                 if (state == "closed") throw new InvalidOperationException(T("UDP 直连已断开。"));
-                if (viewOnly) continue;
                 if (voice?.Handle(state, value) == true) continue;
+                // A viewer may opt into a separately authorized two-way
+                // call. Never process file, folder or clipboard events here.
+                if (viewOnly) continue;
                 if (UpdateFolderStatus(state, value)) continue;
                 if (UpdateClipboardStatus(state, value)) continue;
                 if (state == "fileReceived")
@@ -1298,7 +1317,7 @@ internal sealed partial class MainWindow
             copyReceivedClipboard.Visible = receivedClipboardText is not null;
             bool hasOutput = incoming && session is not null && DirectConnection.IsSignaledCode(output.Text);
             copyActions.Visible = hasOutput;
-            secondary.Visible = incoming || (connected && !viewOnly && session is { IsIroh: false });
+            secondary.Visible = incoming || (connected && session is { IsIroh: false });
             tools.Visible = incoming && !talkOnly;
             voice.Refresh(connected);
             output.Visible = hasOutput && revealCode;

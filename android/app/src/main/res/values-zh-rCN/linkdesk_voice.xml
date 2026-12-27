@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="linkdesk_voice_title">语音与麦克风</string>
-    <string name="linkdesk_voice_requirements">连接前，先在电脑邀请窗口允许一次语音通话或远程麦克风。授权仅对 5 分钟内的下一次直连有效。</string>
+    <string name="linkdesk_voice_requirements">与新版电脑配对后重新连接，通话和远程麦克风无需逐次确认。未配对时，请在电脑邀请窗口允许一次对应功能，5 分钟内重新连接。</string>
     <string name="linkdesk_voice_talk">发起语音通话</string>
-    <string name="linkdesk_voice_talk_note">接通后自动暂停电脑声音，挂断后恢复。通话中可手动打开「电脑声音」。</string>
+    <string name="linkdesk_voice_talk_note">通话不会改变「电脑声音」开关。两路声音同时播放时，会尝试消除电脑声音中的重复人声。</string>
     <string name="linkdesk_voice_microphone">开启远程麦克风</string>
     <string name="linkdesk_voice_mic_note">把本机麦克风单向传给电脑。请在电脑应用中选择对应的虚拟麦克风。</string>
-    <string name="linkdesk_voice_policy">电脑接受后才会启用麦克风。LinkDesk 不保存录音。切到后台、断开连接或切换到仅观看时会自动停止。</string>
-    <string name="linkdesk_voice_view_only">仅观看时不能使用麦克风。</string>
+    <string name="linkdesk_voice_policy">主动发起并通过电脑验证后才会启用麦克风。LinkDesk 不保存录音。切到后台或断开连接时会停止。仅观看可通话，不能共享远程麦克风。</string>
+    <string name="linkdesk_voice_view_only">仅观看可通话，远程麦克风已禁用。已配对设备重连后无需逐次确认，未配对请先在电脑上允许一次通话。</string>
     <string name="linkdesk_voice_direct_required">请先通过 LinkDesk 连接码或二维码与电脑直连。</string>
     <string name="linkdesk_voice_waiting">等待电脑 · 取消</string>
     <string name="linkdesk_voice_call_active">通话中 · 挂断</string>
     <string name="linkdesk_voice_mic_active">麦克风已共享 · 停止</string>
     <string name="linkdesk_voice_call_state">正在通话，仅播放通话声音。</string>
-    <string name="linkdesk_voice_mixed_state">正在同时播放通话和电脑声音。如有回音，请关闭「电脑声音」。</string>
+    <string name="linkdesk_voice_mixed_state">通话中 · 电脑声音已开启，正在抑制重复人声。</string>
     <string name="linkdesk_voice_mic_state">本机麦克风正在向电脑传送声音。</string>
     <string name="linkdesk_voice_wait_state">正在等待电脑确认，麦克风尚未开启。</string>
     <string name="linkdesk_voice_hang_up">挂断通话</string>
@@ -21,7 +21,7 @@
     <string name="linkdesk_voice_cancel">取消请求</string>
     <string name="linkdesk_voice_ended">语音连接已结束。</string>
     <string name="linkdesk_voice_permission">需要麦克风权限。请在系统应用设置中允许后重试。</string>
-    <string name="linkdesk_voice_denied">电脑未授权此模式。请在电脑邀请窗口允许后重新连接。</string>
+    <string name="linkdesk_voice_denied">电脑未授权此模式。请确认配对后重新连接，或在电脑邀请窗口允许一次。</string>
     <string name="linkdesk_voice_failed">语音连接失败，请检查直连状态和电脑端 LinkDesk 版本。</string>
     <string name="linkdesk_voice_busy">电脑正在使用其他语音连接。</string>
     <string name="linkdesk_voice_no_device">请检查电脑上的麦克风和扬声器是否可用。</string>

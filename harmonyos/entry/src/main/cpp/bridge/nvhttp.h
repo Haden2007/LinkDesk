@@ -6,6 +6,7 @@
 #include <mbedtls/x509_crt.h>
 
 #include <string>
+#include <array>
 #include <vector>
 
 namespace nvhttp {
@@ -16,6 +17,8 @@ bool EnsureClientCert(std::string* errOut);
 mbedtls_x509_crt* ClientCrt();
 mbedtls_pk_context* ClientKey();
 bool VerifyPairedHost(const std::string& host, const mbedtls_ssl_context* ssl);
+std::vector<unsigned char> VoiceProof(const std::array<unsigned char, 32>& challenge,
+                                      bool talkOnly, const std::string& pairedIdentity);
 
 struct HostInfo {
     bool online = false;

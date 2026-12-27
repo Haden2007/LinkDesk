@@ -15,14 +15,19 @@ internal static class VoiceChecks
     {
         public string Route => "Memory only";
         public bool HasMicrophone { get; init; } = true;
+        public VoiceDevices Devices { get; init; } = VoiceDevices.Default;
+        public Task Ready { get; init; } = Task.CompletedTask;
         public bool Running, Closed, Muted;
+        public int CaptureStarts;
         public int Frames;
         public Action<byte[]>? Push;
         public Action? Fail;
         public bool FailStart, FailMute, InterruptStart, InterruptMute, FailEnqueue;
-        public void Start(Action<byte[]> send, Action failed)
+        public void Start(Action<byte[]> send, Action failed, bool startMuted = false)
         {
             Verify(!Closed && !Running);
+            Muted = startMuted;
+            if (HasMicrophone && !startMuted) CaptureStarts++;
             Push=send;
             Fail=failed;
             if (FailStart) throw new InvalidOperationException();
@@ -32,6 +37,7 @@ internal static class VoiceChecks
         public void SetMuted(bool muted)
         {
             if (FailMute) throw new InvalidOperationException();
+            if (!muted && Muted) CaptureStarts++;
             Muted=muted;
             if (muted) Push?.Invoke(new byte[640]); // callback racing device shutdown
             if (InterruptMute) Fail!();
@@ -315,6 +321,133 @@ internal static class VoiceChecks
     private sealed class Immediate : SynchronizationContext
     {
         public override void Post(SendOrPostCallback d,object? state) => d(state);
+    }
+
+    private static void SwitchCallDevices(bool host, bool restricted)
+    {
+        var commands = new List<string>();
+        var first = new Fake();
+        Fake? next = null;
+        int selections = 0;
+        var alternate = new VoiceDevices("input-2", "output-2");
+        using var voice = new VoiceController(host, message => { commands.Add(message); return Task.CompletedTask; },
+            () => {}, (_, _) => first, talkOnly: restricted, prepareCall: devices =>
+            {
+                selections++;
+                return next ?? throw new InvalidOperationException("private endpoint details");
+            });
+        if (!host) voice.Connected(true);
+        string? Switch() => voice.SwitchDevicesAsync(alternate, voice.Revision).GetAwaiter().GetResult();
+        Verify(Switch() != null && selections == 0);
+        int clicks = 0;
+        var panel = new MainWindow.VoiceButtons(host, voice.Start, action => action());
+        var floating = new MainWindow.VoiceButtons(chooseDevices: v => { if (v == voice) clicks++; });
+        Button[] buttons = [panel.Talk!, panel.Microphone!, panel.End, panel.Confirm, panel.Mute,
+            floating.End, floating.Confirm, floating.Mute, floating.Devices!];
+        try
+        {
+            panel.Update(voice);
+            floating.Update(voice);
+            Verify(panel.Talk!.Visible && panel.Microphone!.Visible == !restricted && !floating.Devices!.Visible);
+            if (restricted)
+            {
+                panel.Microphone!.PerformClick();
+                voice.Start(VoiceMode.Microphone);
+                Verify(commands.Count == 0 && !voice.Busy && !voice.CanStartMicrophone);
+            }
+            panel.Talk.PerformClick();
+            Verify(commands.Single() == (host ? "voice arm:1" : "voice dial:1"));
+            if (host) { voice.Handle("voiceArmed", "1"); voice.Connected(true); }
+            voice.Handle("voiceOffer", "1:1");
+            Verify(Switch() != null && selections == 0);
+            voice.Handle("voiceReady", "1:1");
+            int revision = voice.Revision;
+            Verify(voice.Live && voice.Devices == VoiceDevices.Default);
+            floating.Update(voice);
+            floating.Devices!.PerformClick();
+            Verify(clicks == 1 && !floating.Devices.IsHandleCreated);
+            var before = commands.Count;
+            Verify(Switch() is { } error && !error.Contains("private") && !first.Closed);
+            foreach (var bad in new Fake[] {
+                new() {Devices = alternate, FailStart = true},
+                new() {Devices = alternate, InterruptStart = true},
+                new() {Devices = alternate, Ready = Task.FromException(new IOException("private"))},
+                new() {Devices = alternate, HasMicrophone = false}, new()
+            })
+            {
+                next = bad;
+                Verify(Switch() is { } failure && !failure.Contains("private") && bad.Closed);
+                Verify(first.Running && voice.Live && voice.Revision == revision && commands.Count == before);
+            }
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            next = new Fake { Devices = alternate, Ready = ready.Task };
+            var switchTask = voice.SwitchDevicesAsync(alternate, revision);
+            Verify(!switchTask.IsCompleted && Switch() != null && first.Running);
+            var frame = new byte[640];
+            var payload = "1:" + Convert.ToBase64String(frame);
+            next.Push!(frame);
+            voice.Receive(payload);
+            Verify(commands.Count == before && first.Frames == 1 && next.Frames == 0);
+            ready.SetResult();
+            Verify(switchTask.GetAwaiter().GetResult() == null && first.Closed && next.Running);
+            first.Push!(frame);
+            first.Fail!();
+            voice.Receive(payload);
+            Verify(commands.Count == before && voice.Live && next.Frames == 1 && voice.Devices == alternate);
+            next.Push!(frame);
+            Verify(commands.Count == before + 1 && commands.Last().StartsWith("voice data:1:"));
+            voice.ToggleMute();
+            if (host) { voice.ToggleMute(); Verify(voice.ConfirmingUnmute); }
+            var old = next;
+            next = new Fake { Devices = alternate };
+            Verify(Switch() == null && old.Closed && next.Muted && next.CaptureStarts == 0);
+            Verify(voice.Stage == VoiceStage.Muted && !voice.ConfirmingUnmute && voice.Revision == revision);
+            next.Push!(frame);
+            Verify(commands.Count == before + 1);
+            voice.ToggleMute();
+            if (host) { Verify(next.Muted); voice.ConfirmUnmute(); }
+            Verify(next.CaptureStarts == 1 && voice.Stage == VoiceStage.Active);
+            old = next;
+            foreach (var cancel in new Action[] { voice.CancelDeviceSwitch, voice.ToggleMute, voice.HangUp })
+            {
+                var delayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                next = new Fake { Devices = alternate, Ready = delayed.Task };
+                var pending = voice.SwitchDevicesAsync(alternate, revision);
+                Verify(!pending.IsCompleted);
+                cancel();
+                delayed.SetResult();
+                Verify(pending.GetAwaiter().GetResult() != null && next.Closed);
+                next.Fail!();
+                if (voice.Live) Verify(!old.Closed);
+            }
+            Verify(!voice.Busy && old.Closed && commands.Count == before + 2 && commands.Last() == "voice clear:0");
+            floating.Devices.PerformClick();
+            Verify(clicks == 1);
+            int attempts = selections;
+            Verify(voice.SwitchDevicesAsync(alternate, revision).GetAwaiter().GetResult() != null && attempts == selections);
+        }
+        finally { foreach (var b in buttons) b.Dispose(); }
+    }
+
+    private static void DeviceSwitching()
+    {
+        var previous = SynchronizationContext.Current;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(new Immediate());
+            SwitchCallDevices(true, false);
+            SwitchCallDevices(false, false);
+            SwitchCallDevices(false, true);
+            using var microphone = new VoiceController(false, _ => Task.CompletedTask, () => {},
+                (_, _) => new Fake(), prepareCall: _ => throw new Exception("unexpected route switch"));
+            microphone.Connected(true);
+            microphone.Start(VoiceMode.Microphone);
+            microphone.Handle("voiceOffer", "1:2");
+            microphone.Handle("voiceReady", "1:2");
+            Verify(microphone.Live && microphone.Devices == null);
+            Verify(microphone.SwitchDevicesAsync(VoiceDevices.Default, microphone.Revision).GetAwaiter().GetResult() != null);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
     }
 
     private sealed class Gone : SynchronizationContext
@@ -849,6 +982,7 @@ internal static class VoiceChecks
         Interrupt();
         MalformedAndShutdown();
         MessageFormats();
+        DeviceSwitching();
         LanguageChange();
         SessionShutdown();
         RejectBrokenRoutes();

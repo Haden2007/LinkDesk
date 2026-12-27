@@ -3,6 +3,7 @@ package com.limelight;
 
 import com.limelight.binding.PlatformBinding;
 import com.limelight.binding.audio.AndroidAudioRenderer;
+import com.limelight.binding.audio.VoiceSession;
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardTranslator;
 import com.limelight.binding.input.ScrollAxis;
@@ -763,7 +764,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         createTouchContexts();
         audioRenderer = new AndroidAudioRenderer(this, prefConfig.enableAudioFx);
         audioRenderer.setMuted(!sound.isSelected());
-        voicePanel = new StreamVoicePanel(this);
+        voicePanel = new StreamVoicePanel(this, audioRenderer);
 
         if (prefConfig.onscreenController && !watchOnly) {
             // create virtual onscreen controller
@@ -1468,10 +1469,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void setViewOnly(boolean enabled) {
         conn.setViewOnly(enabled || isHidingOverlays);
         enabled = conn.isViewOnly();
-        if (voicePanel != null) {
-            if (enabled) voicePanel.disconnect();
-            else voicePanel.refresh();
-        }
+        if (voicePanel != null) voicePanel.onAccessChanged();
         if (enabled) {
             streamClipboard.cancel();
             cancelScreenTouches();
@@ -1783,14 +1781,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 directInvitation.equals(LinkDeskDirect.savedCode(this, directPeerUuid)));
     }
 
-    private boolean canUseDirectControls() {
-        return connected && !conn.isViewOnly() && !isHidingOverlays && !isFinishing() && !isDestroyed() &&
+    private boolean hasForegroundTunnel() {
+        return connected && !isHidingOverlays && !isFinishing() && !isDestroyed() &&
                 directInvitation != null && LinkDeskDirect.ownsStream(directTunnel, directPeerUuid);
     }
 
-    int voiceBlockReason() {
-        if (conn.isViewOnly()) return R.string.linkdesk_voice_view_only;
-        if (applyingQuality || !canUseDirectControls()) return R.string.linkdesk_voice_direct_required;
+    private boolean canUseDirectControls() {
+        return hasForegroundTunnel() && !conn.isViewOnly();
+    }
+
+    int voiceBlockReason(int mode) {
+        return voiceBlockReason(mode, !applyingQuality && hasForegroundTunnel(), conn.isViewOnly());
+    }
+
+    static int voiceBlockReason(int mode, boolean live, boolean viewOnly) {
+        if (!live) return R.string.linkdesk_voice_direct_required;
+        if (viewOnly && mode != VoiceSession.TALK)
+            return R.string.linkdesk_voice_view_only;
         return 0;
     }
 

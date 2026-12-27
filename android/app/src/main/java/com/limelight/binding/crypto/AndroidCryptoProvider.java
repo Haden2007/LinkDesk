@@ -215,6 +215,14 @@ public class AndroidCryptoProvider implements LimelightCryptoProvider {
         }
     }
 
+    @Override
+    public PrivateKey getExistingClientPrivateKey() {
+        synchronized (globalCryptoLock) {
+            if (key != null && cert != null) return key;
+            return certFile.isFile() && keyFile.isFile() && loadCertKeyPair() ? key : null;
+        }
+    }
+
     public PrivateKey getClientPrivateKey() {
         // Use a lock here to ensure only one guy will be generating or loading
         // the certificate and key at a time

@@ -3,6 +3,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.NetworkInformation;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 namespace LinkDesk;
@@ -45,16 +47,19 @@ internal static class VoiceTransport
         private readonly ConcurrentQueue<byte[]> frames = new();
         private Action<byte[]>? capture;
         public bool HasMicrophone => microphone;
+        public VoiceDevices Devices { get; init; } = VoiceDevices.Default;
+        public Task Ready => Task.CompletedTask;
         public string Route => "Synthetic memory transport";
         public bool Started, Muted;
         public int Closes;
         public bool Received(byte tag) => frames.Any(data => data.AsSpan().SequenceEqual(Frame(tag)));
         public int Count => frames.Count;
         public void Enqueue(byte[] frame) => frames.Enqueue(frame);
-        public void Start(Action<byte[]> send, Action failed)
+        public void Start(Action<byte[]> send, Action failed, bool startMuted = false)
         {
             if (Started || Closes != 0) throw new Failure("invalid device start");
             capture = send;
+            Muted = startMuted;
             Started = true;
         }
         // Keep the old delegate to model a driver callback racing mute,
@@ -118,6 +123,12 @@ internal static class VoiceTransport
                     var device = new MemoryDevice(!incoming || mode == VoiceMode.Talk);
                     Devices.Add(device);
                     return device;
+                }, prepareCall: selection =>
+                {
+                    if (Unavailable) throw new InvalidOperationException("unavailable synthetic replacement");
+                    var device = new MemoryDevice(true) { Devices = selection };
+                    Devices.Add(device);
+                    return device;
                 });
                 Pipe.OnVoiceFrame = value =>
                 {
@@ -171,7 +182,7 @@ internal static class VoiceTransport
                         Check(ExpectDisconnect, "transport closed during the scenario");
                         break;
                     }
-                    if (state == "voiceOffer")
+                    if (state is "voiceOffer" or "voicePairedOffer")
                     {
                         offerId = int.Parse(value.Split(':')[0]);
                         if (DelayOffer != null)
@@ -291,7 +302,8 @@ internal static class VoiceTransport
             !sink.Device.Received(241) && !sink.Device.Received(242), "late muted frame was delivered");
     }
 
-    private static async Task Session(string helper, string name, VoiceMode grant, Func<Peer, Peer, Task> body)
+    private static async Task Session(string helper, string name, VoiceMode grant, Func<Peer, Peer, Task> body,
+        string? pairedProfile = null)
     {
         scenario = name;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
@@ -299,7 +311,9 @@ internal static class VoiceTransport
         string offer = await host.Pipe.WaitForAsync("offer", timeout.Token);
         Check(offer.StartsWith("LD6P-O-", StringComparison.Ordinal), "manual IPv6 offer required");
         if (grant != VoiceMode.None) await host.Arm(grant);
+        if (pairedProfile != null) host.Voice.SetPairedAccess(true);
         await using var client = new Peer(helper, false, timeout.Token);
+        client.Voice.Profile = pairedProfile;
         await client.Pipe.SendAsync(offer);
         string answer = await client.Pipe.WaitForAsync("answer", timeout.Token);
         Check(answer.StartsWith("LD6P-A-", StringComparison.Ordinal), "manual IPv6 answer required");
@@ -337,11 +351,32 @@ internal static class VoiceTransport
         if (duplex)
         {
             await Transfer(host, client, 63);
+            var replacement = new VoiceDevices("synthetic-input", "synthetic-output");
+            int hostRevision = host.Voice.Revision, clientRevision = client.Voice.Revision;
+            var originalClient = client.Device;
+            client.Unavailable = true;
+            Check(await client.Voice.SwitchDevicesAsync(replacement, clientRevision) != null &&
+                originalClient.Closes == 0 && client.Voice.Live, "failed switch interrupted the call");
+            client.Unavailable = false;
+            await Transfer(host, client, 64);
+            Check(await client.Voice.SwitchDevicesAsync(replacement, clientRevision) == null &&
+                client.Voice.Devices == replacement && originalClient.Closes == 1, "active client switch failed");
+            int sentBefore = client.Sent;
+            originalClient.Push(246);
+            Check(client.Sent == sentBefore, "retired capture still sends to the helper");
+            await Transfer(client, host, 65);
+            await Transfer(host, client, 66);
             // Hold both directions silent beyond the helper's 3 s idle
             // deadline. Only protocol heartbeats can keep this call alive.
             int sent = client.Sent, returned = host.Sent;
             host.Voice.ToggleMute();
             client.Voice.ToggleMute();
+            var originalHost = host.Device;
+            Check(await host.Voice.SwitchDevicesAsync(replacement, hostRevision) == null &&
+                host.Voice.Devices == replacement && originalHost.Closes == 1 && host.Device.Muted,
+                "switching a muted host must not re-enable recording");
+            Check(host.Voice.Revision == hostRevision && client.Voice.Revision == clientRevision,
+                "changing call devices altered the authorization");
             await Task.Delay(3400);
             Check(host.Voice.Stage == VoiceStage.Muted && client.Voice.Stage == VoiceStage.Muted &&
                 host.Sent == returned && client.Sent == sent, "muted call failed to stay alive without media");
@@ -373,6 +408,48 @@ internal static class VoiceTransport
         Check(!host.Voice.Busy && host.Prepared == 1, "one-use grant was reusable");
     }
 
+    private static async Task Paired(string helper)
+    {
+        // Copy only the binary. Never use an installed enrollment or a real profile.
+        var root = Directory.CreateTempSubdirectory("linkdesk-voice-");
+        try
+        {
+            string exe = Path.Combine(root.CreateSubdirectory("direct").FullName, "LinkDeskDirect.exe");
+            File.Copy(helper, exe);
+            var store = Path.Combine(root.CreateSubdirectory("host/config").FullName, "sunshine_state.json");
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest("CN=VoiceTest", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+            var enrollment = new { enabled = "true", cert = cert.ExportCertificatePem() };
+            File.WriteAllText(store, System.Text.Json.JsonSerializer.Serialize(new { root = new { named_devices = new[] { enrollment } } }));
+            var ini = Path.Combine(root.CreateSubdirectory("LinkDesk").FullName, "LinkDesk.ini");
+            void Save(RSA identity) => File.WriteAllText(ini, "[General]\nkey=\"@ByteArray(" +
+                identity.ExportPkcs8PrivateKeyPem().Replace("\n", "\\n") + "\\n)\"\n");
+            Save(key);
+            await Session(exe, "paired voice", VoiceMode.None, async (host, client) =>
+            {
+                Check(host.Prepared == 0 && !host.Voice.Busy, "connecting alone opened audio");
+                scenario = "paired talk";
+                await Live(host, client, VoiceMode.Talk);
+                await Transfer(host, client, 33);
+                client.Voice.HangUp();
+                await Until(() => !host.Voice.Busy, "paired talk did not stop");
+                scenario = "paired remote mic";
+                await Live(host, client, VoiceMode.Microphone);
+                client.Voice.HangUp();
+                await Until(() => !host.Voice.Busy, "paired mic did not stop");
+                using var stranger = RSA.Create(2048);
+                Save(stranger);
+                await Denied(host, client, VoiceMode.Talk);
+                Save(key);
+                File.WriteAllText(store, "{}");
+                await Task.Delay(1100);
+                await Denied(host, client, VoiceMode.Microphone);
+            }, root.FullName);
+        }
+        finally { root.Delete(true); }
+    }
+
     private static async Task RunAll(string helper)
     {
         Check(NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up)
@@ -382,6 +459,7 @@ internal static class VoiceTransport
         Check(!IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
             .Any(ep => ep.Port is 57984 or 57989 or 58010), "a LinkDesk client port is already in use");
 
+        await Paired(helper);
         await Session(helper, "no permission", VoiceMode.None, async (host, client) =>
         {
             host.Voice.Start(VoiceMode.Talk);
@@ -431,7 +509,7 @@ internal static class VoiceTransport
         try
         {
             dispatcher.Run(RunAll(Path.GetFullPath(args[0])));
-            Console.WriteLine($"PASS: {checks} checks, six same-PC IPv6 ICE sessions, memory devices only.");
+            Console.WriteLine($"PASS: {checks} checks, seven same-PC IPv6 ICE sessions, memory devices only.");
             return 0;
         }
         catch (Exception error)

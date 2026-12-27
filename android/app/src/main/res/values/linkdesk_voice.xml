@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="linkdesk_voice_title">Voice and microphone</string>
-    <string name="linkdesk_voice_requirements">On the PC, allow one call or remote microphone in the invitation window. Use that mode on the next direct connection within 5 minutes.</string>
+    <string name="linkdesk_voice_requirements">Reconnect after pairing with an updated PC to call or share your mic without repeated approval. If unpaired, allow the chosen mode once on the PC and reconnect within 5 minutes.</string>
     <string name="linkdesk_voice_talk">Start voice call</string>
-    <string name="linkdesk_voice_talk_note">PC audio pauses when the call connects and returns to its previous setting afterward. You can turn PC audio on during the call.</string>
+    <string name="linkdesk_voice_talk_note">Calls keep your PC audio setting. When both are playing, LinkDesk tries to remove duplicate speech from PC audio.</string>
     <string name="linkdesk_voice_microphone">Share microphone</string>
     <string name="linkdesk_voice_mic_note">Send your microphone to a virtual input on the PC. Select that input in the PC app.</string>
-    <string name="linkdesk_voice_policy">LinkDesk starts the microphone only after the PC accepts. It does not save recordings. Leaving the app, disconnecting, or switching to view only ends sharing.</string>
-    <string name="linkdesk_voice_view_only">The microphone is off in view only.</string>
+    <string name="linkdesk_voice_policy">The mic starts only after you request it and the PC verifies access. LinkDesk does not save recordings. Leaving the app or disconnecting stops audio. View only allows calls but disables microphone forwarding.</string>
+    <string name="linkdesk_voice_view_only">View only allows calls but disables microphone forwarding. Reconnect after pairing for calls without repeated approval. If unpaired, allow one call on the PC first.</string>
     <string name="linkdesk_voice_direct_required">Use a LinkDesk code or QR code to connect directly first.</string>
     <string name="linkdesk_voice_waiting">Waiting for PC · Cancel</string>
     <string name="linkdesk_voice_call_active">On call · Hang up</string>
     <string name="linkdesk_voice_mic_active">Mic shared · Stop</string>
     <string name="linkdesk_voice_call_state">On a call. Only call audio is playing.</string>
-    <string name="linkdesk_voice_mixed_state">Call and PC audio are both on. Turn off PC audio if you hear an echo.</string>
+    <string name="linkdesk_voice_mixed_state">On call with PC audio on · Reducing duplicate speech.</string>
     <string name="linkdesk_voice_mic_state">Your microphone is streaming to the PC.</string>
     <string name="linkdesk_voice_wait_state">Waiting for the PC. Your microphone is still off.</string>
     <string name="linkdesk_voice_hang_up">Hang up</string>
@@ -21,7 +21,7 @@
     <string name="linkdesk_voice_cancel">Cancel request</string>
     <string name="linkdesk_voice_ended">Voice session ended.</string>
     <string name="linkdesk_voice_permission">Microphone access is required. Allow it in Android app settings and try again.</string>
-    <string name="linkdesk_voice_denied">The PC has not authorized this mode. Allow it in the invitation window, then reconnect.</string>
+    <string name="linkdesk_voice_denied">The PC has not authorized this mode. Check pairing and reconnect, or grant one-time access in the invitation window.</string>
     <string name="linkdesk_voice_failed">Voice connection failed. Check the direct connection and update LinkDesk on the PC.</string>
     <string name="linkdesk_voice_busy">The PC is already in another voice session.</string>
     <string name="linkdesk_voice_no_device">Check the microphone and speakers on the PC.</string>

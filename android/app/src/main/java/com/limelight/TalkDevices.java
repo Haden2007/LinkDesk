@@ -8,20 +8,24 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
+import android.os.SystemClock;
 import android.widget.Button;
+import android.widget.Toast;
 
 import com.limelight.binding.audio.AndroidVoiceDevice;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/** Audio-device IDs are ephemeral. Keep preferences local to this dial screen. */
+/** Audio-device IDs are ephemeral. Keep preferences local to this screen. */
 @TargetApi(23)
 final class TalkDevices {
     private final Activity activity;
     private final AudioManager audio;
     private final Button mic, speaker;
     private AudioDeviceInfo input, output;
+    private Live active;
+    private AlertDialog picker;
 
     TalkDevices(Activity activity) {
         this.activity = activity;
@@ -54,7 +58,14 @@ final class TalkDevices {
         List<AudioDeviceInfo> devices = new ArrayList<>();
         devices.add(null);
         int checked = selected == null ? 0 : -1;
-        for (AudioDeviceInfo device : audio.getDevices(source ? AudioManager.GET_DEVICES_INPUTS : AudioManager.GET_DEVICES_OUTPUTS)) {
+        AudioDeviceInfo[] available;
+        try {
+            available = audio.getDevices(source ? AudioManager.GET_DEVICES_INPUTS : AudioManager.GET_DEVICES_OUTPUTS);
+        } catch (RuntimeException unavailable) {
+            Toast.makeText(activity, R.string.linkdesk_talk_route_error, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        for (AudioDeviceInfo device : available) {
             if (device.getType() == AudioDeviceInfo.TYPE_TELEPHONY
                     || device.getType() == AudioDeviceInfo.TYPE_UNKNOWN) continue;
             if (selected != null && selected.getId() == device.getId()) checked = devices.size();
@@ -65,38 +76,70 @@ final class TalkDevices {
             labels[i] = label(devices.get(i));
             if (i > 0) labels[i] += "  ·  " + devices.get(i).getId();
         }
-        new AlertDialog.Builder(activity)
+        picker = new AlertDialog.Builder(activity)
                 .setTitle(source ? R.string.linkdesk_talk_input : R.string.linkdesk_talk_output)
                 .setSingleChoiceItems(labels, checked, (dialog, selection) -> {
-                    if (source) input = devices.get(selection);
-                    else output = devices.get(selection);
+                    AudioDeviceInfo choice = devices.get(selection);
+                    if (source) input = choice;
+                    else output = choice;
+                    if (active != null) (source ? active.micRoute : active.speakerRoute).select(choice);
                     refresh();
                     dialog.dismiss();
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
-    AndroidVoiceDevice.Routing snapshot() {
-        AudioDeviceInfo in = input, out = output;
-        if (in == null && out == null) return null;
-        return new AndroidVoiceDevice.Routing() {
-            @Override public void apply(AudioRecord recorder, AudioTrack player) {
-                if ((in != null && !recorder.setPreferredDevice(in)) ||
-                        (out != null && !player.setPreferredDevice(out))) {
-                    throw new IllegalStateException("Audio route unavailable");
-                }
-            }
+    AndroidVoiceDevice.Routing liveRoute() {
+        active = new Live();
+        return active;
+    }
 
-            @Override public void verify(AudioRecord recorder, AudioTrack player) {
-                // A successful preference request does not guarantee Android chose that route.
-                if ((in != null && !matches(in, recorder.getRoutedDevice())) ||
-                        (out != null && !matches(out, player.getRoutedDevice()))) {
-                    throw new IllegalStateException("Audio route changed");
-                }
-            }
+    void detach() {
+        active = null;
+        if (picker != null) picker.dismiss();
+        picker = null;
+    }
 
-            private boolean matches(AudioDeviceInfo choice, AudioDeviceInfo actual) {
-                return actual == null || choice.getId() == actual.getId();
-            }
-        };
+    private final class Live implements AndroidVoiceDevice.Routing {
+        private final CallDeviceRoute<AudioDeviceInfo> micRoute = new CallDeviceRoute<>(input,
+                (revision, device) -> fallback(true, revision, device));
+        private final CallDeviceRoute<AudioDeviceInfo> speakerRoute = new CallDeviceRoute<>(output,
+                (revision, device) -> fallback(false, revision, device));
+        private CallDeviceRoute.Driver<AudioDeviceInfo> capture, playback;
+
+        private void fallback(boolean source, int revision, AudioDeviceInfo device) {
+            activity.runOnUiThread(() -> {
+                if (active != this || !(source ? micRoute : speakerRoute).isCurrent(revision)) return;
+                if (source) input = device;
+                else output = device;
+                refresh();
+                String kind = activity.getString(source ? R.string.linkdesk_talk_input : R.string.linkdesk_talk_output);
+                Toast.makeText(activity, activity.getString(R.string.linkdesk_talk_route_restored,
+                        kind, label(device)), Toast.LENGTH_LONG).show();
+            });
+        }
+
+        @Override public void apply(AudioRecord recorder, AudioTrack player) {
+            capture = new CallDeviceRoute.Driver<>() {
+                @Override public boolean prefer(AudioDeviceInfo choice) { return recorder.setPreferredDevice(choice); }
+                @Override public boolean matches(AudioDeviceInfo choice) {
+                    AudioDeviceInfo actual = recorder.getRoutedDevice();
+                    return actual != null && actual.getId() == choice.getId();
+                }
+            };
+            playback = new CallDeviceRoute.Driver<>() {
+                @Override public boolean prefer(AudioDeviceInfo choice) { return player.setPreferredDevice(choice); }
+                @Override public boolean matches(AudioDeviceInfo choice) {
+                    AudioDeviceInfo actual = player.getRoutedDevice();
+                    return actual != null && actual.getId() == choice.getId();
+                }
+            };
+            update();
+        }
+
+        @Override public void update() {
+            long now = SystemClock.elapsedRealtime();
+            micRoute.update(capture, now);
+            speakerRoute.update(playback, now);
+        }
     }
 }

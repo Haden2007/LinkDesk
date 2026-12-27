@@ -9,6 +9,15 @@
     <Button android:id="@+id/linkdeskVoiceEnd" style="@style/LinkDeskStreamAction"
         android:background="@drawable/linkdesk_voice_badge" android:gravity="center"
         android:visibility="gone" android:text="@string/linkdesk_voice_hang_up" />
+    <LinearLayout android:id="@+id/linkdeskCallRoutes" android:orientation="vertical"
+        android:visibility="gone" android:layout_width="match_parent" android:layout_height="wrap_content">
+        <Button android:id="@id/talkInput" style="@style/LinkDeskStreamNavigation"
+            android:minHeight="48dp" android:layout_height="wrap_content"
+            android:singleLine="true" android:ellipsize="end" android:text="@string/linkdesk_talk_input" />
+        <Button android:id="@id/talkOutput" style="@style/LinkDeskStreamNavigation"
+            android:minHeight="48dp" android:layout_height="wrap_content"
+            android:singleLine="true" android:ellipsize="end" android:text="@string/linkdesk_talk_output" />
+    </LinearLayout>
     <Button android:id="@+id/linkdeskVoiceTalk" style="@style/LinkDeskStreamAction"
         android:background="@drawable/linkdesk_voice_choice" android:drawablePadding="8dp"
         android:drawableStart="@drawable/linkdesk_voice_call" android:layout_marginTop="8dp"

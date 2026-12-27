@@ -153,6 +153,10 @@ func TestResumeFallsBackToOlderHost(t *testing.T) {
 }
 
 func resumeTestLink(t *testing.T, ctx context.Context, handler func(*quic.Stream)) *quic.Conn {
+	return testStreamLink(t, ctx, func(_ *quic.Conn, s *quic.Stream) { handler(s) })
+}
+
+func testStreamLink(t *testing.T, ctx context.Context, handler func(*quic.Conn, *quic.Stream)) *quic.Conn {
 	t.Helper()
 	cert, pin, err := certificate()
 	if err != nil {
@@ -176,7 +180,7 @@ func resumeTestLink(t *testing.T, ctx context.Context, handler func(*quic.Stream
 			if err != nil {
 				return
 			}
-			handler(stream)
+			handler(server, stream)
 		}
 	}()
 	conn, err := quic.DialAddr(ctx, listener.Addr().String(), &tls.Config{

@@ -1,4 +1,4 @@
-//go:build android || linkdesk_signal_family_test
+//go:build android || openharmony || linkdesk_signal_family_test
 
 package main
 
@@ -10,7 +10,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// Additional local-only JNI states. Never send them in a voice reply.
+// Additional local-only mobile states. Never send them in a voice reply.
 const (
 	talkUnsupported = 7
 	talkFallback    = 8

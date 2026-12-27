@@ -14,6 +14,7 @@ export interface MoonBridgePortTest {
 
 export interface MoonBridgeModule {
   directStart(code: string, temporary?: boolean): number;
+  directTalkStart(code: string, pairedIdentity: string): number;
   directVoice(operation: number, idOrMode: number, muted?: number): number;
   probeFixedInvitation(code: string): Promise<number>;
   resetSignalNetwork(): void;

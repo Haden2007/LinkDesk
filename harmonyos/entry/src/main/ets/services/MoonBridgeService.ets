@@ -36,6 +36,12 @@ export class MoonBridgeService implements VoiceBridge {
   resumeTunnel: ((identity: string, reset: boolean) => boolean) | undefined = undefined;
   directGeneration: number = 0;
   directIroh: boolean = false;
+  // Navigation receives no invitation in its URL or saved router state.
+  pendingTalk: string = '';
+
+  startTalkOnly(code: string, pairedIdentity: string): number {
+    return moonbridge.directTalkStart(code, pairedIdentity);
+  }
 
   directStart(code: string, temporary: boolean = false): number {
     const result = moonbridge.directStart(code, temporary);

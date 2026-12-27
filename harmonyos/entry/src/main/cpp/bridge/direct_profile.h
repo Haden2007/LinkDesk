@@ -52,6 +52,23 @@ inline bool Current(const std::string& host) {
     return token && token == std::atomic_load(&live);
 }
 
+// Reusing 127.0.0.2 must not let a stale stream sign for the next PC.
+// Only the TLS verifier marks an existing direct session as authenticated.
+inline void Verified(const std::string& host, const std::string& fingerprint) {
+    if (!Direct(host)) return;
+    const auto token = Capture();
+    if (!token || token->guest) return;
+    std::lock_guard<std::mutex> lock(token->mutex);
+    if (token->active && token == std::atomic_load(&live)) token->pin = fingerprint;
+}
+
+inline bool CanSign(const std::string& fingerprint) {
+    const auto token = Capture();
+    if (!token || token->guest || fingerprint.empty()) return false;
+    std::lock_guard<std::mutex> lock(token->mutex);
+    return token->active && token == std::atomic_load(&live) && token->pin == fingerprint;
+}
+
 template<class Reader>
 inline std::string Read(const std::string& host, Reader persisted) {
     if (!Direct(host)) return persisted();

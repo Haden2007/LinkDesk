@@ -198,6 +198,7 @@ std::string IsoNowMs() {
 // Bridge state
 // ---------------------------------------------------------------------------
 std::atomic<bool> g_connected{false};
+direct_profile::Token g_streamToken;
 std::mutex g_connMutex;
 std::atomic<bool> g_statsRunning{false};
 std::atomic<uint64_t> g_videoFrames{0};
@@ -887,6 +888,7 @@ void GenericComplete(napi_env env, napi_status status, void* data) {
 // startConnection async work
 // ---------------------------------------------------------------------------
 struct StartData {
+    direct_profile::Token directToken = direct_profile::Capture();
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
     napi_env env = nullptr;
@@ -968,6 +970,7 @@ void StartExecute(napi_env, void* data) {
                 videoCallbacks.capabilities |= CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC;
             }
         }
+        std::atomic_store(&g_streamToken, direct_profile::Direct(d->address) ? d->directToken : direct_profile::Token{});
         d->result = LiStartConnection(&serverInfo, &streamConfig, &g_clCallbacks,
                                       &videoCallbacks, &g_arCallbacks,
                                       nullptr, 0, nullptr, 0);
@@ -1200,6 +1203,8 @@ void StopExecute(napi_env, void* data) {
     // Interrupt first so LiStopConnection doesn't wait for network timeouts.
     LiInterruptConnection();
     LiStopConnection();
+    g_connected.store(false);
+    std::atomic_store(&g_streamToken, direct_profile::Token{});
 }
 
 void InterruptExecute(napi_env, void* data) {
@@ -1322,7 +1327,7 @@ napi_value JsSetViewOnly(napi_env env, napi_callback_info info) {
     const bool enabled = GetInt(env, arg, 0) != 0;
     std::lock_guard<std::mutex> lock(g_inputMutex);
     if (enabled && !g_viewOnly) {
-        ldvoice::End();
+        ldvoice::EndRemoteMic();
         // Release only inputs this connection held before blocking new events.
         for (auto [key, flags] : g_pressedKeys) {
             LiSendKeyboardEvent2(key, KEY_ACTION_UP, 0, flags);
@@ -1963,6 +1968,14 @@ napi_value JsProbeFixedInvitation(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+napi_value JsDirectTalkStart(napi_env env, napi_callback_info info) {
+    size_t argc = 2;
+    napi_value args[2] = {};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc != 2 || g_connected.load()) return MakeInt(env, 0);
+    return MakeInt(env, ldvoice::StartTalk(GetString(env, args[0]), GetString(env, args[1])));
+}
+
 napi_value JsDirectVoice(napi_env env, napi_callback_info info) {
     size_t argc = 3;
     napi_value args[3] = {};
@@ -1974,7 +1987,16 @@ napi_value JsDirectVoice(napi_env env, napi_callback_info info) {
         ldvoice::End(id);
         return MakeInt(env, 0);
     }
-    if (!g_connected.load() || g_viewOnly.load()) return MakeInt(env, 0);
+    if (op != 1 && id > 0 && ldvoice::IsTalkOnly(id)) {
+        // A standalone call deliberately has no GameStream connection.
+        if (op == 2) return MakeInt(env, ldvoice::State(id));
+        if (op == 3) return MakeInt(env, ldvoice::Open(id));
+        if (op == 4) return MakeInt(env, argc == 3 && ldvoice::Mute(id, GetInt(env, args[2], 1) != 0));
+        return MakeInt(env, 0);
+    }
+    const auto session = direct_profile::Capture();
+    if (!g_connected.load() || !session || session != std::atomic_load(&g_streamToken) ||
+        (g_viewOnly.load() && op == 1 && id != 1)) return MakeInt(env, 0);
 #ifdef LINKDESK_IROH_OHOS
     if (g_useIroh.load()) return MakeInt(env, 0);
 #endif
@@ -1990,6 +2012,7 @@ napi_value JsDirectVoice(napi_env env, napi_callback_info info) {
 napi_value JsDirectStart(napi_env env, napi_callback_info info) {
     int result = -1;
 #ifdef LINKDESK_DIRECT_OHOS
+    if (ldvoice::IsTalkOnly()) return MakeInt(env, 2);
     size_t argc = 2;
     napi_value args[2] = {};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
@@ -2137,6 +2160,7 @@ static napi_value ModuleInit(napi_env env, napi_value exports) {
             {"resetSignalNetwork", nullptr, JsResetSignalNetwork, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"fixedOrigin", nullptr, JsFixedOrigin, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directStart", nullptr, JsDirectStart, nullptr, nullptr, nullptr, napi_default, nullptr},
+            {"directTalkStart", nullptr, JsDirectTalkStart, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directVoice", nullptr, JsDirectVoice, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directPoll", nullptr, JsDirectPoll, nullptr, nullptr, nullptr, napi_default, nullptr},
             {"directStop", nullptr, JsDirectStop, nullptr, nullptr, nullptr, napi_default, nullptr},

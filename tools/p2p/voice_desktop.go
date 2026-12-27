@@ -16,22 +16,27 @@ import (
 // One local grant expires in five minutes and is consumed by the very next
 // authenticated connection. Never persist it with the invitation.
 type desktopVoice struct {
-	mu      sync.Mutex
-	host    bool
-	emit    reporter
-	next    int
-	grant   int
-	expires time.Time
-	session *voiceSession
-	active  *voiceCall
+	mu        sync.Mutex
+	host      bool
+	emit      reporter
+	next      int
+	grant     int
+	expires   time.Time
+	session   *voiceSession
+	active    *voiceCall
+	paired    bool
+	pairStore string
 }
 
 type voiceSession struct {
-	desktop *desktopVoice
-	ctx     context.Context
-	conn    *quic.Conn
-	grant   int
-	expires time.Time
+	desktop       *desktopVoice
+	ctx           context.Context
+	conn          *quic.Conn
+	grant         int
+	expires       time.Time
+	keys          pairedVoiceKeys
+	checkingProof bool
+	nextProof     time.Time
 }
 
 func (d *desktopVoice) attach(ctx context.Context, conn *quic.Conn) *voiceSession {
@@ -42,6 +47,11 @@ func (d *desktopVoice) attach(ctx context.Context, conn *quic.Conn) *voiceSessio
 		d.active = nil
 	}
 	s := &voiceSession{desktop: d, ctx: ctx, conn: conn, grant: d.grant, expires: d.expires}
+	// Capture trust before the first desktop stream is accepted. Pairing
+	// performed inside this connection is eligible only after reconnecting.
+	if d.host && d.paired && d.grant == 0 && conn != nil {
+		s.keys = readVoiceKeys(d.pairStore)
+	}
 	d.session, d.grant = s, 0
 	return s
 }
@@ -65,6 +75,11 @@ func (d *desktopVoice) beginLocked(mode int) *voiceCall {
 	d.active = call
 	id := strconv.Itoa(call.id) + ":"
 	header := id + strconv.Itoa(mode)
+	if !d.host {
+		call.onChallenge = func(challenge []byte) {
+			d.emit("voiceChallenge", id+base64.StdEncoding.EncodeToString(challenge))
+		}
+	}
 	call.onReady = func() {
 		if call.active() {
 			d.emit("voiceReady", header)
@@ -95,8 +110,13 @@ func (s *voiceSession) offer(mode int) (*voiceCall, int) {
 	if !d.host || d.session != s || s.ctx.Err() != nil {
 		return nil, voiceDenied
 	}
-	if d.active != nil {
+	if d.active != nil || s.checkingProof {
 		return nil, voiceBusy
+	}
+	if s.grant == 0 && d.paired && len(s.keys) != 0 && !time.Now().Before(s.nextProof) {
+		s.checkingProof = true
+		s.nextProof = time.Now().Add(time.Second)
+		return nil, voiceProofRequest
 	}
 	if s.grant != mode || time.Now().After(s.expires) {
 		return nil, voiceDenied
@@ -120,6 +140,16 @@ func (d *desktopVoice) command(command string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch op {
+	case "paired":
+		if d.host && (id == 0 || id == 1) {
+			d.paired = id == 1
+			if !d.paired && d.session != nil {
+				d.session.keys = nil
+				if d.active != nil && d.active.paired {
+					d.active.cancel()
+				}
+			}
+		}
 	case "arm":
 		if !d.host || d.session != nil || (id != voiceTalk && id != voiceMic) {
 			d.emit("voiceArmed", "0")
@@ -131,6 +161,9 @@ func (d *desktopVoice) command(command string) {
 		d.grant = 0
 		if d.session != nil {
 			d.session.grant = 0
+			if d.session.checkingProof {
+				d.session.keys = nil
+			}
 		}
 		if d.active != nil {
 			d.active.cancel()
@@ -150,6 +183,12 @@ func (d *desktopVoice) command(command string) {
 			return
 		}
 		switch op {
+		case "proof":
+			if !d.host && len(encoded) <= base64.StdEncoding.EncodedLen(maxProofBytes) {
+				if proof, err := base64.StdEncoding.Strict().DecodeString(encoded); err == nil {
+					call.submitProof(proof)
+				}
+			}
 		case "accept", "unavailable":
 			if d.host && call.state.Load() == voicePending {
 				select {

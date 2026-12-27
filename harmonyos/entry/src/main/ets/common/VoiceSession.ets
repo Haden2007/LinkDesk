@@ -16,8 +16,15 @@ export enum VoicePhase {
   Muted
 }
 
+// A route belongs to the call, not to the optional settings panel. Closing
+// and reopening the panel must not switch the user's device mid-sentence.
+export interface VoiceDeviceLease {
+  close(): void;
+}
+
 export class VoiceSession {
   private bridge: VoiceBridge;
+  private devices?: VoiceDeviceLease;
   private epoch: number = 0;
   private id: number = 0;
   private mode: number = 0;
@@ -35,7 +42,14 @@ export class VoiceSession {
     this.publish(phase, this.mode, message);
   }
 
-  async request(mode: number, permitted: () => Promise<boolean>, eligible: () => boolean): Promise<void> {
+  callDevices(create: (mode: number) => VoiceDeviceLease): VoiceDeviceLease | undefined {
+    if (this.phase !== VoicePhase.Active && this.phase !== VoicePhase.Muted) { return undefined; }
+    if (!this.devices) { this.devices = create(this.mode); }
+    return this.devices;
+  }
+
+  async request(mode: number, permitted: () => Promise<boolean>, eligible: () => boolean,
+    connectTimeout: number = 8500): Promise<void> {
     if (this.phase !== VoicePhase.Idle || (mode !== 1 && mode !== 2) || !eligible()) { return; }
     this.epoch++;
     const generation = this.epoch;
@@ -56,7 +70,7 @@ export class VoiceSession {
       this.stop('请使用原生直连，并确认另一通话已结束。');
       return;
     }
-    this.deadline = Date.now() + 8500;
+    this.deadline = Date.now() + connectTimeout;
     this.set(VoicePhase.Connecting);
   }
 
@@ -70,6 +84,7 @@ export class VoiceSession {
     }
     if (this.id <= 0) { return; }
     const status = this.bridge.voiceState(this.id);
+    if (status === 8 && this.phase === VoicePhase.Connecting) { return; }
     if (status === 1 && this.phase === VoicePhase.Connecting) { return; }
     if (status === 2) {
       if (this.phase === VoicePhase.Connecting) {
@@ -78,7 +93,8 @@ export class VoiceSession {
       }
       return;
     }
-    if (status === 3) { this.stop('电脑未授权。请在电脑上先允许下一次连接使用此功能，再重新连接。'); }
+    if (status === 3) { this.stop('电脑未授权。首次配对后请重连，或在电脑上提前允许一次。'); }
+    else if (status === 7) { this.stop('对方尚不支持仅语音，请更新电脑端。'); }
     else if (status === 5) { this.stop('另一通话正在使用此连接。'); }
     else if (status === 6) { this.stop('音频设备不可用。远程麦克风需要电脑有可用的虚拟麦克风。'); }
     else if (status === 0) { this.stop('语音已结束。'); }
@@ -97,10 +113,13 @@ export class VoiceSession {
 
   stop(message: string = ''): void {
     this.epoch++;
+    const devices = this.devices;
+    this.devices = undefined;
     if (this.id > 0) { this.bridge.endVoice(this.id); }
     this.id = 0;
     this.mode = 0;
     this.deadline = 0;
+    devices?.close();
     if (this.phase !== VoicePhase.Idle) { this.set(VoicePhase.Idle, message); }
   }
 }

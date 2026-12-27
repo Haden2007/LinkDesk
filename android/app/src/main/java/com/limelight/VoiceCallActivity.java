@@ -142,7 +142,6 @@ public final class VoiceCallActivity extends Activity {
         if (!allowed() || call != null || !foreground || isFinishing()) return;
         status.setText(R.string.linkdesk_voice_wait_state);
         action.setText(R.string.linkdesk_voice_cancel);
-        findViewById(R.id.talkDevices).setVisibility(View.GONE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         call = new Call();
         call.connecting.start();
@@ -159,7 +158,7 @@ public final class VoiceCallActivity extends Activity {
         clock.stop();
         clock.setVisibility(View.GONE);
         mute.setVisibility(View.GONE);
-        if (devices != null) findViewById(R.id.talkDevices).setVisibility(View.VISIBLE);
+        if (devices != null) devices.detach();
         action.setText(R.string.linkdesk_voice_talk);
         status.setText(reason);
     }
@@ -215,13 +214,12 @@ public final class VoiceCallActivity extends Activity {
                 end(R.string.linkdesk_voice_permission);
                 return;
             }
-            AndroidVoiceDevice.Routing route = devices == null ? null : devices.snapshot();
+            AndroidVoiceDevice.Routing route = devices == null ? null : devices.liveRoute();
             session = new VoiceSession(VoiceSession.TALK, this, new AndroidVoiceDevice(route),
                     (sender, state) -> runOnUiThread(() -> {
                         if (call != this) return;
                         if (state != VoiceSession.READY) {
-                            end(route != null && state == VoiceSession.LOCAL_DEVICE_ERROR
-                                    ? R.string.linkdesk_talk_route_error : outcome(state));
+                            end(outcome(state));
                             return;
                         }
                         clock.setBase(SystemClock.elapsedRealtime());

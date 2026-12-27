@@ -2,19 +2,19 @@
 
 LinkDesk 是基于 Sunshine 和 Moonlight 的双角色 Windows 应用。同一台电脑可发起远控，也可作为被控端。LinkDesk 管理电脑连接、被控服务、首次配对、画质预设、连接检测和局域网唤醒。串流和输入由 Sunshine 与 Moonlight 处理。
 
-## [下载 Windows x64 0.6.83 预览版](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.83)
+## [下载 Windows x64 0.6.84 预览版](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.84)
 
-[下载 Android 0.6.47 APK](https://github.com/Haden2007/LinkDesk/releases/download/android-v0.6.47/LinkDesk-Android-0.6.47-debug.apk) · [仅语音通话与备用连接](docs/Android-0.6.46.md) · [鸿蒙附件（需自行签名）](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.81)。安装前请核对发布页中的 SHA-256。
+[下载 Android 0.6.48 APK](https://github.com/Haden2007/LinkDesk/releases/download/v0.6.84/LinkDesk-Android-0.6.48-debug.apk) · [语音与设备设置](docs/LinkDesk-0.6.84.md) · [鸿蒙附件（需自行签名）](https://github.com/Haden2007/LinkDesk/releases/tag/v0.6.81)。安装前请核对发布页中的 SHA-256。
 
 ## 当前源码
 
-Windows 0.6.83 · Android 0.6.47 · 原生鸿蒙 0.1.59 · 鸿蒙内测 0.1.100
+Windows 0.6.84 · Android 0.6.48 · 原生鸿蒙 0.1.59 · 鸿蒙内测 0.1.101
 
-Android 0.6.47 在远控画面中接通双向通话后，默认只播放通话人声，避免与电脑混音重复。可临时点「电脑声音」恢复混音，挂断后恢复通话前的设置。
+Android 0.6.48 和鸿蒙内测 0.1.101 通话时保留电脑声音，并尝试滤除混音中的重复人声。已配对设备重连后可以直接发起通话。
 
 日常连接两台电脑时，在被控端点「邀请连接」，将连接码粘贴到控制端的「连接其他电脑」。双方通过信令服务交换加密的连接参数，优先用 ICE 探测 IPv4 和 IPv6 的 UDP 路径，通过 QUIC 加密传输。两端均为 Windows 0.6.82 或更高版本时，普通固定码在直连建连失败后可自动尝试 iroh 备用连接。公共测试中继可能看到连接元数据，可在「设置 → 高级网络设置」关闭备用连接。[手动 iroh 实验](tools/iroh/README.md)仍使用单独的临时码。
 
-两端升级到 Windows 0.6.83 后，接听方允许一次语音通话，发起方点击「仅语音」即可通话，不传输桌面。固定码仍可用于以后远控，请只分享给可信设备。详见[通话步骤、测试与限制](docs/LinkDesk-0.6.83.md)、[仅观看](docs/Windows-ViewOnly.md)和 [Windows AI 协作](docs/Windows-Agent.md)。
+两端升级到 Windows 0.6.84 后，已配对设备重连后点击「仅语音」即可通话，不传输桌面。固定码仍可用于以后远控，请只分享给可信设备。详见[通话步骤、测试与限制](docs/LinkDesk-0.6.84.md)、[仅观看](docs/Windows-ViewOnly.md)和 [Windows AI 协作](docs/Windows-Agent.md)。
 
 Windows 控制其他电脑时可在「设置」填写分辨率和码率，帧率下拉可选 30、60、90、120、144 FPS。默认请求动态码率，上限 30 Mbps，省流预设为 6 Mbps。被控时由发起连接的一端选择画质。
 
@@ -38,7 +38,7 @@ Android 0.6.43 起可从「设备 → ＋ → 扫码连接」或「远程协助 
 
 ## 连接第一台电脑
 
-1. 在 Windows x64 电脑运行 `LinkDesk-Windows-0.6.83-x64.msi`。安装包包含主控、被控和直连组件。安装后从开始菜单打开「LinkDesk 远程」。
+1. 在 Windows x64 电脑运行 `LinkDesk-Windows-0.6.84-x64.msi`。安装包包含主控、被控和直连组件。安装后从开始菜单打开「LinkDesk 远程」。
 2. 在被控电脑的「远程连接」页面开启「允许被控」，点「邀请连接」。初次使用时生成连接码，以后可复用已保存的邀请。关闭「允许被控」会停止被控服务并中断当前串流。
 3. 另一台电脑在「远程连接」粘贴连接码后点「连接」。电脑也可通过托盘菜单「输入连接码」选择仅传文件。邀请端展开「文件与剪贴板」选择要分享或接收的内容。
 4. 设置页可选择画质、桌面鼠标模式和本机音频选项。退出串流按 `Ctrl+Alt+Shift+Q`。

@@ -564,3 +564,19 @@ AI 协作仅支持单个桌面鼠标控制窗口	AI requires one controllable st
 请先结束当前连接再切换模式。	Disconnect before switching modes.
 两台电脑先在设置中选择通话设备。对方在邀请连接里允许一次语音通话后，点「仅语音」发起通话。	Select call devices in Settings on each PC. After the host allows one voice call in Invite, choose Voice only.
 本次通话不传输桌面，也不能操作键鼠或传文件。原连接码仍可用于以后的远控，请只分享给可信设备。	This call has no desktop, input or file transfers. The original invitation still allows future remote sessions. Share it only with trusted devices.
+本机输出 · {0}	Local output · {0}
+通话状态已变化，请重新选择设备。	The call has changed. Select your devices again.
+无法切换设备，已保留原通话设备。	Could not switch. The current call devices are still in use.
+立即切换	Switch now
+仅切换本次通话的设备，保留静音状态和下次通话的设置。	Changes apply to this call only. Your mute state and saved devices stay the same.
+正在切换通话设备…	Switching call devices…
+对方需在连接前允许一次语音通话。通话不会开启远程麦克风或键鼠控制。	The host must allow one voice call before connecting. Calls do not enable remote microphone or input controls.
+仅观看时也能发起已授权的语音通话，不能操作键鼠或使用远程麦克风。	An authorized voice call is available in view-only mode. Keyboard, mouse and remote microphone stay disabled.
+通话中点浮窗里的「通话设备」，选好麦克风和扬声器后点「立即切换」。只对本次通话生效。	In the floating call panel, open Call devices, choose your microphone and speakers, then select Switch now. Changes apply to this call only.
+已配对设备免确认	Allow paired devices without confirmation
+已配对设备可直接发起通话或共享麦克风。通话会开启本机麦克风，新设备首次连接需提前允许。	Paired devices can call or share their microphone. Calls activate this PC’s microphone. New devices require prior approval on first connection.
+请在连接前允许一次通话或远程麦克风。授权仅限下一次连接，5 分钟有效。	Allow one call or remote microphone session before connecting. Approval expires after five minutes and applies only to the next connection.
+已配对设备可直接通话。通话不会开启远程麦克风或键鼠控制。	Paired devices can call directly. Calls do not enable microphone forwarding or remote input.
+已配对的电脑可以点「仅语音」发起通话。通话中点「通话设备」可更换麦克风和扬声器。	Paired computers can use Voice only. Select Call devices during a call to switch microphones and speakers.
+已配对设备重连后默认免确认。可在「邀请连接」的「语音与麦克风」中关闭。新设备或旧版客户端可在连接前申请一次授权，5 分钟有效。	Paired devices can call without confirmation on reconnect by default. Disable this in Voice and microphone under Invite. New or older clients can use one-time approval before connecting, valid for five minutes.
+未获语音授权。已配对设备请重新连接，或请对方在连接前允许一次。	Voice access denied. Reconnect a paired device or ask the host to allow one call before connecting.

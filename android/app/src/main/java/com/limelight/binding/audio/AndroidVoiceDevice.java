@@ -26,10 +26,9 @@ public final class AndroidVoiceDevice implements VoiceSession.AudioDevice {
     /** Apply routing to this pair of streams only. Never change the system audio route. */
     public interface Routing {
         void apply(AudioRecord recorder, AudioTrack player);
-        void verify(AudioRecord recorder, AudioTrack player);
+        void update();
     }
     private final Routing routing;
-    private int frames;
 
     public AndroidVoiceDevice() { this(null); }
 
@@ -81,6 +80,14 @@ public final class AndroidVoiceDevice implements VoiceSession.AudioDevice {
     @Override
     public int capture(byte[] pcm, int offset, int count) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            // A route change can temporarily stall capture. Keep checking for
+            // rollback even when there are no complete frames to play.
+            if (routing != null) {
+                synchronized (this) {
+                    if (stopped) return 0;
+                    routing.update();
+                }
+            }
             return recorder.read(pcm, offset, count, AudioRecord.READ_NON_BLOCKING);
         }
         return recorder.read(pcm, offset, count);
@@ -89,7 +96,6 @@ public final class AndroidVoiceDevice implements VoiceSession.AudioDevice {
     @Override
     public synchronized void play(byte[] pcm) {
         if (stopped) return;
-        if (routing != null && frames++ % 10 == 0) routing.verify(recorder, player);
         playback.clear();
         playback.put(pcm);
         playback.flip();

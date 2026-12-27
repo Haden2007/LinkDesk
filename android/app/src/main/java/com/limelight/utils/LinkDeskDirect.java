@@ -6,8 +6,10 @@ import android.preference.PreferenceManager;
 import android.util.Log;
 
 import com.limelight.R;
+import com.limelight.binding.PlatformBinding;
 import java.io.File;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -321,7 +323,7 @@ public final class LinkDeskDirect {
             long deadline = SystemClock.elapsedRealtime() + 65000;
             while (SystemClock.elapsedRealtime() < deadline) {
                 checkNetwork(network);
-                int state = nativeVoiceState(id);
+                int state = pollVoiceState(id, code);
                 if (state == 2) {
                     ready = true;
                     return generation;
@@ -343,6 +345,40 @@ public final class LinkDeskDirect {
         synchronized (ACTIVE) {
             return generation == talkGeneration && talkId > 0 && nativeVoiceState(talkId) == 2 ? talkId : 0;
         }
+    }
+
+    /** Called on the VoiceSession worker only, after the desktop has authenticated. */
+    public static int pollStreamVoiceState(int id) {
+        return pollVoiceState(id, null);
+    }
+
+    // Only workers entering a call do key I/O. The UI checks the raw ready
+    // state, and audio frames don't touch the pairing store or the signer.
+    private static int pollVoiceState(int id, String voiceOnlyCode) {
+        int state = nativeVoiceState(id);
+        if (state != 1 && state != 8) return state;
+        byte[] challenge = new byte[VoiceProof.CHALLENGE_BYTES];
+        try {
+            if (!nativeVoiceChallenge(id, challenge)) return state;
+            Context context = application;
+            byte[] proof = VoiceProof.answer(challenge, () -> {
+                if (context == null || Thread.currentThread().isInterrupted()) return null;
+                // A pasted voice-only code has not gone through desktop pairing.
+                // Do not disclose the device identity to an unknown invitation.
+                if (voiceOnlyCode != null && savedOwner(context, voiceOnlyCode) == null) return null;
+                return PlatformBinding.getCryptoProvider(context).getExistingClientPrivateKey();
+            });
+            try {
+                nativeVoiceProof(id, proof);
+            } finally {
+                Arrays.fill(proof, (byte) 0);
+            }
+        } catch (UnsatisfiedLinkError oldLibrary) {
+            // Legacy direct builds still use the host's one-time approval.
+        } finally {
+            Arrays.fill(challenge, (byte) 0);
+        }
+        return state;
     }
 
     public static void stopTalkOnly(long generation) {
@@ -373,6 +409,8 @@ public final class LinkDeskDirect {
     public static native void nativeClipboardCancel(long id);
     public static native int nativeVoiceStart(int mode);
     public static native int nativeVoiceState(int id);
+    private static native boolean nativeVoiceChallenge(int id, byte[] challenge);
+    private static native void nativeVoiceProof(int id, byte[] signature);
     public static native void nativeVoiceStop(int id);
     public static native boolean nativeVoiceWrite(int id, byte[] pcm);
     public static native boolean nativeVoiceRead(int id, byte[] pcm);

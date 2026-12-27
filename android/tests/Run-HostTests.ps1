@@ -20,9 +20,10 @@ $output = Join-Path $android 'build/session-tests'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $sources = (Get-ChildItem -LiteralPath "$PSScriptRoot/host" -Filter '*.java' -Recurse).FullName
 $classpath = "$classes;$platform"
-$tests = @('SessionInputTest', 'VoiceSessionTest', 'com.limelight.preferences.ResolutionTest',
+$tests = @('SessionInputTest', 'VoiceSessionTest', 'com.limelight.binding.audio.DesktopVoiceFilterTest',
+    'com.limelight.CallDeviceRouteTest', 'com.limelight.preferences.ResolutionTest',
     'com.limelight.nvstream.NativeStreamTest', 'com.limelight.ClipboardTest',
-    'com.limelight.utils.DirectRoutesTest', 'com.limelight.FixedPresenceTest',
+    'com.limelight.utils.DirectRoutesTest', 'com.limelight.utils.VoiceProofTest', 'com.limelight.FixedPresenceTest',
     'com.limelight.InvitationRequestTest', 'com.limelight.nvstream.http.DirectHttpSessionTest')
 if ($QrLibs) {
     # The scanner Activity references classes from both Android libraries.

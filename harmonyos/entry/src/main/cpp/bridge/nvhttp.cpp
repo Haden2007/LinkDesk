@@ -668,6 +668,7 @@ bool VerifyPairedHost(const std::string& host, const mbedtls_ssl_context* ssl) {
         return false;
     }
     if (expected == fingerprint) {
+        direct_profile::Verified(host, fingerprint);
         return true;
     }
     if (g_dataDir.empty() || (!expected.empty() && host != "127.0.0.2")) {
@@ -690,10 +691,49 @@ bool VerifyPairedHost(const std::string& host, const mbedtls_ssl_context* ssl) {
         std::string pin;
         known >> pin;
         if (pin == fingerprint) {
-            return SaveHostPin(host, certificate);
+            if (!SaveHostPin(host, certificate)) return false;
+            direct_profile::Verified(host, fingerprint);
+            return true;
         }
     }
     return false;
+}
+
+// A voice-only connection never makes a GameStream request. It can only
+// reuse the persisted direct PC pin that matches the saved route. A desktop
+// stream must have verified that pin over TLS in its own current session.
+// Do not call EnsureClientCert: signing must never create or replace keys.
+std::vector<unsigned char> VoiceProof(const std::array<unsigned char, 32>& challenge,
+                                      bool talkOnly, const std::string& pairedIdentity) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    if (g_dataDir.empty()) return {};
+    std::string pin;
+    std::ifstream file(HostPinPath("127.0.0.2"));
+    if (!(file >> pin) || pin.size() != 64 || pin.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        (talkOnly ? pairedIdentity != pin : !direct_profile::CanSign(pin)) || !EnsureRng()) return {};
+    mbedtls_x509_crt cert;
+    mbedtls_pk_context key;
+    mbedtls_x509_crt_init(&cert);
+    mbedtls_pk_init(&key);
+    std::vector<unsigned char> signature;
+    if (mbedtls_x509_crt_parse_file(&cert, (g_dataDir + "/client_v2.crt").c_str()) == 0 &&
+        mbedtls_pk_parse_keyfile(&key, (g_dataDir + "/client_v2.key").c_str(), nullptr, RngCb, nullptr) == 0 &&
+        mbedtls_pk_get_type(&key) == MBEDTLS_PK_RSA && mbedtls_pk_get_bitlen(&key) == 2048 &&
+        mbedtls_pk_check_pair(&cert.pk, &key, RngCb, nullptr) == 0) {
+        constexpr char prefix[] = "LinkDesk voice v1:";
+        std::vector<unsigned char> payload(prefix, prefix + sizeof(prefix) - 1);
+        payload.insert(payload.end(), challenge.begin(), challenge.end());
+        unsigned char hash[32], sig[512];
+        size_t length = 0;
+        if (mbedtls_sha256(payload.data(), payload.size(), hash, 0) == 0 &&
+            mbedtls_pk_sign(&key, MBEDTLS_MD_SHA256, hash, sizeof(hash),
+                            sig, sizeof(sig), &length, RngCb, nullptr) == 0) {
+            signature.assign(sig, sig + length);
+        }
+    }
+    mbedtls_pk_free(&key);
+    mbedtls_x509_crt_free(&cert);
+    return signature;
 }
 
 bool EnsureClientCert(std::string* errOut) {

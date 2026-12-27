@@ -13,6 +13,8 @@ import com.limelight.LimeLog;
 import com.limelight.nvstream.av.audio.AudioRenderer;
 import com.limelight.nvstream.jni.MoonBridge;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 public class AndroidAudioRenderer implements AudioRenderer {
 
     private final Context context;
@@ -20,6 +22,12 @@ public class AndroidAudioRenderer implements AudioRenderer {
 
     private AudioTrack track;
     private volatile boolean muted;
+    private final AtomicReference<DesktopVoiceFilter> call = new AtomicReference<>();
+    private int channels, rate;
+
+    public VoiceSession.Transport mixWith(VoiceSession.Transport transport) {
+        return new DesktopVoiceFilter(call, transport);
+    }
 
     public AndroidAudioRenderer(Context context, boolean enableAudioFx) {
         this.context = context;
@@ -72,6 +80,8 @@ public class AndroidAudioRenderer implements AudioRenderer {
 
     @Override
     public synchronized int setup(MoonBridge.AudioConfiguration audioConfiguration, int sampleRate, int samplesPerFrame) {
+        channels = audioConfiguration.channelCount;
+        rate = sampleRate;
         int channelConfig;
         int bytesPerFrame;
 
@@ -194,11 +204,12 @@ public class AndroidAudioRenderer implements AudioRenderer {
 
     @Override
     public void playDecodedAudio(short[] audioData) {
-        // Drain the stream decoder while muted, but never queue duplicate
-        // speech for playback when the call ends and the track is unmuted.
+        // Only the user's PC sound switch mutes the entire desktop mix.
         if (muted) return;
         // Only queue up to 40 ms of pending audio data in addition to what AudioTrack is buffering for us.
         if (MoonBridge.getPendingAudioDuration() < 40) {
+            DesktopVoiceFilter filter = call.get();
+            if (filter != null) filter.process(audioData, rate, channels);
             // This will block until the write is completed. That can cause a backlog
             // of pending audio data, so we do the above check to be able to bound
             // latency at 40 ms in that situation.

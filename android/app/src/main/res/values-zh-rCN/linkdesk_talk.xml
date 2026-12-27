@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="linkdesk_talk_title">仅语音</string>
-    <string name="linkdesk_talk_intro">请先在电脑的「邀请连接 → 语音与麦克风」中允许一次语音通话，5 分钟内拨打。</string>
+    <string name="linkdesk_talk_intro">与新版电脑配对后，用已保存的连接码再次通话，无需逐次确认。未配对请先在电脑的「邀请连接 → 语音与麦克风」中允许一次通话，5 分钟内拨打。</string>
     <string name="linkdesk_talk_note">本次通话不传画面，也不能操控电脑。离开此页会结束通话。固定码仍可用于远控，请只分享给可信的人。</string>
     <string name="linkdesk_talk_input">麦克风</string>
     <string name="linkdesk_talk_output">扬声器</string>
@@ -11,6 +11,7 @@
     <string name="linkdesk_talk_earpiece">听筒</string>
     <string name="linkdesk_talk_other">外接设备</string>
     <string name="linkdesk_talk_route_error">所选设备不可用，请检查音频设备后重试。</string>
+    <string name="linkdesk_talk_route_restored">所选%1$s不可用，正在尝试「%2$s」，通话继续。</string>
     <string name="linkdesk_talk_mute">静音</string>
     <string name="linkdesk_talk_unmute">取消静音</string>
     <string name="linkdesk_talk_muted">已静音 · 未发送你的声音</string>

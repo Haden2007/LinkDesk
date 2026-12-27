@@ -43,16 +43,21 @@ type voiceFrame struct {
 }
 
 type voiceCall struct {
-	id        int
-	mode      int
-	host      bool
-	ctx       context.Context
-	cancel    context.CancelFunc
-	state     atomic.Int32
-	tx, rx    chan voiceFrame
-	approved  chan bool
-	onReady   func()
-	onReceive func([]byte)
+	id          int
+	mode        int
+	host        bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	state       atomic.Int32
+	tx, rx      chan voiceFrame
+	approved    chan bool
+	challenge   chan []byte
+	signature   chan []byte
+	proving     atomic.Bool
+	onChallenge func([]byte)
+	paired      bool
+	onReady     func()
+	onReceive   func([]byte)
 }
 
 func newVoiceCall(parent context.Context, id, mode int, host bool) *voiceCall {
@@ -60,7 +65,8 @@ func newVoiceCall(parent context.Context, id, mode int, host bool) *voiceCall {
 	call := &voiceCall{
 		id: id, mode: mode, host: host, ctx: ctx, cancel: cancel,
 		tx: make(chan voiceFrame, voiceQueue), rx: make(chan voiceFrame, voiceQueue),
-		approved: make(chan bool, 1),
+		approved:  make(chan bool, 1),
+		challenge: make(chan []byte, 1), signature: make(chan []byte, 1),
 	}
 	call.state.Store(voicePending)
 	return call
@@ -141,6 +147,16 @@ func (call *voiceCall) dial(conn *quic.Conn) int {
 	if _, err := io.ReadFull(stream, reply[:]); err != nil {
 		return voiceFailed
 	}
+	if reply[0] == voiceDenied {
+		// Old hosts close immediately after denial. Only an explicit marker
+		// can trigger a signature, and the peer never supplies its contents.
+		if !call.presentProof(ctx, conn, stream) {
+			return voiceDenied
+		}
+		if _, err := io.ReadFull(stream, reply[:]); err != nil {
+			return voiceDenied
+		}
+	}
 	switch reply[0] {
 	case voiceReady:
 		return call.run(stream)
@@ -167,6 +183,9 @@ func acceptVoiceMode(ctx context.Context, stream *quic.Stream, session *voiceSes
 		return
 	}
 	call, reason := session.offer(int(request[1]))
+	if call == nil && reason == voiceProofRequest {
+		call, reason = session.verifyProof(stream, int(request[1]))
+	}
 	if call == nil {
 		_, _ = stream.Write([]byte{byte(reason)})
 		return

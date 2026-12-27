@@ -1,6 +1,7 @@
 import { display, PiPWindow, router, window } from '@kit.ArkUI';
 import { abilityAccessCtrl } from '@kit.AbilityKit';
 import { VoicePhase, VoiceSession } from '../common/VoiceSession';
+import { VoiceDevices } from './VoiceDevices';
 import { StreamTextPanel } from './TransferPanel';
 import { displaySync } from '@kit.ArkGraphics2D';
 import { AppTheme, RouteParams } from '../common/AppTheme';
@@ -302,9 +303,6 @@ struct StreamPage {
         if (message && !this.exiting && !this.openOperation) {
           promptAction.showToast({ message: message, duration: 3000 });
         }
-      } else if (phase === VoicePhase.Active) {
-        // The desktop mix may contain the return voice; avoid playing it twice.
-        this.bridge.setAudioMuted(true);
       }
     });
     this.bridge.ensureInit(getContext(this).filesDir);
@@ -1395,7 +1393,7 @@ struct StreamPage {
   private toggleViewOnly(): void {
     const enabled = !this.viewOnly;
     if (enabled) { this.swipeEscapeUp?.(); }
-    if (enabled) { this.voice?.stop(); }
+    if (enabled && this.voiceMode === 2) { this.voice?.stop(); }
     if (enabled) { this.resetDesktopMouse(); }
     this.bridge.setViewOnly(enabled);
     this.viewOnly = enabled;
@@ -1893,17 +1891,17 @@ struct StreamPage {
     }.width('100%').alignItems(HorizontalAlign.Start).padding(10)
   }
 
-  private voiceEligible(): boolean {
-    return this.connected && !this.viewOnly && !this.exiting && !this.pageHidden && !this.leftToBackground &&
+  private voiceEligible(mode: number): boolean {
+    return this.connected && (!this.viewOnly || mode === 1) && !this.exiting && !this.pageHidden && !this.leftToBackground &&
       !this.pipStarting && this.pip === undefined && this.address === MoonBridgeService.DIRECT_HOST &&
       !this.bridge.directIroh && this.guestCurrent() && AppStorage.get<boolean>('voiceForeground') === true;
   }
 
   private startVoice(mode: number): void {
-    if (!this.voiceEligible() || !this.voice || this.voicePhase !== VoicePhase.Idle) { return; }
+    if (!this.voiceEligible(mode) || !this.voice || this.voicePhase !== VoicePhase.Idle) { return; }
     try {
       const tunnel = JSON.parse(this.bridge.directPoll()) as ResumeTunnelState;
-      if (tunnel.State !== 'connected' || (tunnel.Value ?? '').toLowerCase().includes('iroh')) {
+      if (tunnel.State !== 'connected') {
         this.voiceNotice = '请使用原生直连建立远控后再试。';
         return;
       }
@@ -1913,18 +1911,18 @@ struct StreamPage {
     }
     const generation = this.bridge.directGeneration;
     this.voiceTimer = setInterval(() => {
-      this.voice?.tick(this.voiceEligible() && generation === this.bridge.directGeneration);
+      this.voice?.tick(this.voiceEligible(mode) && generation === this.bridge.directGeneration);
     }, 200);
     this.voice.request(mode, async (): Promise<boolean> => {
       const manager = abilityAccessCtrl.createAtManager();
       const result = await manager.requestPermissionsFromUser(getContext(this), ['ohos.permission.MICROPHONE']);
       return result.authResults.length === 1 && result.authResults[0] === 0;
-    }, () => this.voiceEligible() && generation === this.bridge.directGeneration);
+    }, () => this.voiceEligible(mode) && generation === this.bridge.directGeneration);
   }
 
   private voiceLabel(): string {
     if (this.voicePhase === VoicePhase.Permission) { return '等待麦克风授权'; }
-    if (this.voicePhase === VoicePhase.Connecting) { return '等待电脑确认'; }
+    if (this.voicePhase === VoicePhase.Connecting) { return '正在连接语音'; }
     if (this.voicePhase === VoicePhase.Muted) { return '麦克风已静音'; }
     return this.voiceMode === 1 ? '语音通话中' : '正在共享麦克风';
   }
@@ -1948,30 +1946,34 @@ struct StreamPage {
   @Builder
   voiceOptions() {
     Column({ space: 12 }) {
-      if (this.viewOnly) {
-        Text('仅观看期间不共享麦克风。').fontColor('#FAD5BD').fontSize(13)
-      } else if (this.address === MoonBridgeService.DIRECT_HOST && this.bridge.directIroh) {
+      if (this.address === MoonBridgeService.DIRECT_HOST && this.bridge.directIroh) {
         Text('iroh 实验连接暂不支持语音。请用电脑「邀请连接」中的二维码或连接码重新连接。')
           .fontColor('#FAD5BD').fontSize(13)
       } else if (this.address !== MoonBridgeService.DIRECT_HOST) {
         Text('语音功能需要用连接码或二维码建立原生直连。').fontColor('#FAD5BD').fontSize(13)
       } else if (this.voicePhase !== VoicePhase.Idle) {
         this.voiceButtons()
-        Text('桌面声音已临时暂停。结束语音后恢复之前的声音设置。').fontColor('#EBE7E5').fontSize(12)
+        if (this.voicePhase === VoicePhase.Active || this.voicePhase === VoicePhase.Muted) {
+          VoiceDevices({ session: this.voice, mode: this.voiceMode, muted: this.voicePhase === VoicePhase.Muted })
+          Text(this.muted ? '电脑声音已关闭，可在操作栏打开。' : '电脑声音与通话同时播放。')
+            .fontColor('#EBE7E5').fontSize(12)
+        }
       } else {
-        Text('先在电脑的邀请窗口允许一次语音，再连接这台电脑。').fontSize(13).fontColor('#FFE2CC')
+        Text('已配对设备重连后可直接通话，首次连接需电脑提前允许。').fontSize(13).fontColor('#FFE2CC')
         Button('语音通话').width('100%').height(40).fontSize(15).backgroundColor('#B94812')
           .focusable(false).onClick(() => this.startVoice(1))
         Text('和电脑旁的人双向交谈。建议双方戴耳机。').fontSize(12).fontColor('#EFEBE9')
-        Button('远程麦克风').width('100%').height(40).fontSize(15).backgroundColor('#353338')
-          .focusable(false).onClick(() => this.startVoice(2))
-        Text('只把本机语音送到电脑。在会议软件中选择 LinkDesk 提示的虚拟麦克风。')
-          .fontSize(12).fontColor('#EFEBE9')
+        if (!this.viewOnly) {
+          Button('远程麦克风').width('100%').height(40).fontSize(15).backgroundColor('#353338')
+            .focusable(false).onClick(() => this.startVoice(2))
+          Text('只把本机语音送到电脑。在会议软件中选择 LinkDesk 提示的虚拟麦克风。')
+            .fontSize(12).fontColor('#EFEBE9')
+        }
         if (this.voiceNotice.length > 0) {
           Text(this.voiceNotice).fontColor('#FFD099').fontSize(13)
         }
       }
-      Text('离开前台、进入仅观看或断线时自动结束。').fontColor('#DFDBDA').fontSize(12)
+      Text('离开前台或断线时结束。仅观看支持通话，不转发远程麦克风。').fontColor('#DFDBDA').fontSize(12)
     }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
   }
 
@@ -1985,10 +1987,6 @@ struct StreamPage {
             this.operationTile('⇥', '退出远控', false, () => this.exitRemote())
             this.operationTile('⟳', '旋转屏幕', false, () => this.rotateRemote())
             this.operationTile(this.muted ? '♩' : '♫', '声音', !this.muted, () => {
-              if (this.voicePhase !== VoicePhase.Idle) {
-                promptAction.showToast({ message: '语音期间已暂停桌面声音。' });
-                return;
-              }
               this.muted = !this.muted;
               this.bridge.setAudioMuted(this.muted);
             })

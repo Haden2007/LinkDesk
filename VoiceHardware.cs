@@ -15,7 +15,9 @@ internal interface IVoiceHardware : IDisposable
 {
     string Route { get; }
     bool HasMicrophone { get; }
-    void Start(Action<byte[]> send, Action failed);
+    VoiceDevices Devices { get; }
+    Task Ready { get; }
+    void Start(Action<byte[]> send, Action failed, bool startMuted = false);
     void SetMuted(bool muted);
     void Enqueue(byte[] frame);
 }
@@ -139,6 +141,8 @@ internal sealed class VoiceCaptureFrames
 internal sealed class VoicePlayout : IWaveProvider
 {
     private readonly Queue<(byte[] Data, long At)> frames = new();
+    private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public Task Started => started.Task;
     private int offset;
     public WaveFormat WaveFormat { get; } = new(16000, 16, 1);
 
@@ -165,6 +169,7 @@ internal sealed class VoicePlayout : IWaveProvider
 
     public int Read(byte[] buffer, int destOffset, int count)
     {
+        if (count > 0 && !started.Task.IsCompleted) started.TrySetResult();
         var dest = buffer.AsSpan(destOffset, count);
         lock (frames)
         {
@@ -195,16 +200,23 @@ internal sealed class VoiceHardware : IVoiceHardware
     private WasapiOut? renderer;
     private readonly VoiceCaptureFrames frames = new();
     private readonly VoicePlayout playout = new();
+    private readonly TaskCompletionSource captured = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Action<byte[]>? sendFrame;
     private Action? failed;
     private volatile bool closed;
     private volatile bool muted = true;
     public string Route { get; private set; } = "";
     public bool HasMicrophone => input != null;
+    public VoiceDevices Devices { get; private set; } = VoiceDevices.Default;
+    public Task Ready => Task.WhenAll(output == null ? Task.CompletedTask : playout.Started,
+        muted ? Task.CompletedTask : captured.Task);
 
     // Opening a route enumerates endpoints only. Actual capture and rendering
     // start after the direct peer has completed its call handshake.
-    public static IVoiceHardware Prepare(VoiceMode mode, bool host)
+    public static IVoiceHardware Prepare(VoiceMode mode, bool host) => Prepare(mode, host, null);
+    public static IVoiceHardware PrepareCall(VoiceDevices devices) => Prepare(VoiceMode.Talk, false, devices);
+
+    private static IVoiceHardware Prepare(VoiceMode mode, bool host, VoiceDevices? selection)
     {
         var hardware = new VoiceHardware();
         try
@@ -221,11 +233,14 @@ internal sealed class VoiceHardware : IVoiceHardware
             }
             else if (mode is VoiceMode.Talk or VoiceMode.Microphone)
             {
-                var selected = VoiceDevices.Load();
+                var selected = hardware.Devices = selection ?? VoiceDevices.Load();
                 hardware.input = VoiceDevices.Open(devices, DataFlow.Capture, selected.Input);
                 hardware.Route = F("本机输入 · {0}", hardware.input.FriendlyName);
                 if (mode == VoiceMode.Talk)
+                {
                     hardware.output = VoiceDevices.Open(devices, DataFlow.Render, selected.Output);
+                    hardware.Route += Environment.NewLine + F("本机输出 · {0}", hardware.output.FriendlyName);
+                }
             }
             else throw new ArgumentOutOfRangeException(nameof(mode));
             return hardware;
@@ -237,7 +252,7 @@ internal sealed class VoiceHardware : IVoiceHardware
         }
     }
 
-    public void Start(Action<byte[]> send, Action onFailure)
+    public void Start(Action<byte[]> send, Action onFailure, bool startMuted = false)
     {
         ObjectDisposedException.ThrowIf(closed, this);
         sendFrame = send;
@@ -260,7 +275,7 @@ internal sealed class VoiceHardware : IVoiceHardware
             renderer.Init(playout);
             renderer.Play();
         }
-        if (input != null) SetMuted(false);
+        if (input != null && !startMuted) SetMuted(false);
     }
 
     public void Enqueue(byte[] frame)
@@ -291,6 +306,7 @@ internal sealed class VoiceHardware : IVoiceHardware
     private void Data(object? sender, WaveInEventArgs e)
     {
         if (closed || muted || sender != capture || sendFrame is not { } send) return;
+        if (e.BytesRecorded > 0 && !captured.Task.IsCompleted) captured.TrySetResult();
         frames.Push(e.Buffer.AsSpan(0, e.BytesRecorded), send);
     }
 

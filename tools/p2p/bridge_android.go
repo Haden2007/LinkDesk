@@ -220,6 +220,35 @@ func Java_com_limelight_utils_LinkDeskDirect_nativeVoiceState(env *C.JNIEnv, _ C
 	return C.jint(mobileVoiceState(int(id)))
 }
 
+//export Java_com_limelight_utils_LinkDeskDirect_nativeVoiceChallenge
+func Java_com_limelight_utils_LinkDeskDirect_nativeVoiceChallenge(env *C.JNIEnv, _ C.jclass, id C.jint, buffer C.jbyteArray) C.jboolean {
+	if id <= 0 || C.DirectArrayLength(env, buffer) != 32 {
+		return 0
+	}
+	if call := mobileVoice.get(int(id)); call != nil {
+		if value := call.takeChallenge(); len(value) == 32 {
+			C.DirectFillArray(env, buffer, 32, (*C.jbyte)(unsafe.Pointer(&value[0])))
+			return 1
+		}
+	}
+	return 0
+}
+
+//export Java_com_limelight_utils_LinkDeskDirect_nativeVoiceProof
+func Java_com_limelight_utils_LinkDeskDirect_nativeVoiceProof(env *C.JNIEnv, _ C.jclass, id C.jint, data C.jbyteArray) {
+	size := C.DirectArrayLength(env, data)
+	if id <= 0 || size < 0 || size > maxProofBytes {
+		return
+	}
+	if call := mobileVoice.get(int(id)); call != nil {
+		signature := make([]byte, int(size))
+		if size != 0 {
+			C.DirectCopyArray(env, data, size, (*C.jbyte)(unsafe.Pointer(&signature[0])))
+		}
+		call.submitProof(signature)
+	}
+}
+
 //export Java_com_limelight_utils_LinkDeskDirect_nativeVoiceStop
 func Java_com_limelight_utils_LinkDeskDirect_nativeVoiceStop(env *C.JNIEnv, _ C.jclass, id C.jint) {
 	stopMobileVoice(int(id))

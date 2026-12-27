@@ -285,13 +285,15 @@ internal sealed class DirectConnection(Process process, bool iroh = false) : IDi
         if ((string?)info?.Attribute("status_code") != "200" ||
             !Guid.TryParse((string?)info?.Element("uniqueid"), out var device))
             throw new InvalidOperationException(T("被控服务不可用，请检查服务状态。"));
-        var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LinkDesk", "direct-devices", device.ToString("N"));
+        var profile = ProfilePath(device);
         Directory.CreateDirectory(profile);
         using (File.Open(Path.Combine(profile, "portable.dat"), FileMode.OpenOrCreate)) { }
         var name = ((string?)info?.Element("hostname"))?.Trim();
         return (profile, device, string.IsNullOrWhiteSpace(name) ? device.ToString("D") : name);
     }
+
+    internal static string ProfilePath(Guid device) => Path.Combine(Environment.GetFolderPath(
+        Environment.SpecialFolder.LocalApplicationData), "LinkDesk", "direct-devices", device.ToString("N"));
 
     public void Launch(string profile, bool singleCode, params string[] arguments)
     {

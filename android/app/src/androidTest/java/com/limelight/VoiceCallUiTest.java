@@ -34,7 +34,12 @@ final class VoiceCallUiTest {
         check(fake.equals(VoiceCallActivity.takeDial(host.started).code), "one use");
         check(VoiceCallActivity.takeDial(host.started) == null, "replayed token");
         TalkDevices choices = new TalkDevices(host);
-        check(choices.snapshot() == null, "initial system route");
+        Object first = choices.liveRoute();
+        check(first != null && root.findViewById(R.id.talkDevices).getVisibility() == View.VISIBLE,
+                "routes can change while on system default");
+        choices.detach();
+        check(first != choices.liveRoute(), "routes isolated between calls");
+        choices.detach();
         check(root.<Button>findViewById(R.id.talkInput).getText().toString().contains(
                 context.getString(R.string.linkdesk_talk_default)), "default microphone");
         check(root.findViewById(R.id.talkClock).getVisibility() == View.GONE &&

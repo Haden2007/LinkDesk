@@ -34,6 +34,16 @@ try {
     $mic = @($metadata.module.requestPermissions | Where-Object name -CEQ 'ohos.permission.MICROPHONE')
     $bridge = Get-LinkDeskLibrarySymbols 'libmoonbridge.so'
     $direct = Get-LinkDeskLibrarySymbols 'liblinkdesk_direct.so'
+    $voiceExports = 5
+    if ($ExpectedCode -ge 201) {
+        foreach ($operation in 'LDTalkStart','LDVoiceChallenge','LDVoiceProof') {
+            if ($bridge -cnotmatch "(?m)\s[Uw]\s$operation\s*$" -or
+                $direct -cnotmatch "(?m)\sT\s$operation\s*$") {
+                throw "Missing paired voice operation $operation"
+            }
+            $voiceExports++
+        }
+    }
     foreach ($operation in 'Start','Stop','Read','Write','State') {
         if ($bridge -cnotmatch "(?m)\s[Uw]\sLDVoice$operation\s*$" -or
             $direct -cnotmatch "(?m)\sT\sLDVoice$operation\s*$") {
@@ -66,6 +76,6 @@ if ($initial -cne (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash) {
     Code=$ExpectedCode
     Synthetic=$Synthetic.IsPresent
     MicrophoneInUseOnly=(!$Synthetic)
-    VoiceExports=5
+    VoiceExports=$voiceExports
     SHA256=$initial
 }

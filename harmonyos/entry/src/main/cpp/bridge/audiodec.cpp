@@ -1,4 +1,5 @@
 #include "audiodec.h"
+#include "voice_echo.h"
 #include "diag.h"
 
 #include <ohaudio/native_audiostreambuilder.h>
@@ -45,7 +46,7 @@ OH_AudioData_Callback_Result OnWriteData(OH_AudioRenderer*, void*, void* audioDa
         memset(out, 0, frames * sizeof(int16_t));
         return AUDIO_DATA_CALLBACK_RESULT_INVALID;
     }
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::unique_lock<std::mutex> lock(g_mutex);
     if (!g_prebuffered) {
         if (g_pcmQueue.size() < g_prebufferSamples) {
             memset(out, 0, frames * sizeof(int16_t));
@@ -75,6 +76,12 @@ OH_AudioData_Callback_Result OnWriteData(OH_AudioRenderer*, void*, void* audioDa
                    static_cast<unsigned long long>(calls),
                    static_cast<unsigned long long>(g_underruns.load()),
                    g_pcmQueue.size());
+    }
+    const int channels = g_channels;
+    const int rate = g_sampleRate;
+    lock.unlock();
+    if (channels > 0 && !g_muted.load(std::memory_order_relaxed)) {
+        ldvoice::desktopEcho.filter(out, static_cast<int>(copied / channels), channels, rate);
     }
     return AUDIO_DATA_CALLBACK_RESULT_VALID;
 }

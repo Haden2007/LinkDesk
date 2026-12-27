@@ -91,6 +91,7 @@ public final class LinkDeskSmokeRunner extends Instrumentation {
             check(!LinkDeskDirect.nativeVoiceWrite(81, new byte[640]) &&
                     !LinkDeskDirect.nativeVoiceRead(81, new byte[640]), "Stale voice handle");
             LinkDeskDirect.nativeVoiceStop(81);
+            com.limelight.utils.VoiceProofSmokeTest.run(app);
             check(LinkDeskDirect.nativeClipboardStart(false, null) == 0 &&
                     LinkDeskDirect.nativeClipboardStart(true, new byte[] {65}) == 0, "Clipboard without connection");
             check(LinkDeskDirect.nativeClipboardStart(true, null) == 0 &&

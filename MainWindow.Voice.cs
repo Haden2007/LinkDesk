@@ -33,12 +33,14 @@ internal sealed partial class MainWindow
     {
         public Button? Talk { get; }
         public Button? Microphone { get; }
+        public Button? Devices { get; }
         public Button Mute { get; }
         public Button Confirm { get; }
         public Button End { get; }
         private VoiceController? current;
 
-        public VoiceButtons(bool host = false, Action<VoiceMode>? begin = null, Action<Action>? guard = null)
+        public VoiceButtons(bool host = false, Action<VoiceMode>? begin = null, Action<Action>? guard = null,
+            Action<VoiceController>? chooseDevices = null)
         {
             bool floating = begin == null;
             if (begin != null)
@@ -46,8 +48,13 @@ internal sealed partial class MainWindow
                 Talk = VoiceButton(host ? "允许一次语音通话" : "语音通话",
                     () => { if (current?.CanStart == true) begin(VoiceMode.Talk); }, guard, true);
                 Microphone = VoiceButton(host ? "允许一次远程麦克风" : "远程麦克风",
-                    () => { if (current?.CanStart == true) begin(VoiceMode.Microphone); }, guard);
+                    () => { if (current?.CanStartMicrophone == true) begin(VoiceMode.Microphone); }, guard);
             }
+            if (chooseDevices != null)
+                Devices = VoiceButton("通话设备", () =>
+                {
+                    if (current is { Devices: not null } active) chooseDevices(active);
+                }, guard, false, floating);
             Mute = VoiceButton("静音", () => current?.ToggleMute(), guard, false, floating);
             Confirm = VoiceButton("确认开启麦克风", () => current?.ConfirmUnmute(), guard, true, floating);
             End = VoiceButton("结束", () => current?.HangUp(), guard, floating, floating);
@@ -58,8 +65,9 @@ internal sealed partial class MainWindow
         {
             current = voice;
             if (End.IsDisposed || End.Disposing) return;
-            if (Talk != null && Microphone != null)
-                Talk.Visible = Microphone.Visible = voice?.CanStart == true;
+            if (Talk != null) Talk.Visible = voice?.CanStart == true;
+            if (Microphone != null) Microphone.Visible = voice?.CanStartMicrophone == true;
+            if (Devices != null) Devices.Visible = voice?.Devices != null;
             End.Visible = voice?.Busy == true;
             End.Text = T(voice?.Stage is VoiceStage.Armed or VoiceStage.Arming ? "取消授权" : "结束");
             Mute.Visible = voice?.CanMute == true;
@@ -75,14 +83,16 @@ internal sealed partial class MainWindow
     {
         private readonly Label title = Note("");
         private readonly Label detail = Note("");
-        private readonly VoiceButtons buttons = new();
+        private readonly VoiceButtons buttons;
         private readonly VoiceController voice;
 
         protected override bool ShowWithoutActivation => true;
 
-        public VoiceIndicator(VoiceController voice, Font font, Icon? icon)
+        public VoiceIndicator(MainWindow window, VoiceController voice, Font font, Icon? icon)
         {
             this.voice = voice;
+            buttons = new VoiceButtons(guard: window.Guard,
+                chooseDevices: active => window.ShowVoiceDevices(this, active));
             Text = T("LinkDesk · 语音");
             Font = font;
             Icon = icon;
@@ -106,7 +116,7 @@ internal sealed partial class MainWindow
                 FlowDirection = FlowDirection.TopDown, WrapContents = false,
                 Padding = new Padding(14, 10, 8, 12), Dock = DockStyle.Fill
             };
-            body.Controls.Add(Row(title, buttons.Mute, buttons.End));
+            body.Controls.Add(Row(title, buttons.Mute, buttons.Devices!, buttons.End));
             body.Controls.Add(detail);
             body.Controls.Add(buttons.Confirm);
             Controls.Add(body);
@@ -144,6 +154,7 @@ internal sealed partial class MainWindow
         private readonly System.Windows.Forms.Timer timer = new() { Interval = 500 };
         private readonly VoiceButtons buttons;
         private readonly Action makeRoom;
+        private readonly CheckBox? paired;
         private readonly Action update;
         private VoiceController? controller;
         private VoiceIndicator? indicator;
@@ -168,6 +179,22 @@ internal sealed partial class MainWindow
             buttons = new VoiceButtons(host, Begin, window.Guard);
             var devices = VoiceButton("通话设备", () => window.ShowVoiceDevices(dialog), window.Guard);
             Actions = Row(devices, buttons.Talk!, buttons.Microphone!, buttons.Mute, buttons.End, buttons.Confirm);
+            if (host)
+            {
+                paired = new CheckBox { Text = T("已配对设备免确认"), Checked = VoicePairing.Enabled,
+                    AutoSize = true, AutoCheck = false, Margin = new Padding(6, 10, 8, 6) };
+                paired.Click += (_, _) => window.Guard(() =>
+                {
+                    if (!paired.Checked && window.HasIncomingControl()) return;
+                    var enable = !paired.Checked;
+                    VoicePairing.Enabled = enable;
+                    paired.Checked = enable;
+                    controller?.SetPairedAccess(enable);
+                    update();
+                });
+                Actions.Controls.Add(paired);
+                Actions.Controls.SetChildIndex(paired, 0);
+            }
             Actions.WrapContents = true;
             Hint.Dock = DockStyle.Fill;
             Hint.UseMnemonic = false;
@@ -185,15 +212,21 @@ internal sealed partial class MainWindow
             controller?.Start(mode);
         }
 
-        public void Attach(DirectConnection session)
+        public void Attach(DirectConnection session, bool talkOnly)
         {
             Detach();
             if (session.IsIroh) return;
             var control = new VoiceController(host, session.SendAsync, Changed,
-                conflictingHost: () => window.HasIncomingControl(controller));
+                conflictingHost: () => window.HasIncomingControl(controller), talkOnly: talkOnly);
             session.OnVoiceFrame = control.Receive;
             controller = control;
             window.voiceCalls.Add(control);
+            if (host && paired?.Checked == true) control.SetPairedAccess(true);
+        }
+
+        public void SetProfile(string? profile)
+        {
+            if (controller != null && !host) controller.Profile = profile;
         }
 
         private Action<string>? onTalkEnded;
@@ -225,7 +258,7 @@ internal sealed partial class MainWindow
             }
             timer.Enabled = controller.Busy;
             if (controller.Live && indicator is not { IsDisposed: false })
-                indicator = new VoiceIndicator(controller, dialog.Font, dialog.Icon);
+                indicator = new VoiceIndicator(window, controller, dialog.Font, dialog.Icon);
             if (indicator is { IsDisposed: false, Disposing: false }) indicator.UpdateCall();
             update();
             if (expanded && dialog.Visible) makeRoom();
@@ -241,14 +274,17 @@ internal sealed partial class MainWindow
                 Hint.Visible = Actions.Visible = false;
                 return;
             }
-            Toggle.Text = voice.Busy ? "● " + voice.Label : T(expanded ? "收起语音设置" : "语音与麦克风");
+            Toggle.Text = voice.Busy ? "● " + voice.Label : T(expanded ? "收起语音设置" :
+                voice.TalkOnly ? "语音通话" : "语音与麦克风");
             Toggle.ForeColor = voice.Busy ? Accent : Ink;
             Hint.Visible = expanded;
-            Actions.Visible = expanded && (voice.CanStart || voice.Busy);
+            Actions.Visible = expanded && (host || voice.CanStart || voice.Busy);
+            if (paired != null) paired.Enabled = paired.Checked || !connected;
             Hint.Text = voice.Notice.Length > 0 ? voice.Notice : host
-                ? T(connected ? "请在设备连接前允许一次语音。" :
-                    "通话会使用电脑麦克风。远程麦克风只接收对方声音。授权仅限下一次连接，5 分钟有效。")
-                : T("语音通话可双向交谈。远程麦克风只将本机声音送至对方的虚拟麦克风。");
+                ? T(paired?.Checked == true ? "已配对设备可直接发起通话或共享麦克风。通话会开启本机麦克风，新设备首次连接需提前允许。" :
+                    "请在连接前允许一次通话或远程麦克风。授权仅限下一次连接，5 分钟有效。")
+                : T(voice.TalkOnly ? "已配对设备可直接通话。通话不会开启远程麦克风或键鼠控制。" :
+                    "语音通话可双向交谈。远程麦克风只将本机声音送至对方的虚拟麦克风。");
         }
 
         public void Detach()

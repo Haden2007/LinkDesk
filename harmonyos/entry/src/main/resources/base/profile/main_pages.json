@@ -3,6 +3,7 @@
     "pages/Index",
     "pages/AppListPage",
     "pages/StreamPage",
+    "pages/TalkPage",
     "pages/SettingsPage",
     "pages/HelpPage",
     "pages/CoverCropPage"
