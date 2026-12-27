@@ -13,6 +13,7 @@ final class VoicePanelTest {
         private final View root;
         boolean focus = true;
         int blocked, prompts;
+        boolean pcMuted;
 
         Screen(Context context, View root) {
             attachBaseContext(context);
@@ -22,6 +23,7 @@ final class VoicePanelTest {
         @Override public <T extends View> T findViewById(int id) { return root.findViewById(id); }
         @Override public boolean hasWindowFocus() { return focus; }
         @Override int voiceBlockReason() { return blocked; }
+        @Override void setPcAudioMuted(boolean muted) { pcMuted = muted; }
         @Override void onVoicePermissionPrompt(boolean shown) { prompts += shown ? 1 : -1; }
         @Override public void displayMessage(String message) {}
     }
@@ -31,11 +33,13 @@ final class VoicePanelTest {
         boolean granted;
         int permissions, requested, stopped, lastMode;
         volatile int prepared;
+        VoiceSession latest;
 
         @Override public boolean granted() { return granted; }
         @Override public void requestPermission() { ++permissions; }
         @Override public VoiceSession create(int mode, VoiceSession.Listener listener) {
-            return new VoiceSession(mode, this, this, listener);
+            latest = new VoiceSession(mode, this, this, listener);
+            return latest;
         }
 
         @Override public int start(int mode) { lastMode = mode; return ++requested; }
@@ -109,6 +113,50 @@ final class VoicePanelTest {
         check(mic.stopped == 2 && !talk.isEnabled() && end.getVisibility() == View.GONE);
         panel.onResume();
         check(talk.isEnabled() && mic.requested == 2 && mic.prepared == 0);
+
+        // Deliver transport state transitions on the UI thread without ever
+        // allowing the fake worker past PENDING or constructing an AudioTrack.
+        View sound = host.findViewById(R.id.linkdeskStreamSound);
+        sound.setSelected(true);
+        talk.performClick();
+        check(sound.isSelected() && !host.pcMuted);
+        VoiceSession old = mic.latest;
+        panel.onVoiceState(old, VoiceSession.READY);
+        check(!sound.isSelected() && host.pcMuted && !panel.pcAudioMutedForResume());
+        check(status.getText().equals(context.getString(R.string.linkdesk_voice_call_state)));
+        panel.refresh();
+        sound.performClick();
+        check(sound.isSelected() && !host.pcMuted);
+        check(status.getText().equals(context.getString(R.string.linkdesk_voice_mixed_state)));
+        sound.performClick();
+        end.performClick();
+        check(sound.isSelected() && !host.pcMuted);
+
+        share.performClick();
+        panel.onVoiceState(mic.latest, VoiceSession.READY);
+        check(sound.isSelected() && !host.pcMuted);
+        end.performClick();
+        talk.performClick();
+        panel.onVoiceState(mic.latest, VoiceSession.READY);
+        panel.onVoiceState(old, VoiceSession.STOPPED);
+        check(!sound.isSelected() && host.pcMuted);
+        panel.onPause();
+        check(sound.isSelected() && !host.pcMuted);
+        panel.onResume();
+
+        sound.performClick();
+        talk.performClick();
+        panel.onVoiceState(mic.latest, VoiceSession.READY);
+        sound.performClick();
+        check(!host.pcMuted && panel.pcAudioMutedForResume());
+        mic.latest.stop();
+        panel.onVoiceState(mic.latest, VoiceSession.FAILED);
+        check(!sound.isSelected() && host.pcMuted && mic.prepared == 0);
+        sound.performClick();
+        talk.performClick();
+        mic.latest.stop();
+        panel.onVoiceState(mic.latest, VoiceSession.DENIED);
+        check(sound.isSelected() && !host.pcMuted);
     }
 
     private static void check(boolean value) {

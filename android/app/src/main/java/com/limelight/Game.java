@@ -219,7 +219,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         super.onSaveInstanceState(state);
         if (viewOnlyToggle != null) {
             state.putBoolean("qualityViewOnly", viewOnlyToggle.isChecked());
-            state.putBoolean("qualityMuted", !findViewById(R.id.linkdeskStreamSound).isSelected());
+            state.putBoolean("qualityMuted", pcAudioMutedForResume());
             state.putBoolean("qualityStretch", prefConfig.stretchVideo);
         }
     }
@@ -444,10 +444,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         boolean resumeMuted = getIntent().getBooleanExtra(EXTRA_RESUME_MUTED, false);
         sound.setSelected(!(savedInstanceState == null ? resumeMuted :
                 savedInstanceState.getBoolean("qualityMuted", resumeMuted)));
-        sound.setOnClickListener(view -> {
-            view.setSelected(!view.isSelected());
-            audioRenderer.setMuted(!view.isSelected());
-        });
         findViewById(R.id.linkdeskStreamDesktop).setOnClickListener(view -> {
             sendShortcut(StreamShortcut.SHOW_DESKTOP);
             setToolsExpanded(false);
@@ -1385,7 +1381,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         super.onStop();
         if (resumeOnStop && !applyingQuality && !isChangingConfigurations() && !isHidingOverlays) {
             PcView.suspendDesktop(this, viewOnlyToggle.isChecked(),
-                    !findViewById(R.id.linkdeskStreamSound).isSelected());
+                    pcAudioMutedForResume());
         }
         resumeOnStop = false;
 
@@ -1796,6 +1792,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (conn.isViewOnly()) return R.string.linkdesk_voice_view_only;
         if (applyingQuality || !canUseDirectControls()) return R.string.linkdesk_voice_direct_required;
         return 0;
+    }
+
+    private boolean pcAudioMutedForResume() {
+        return voicePanel != null ? voicePanel.pcAudioMutedForResume()
+                : !findViewById(R.id.linkdeskStreamSound).isSelected();
+    }
+
+    void setPcAudioMuted(boolean muted) {
+        audioRenderer.setMuted(muted);
     }
 
     void onVoicePermissionPrompt(boolean shown) {

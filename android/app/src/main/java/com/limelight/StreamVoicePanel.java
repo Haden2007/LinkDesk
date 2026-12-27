@@ -34,6 +34,9 @@ final class StreamVoicePanel {
     private final Microphone device;
     private final Button talk, microphone, end, badge;
     private final TextView status;
+    private final View pcSound;
+    private boolean pcSoundBeforeCall;
+    private boolean inDuplexCall;
     private boolean foreground, permissionPrompt;
     private int pendingMode;
     private VoiceSession call;
@@ -60,6 +63,11 @@ final class StreamVoicePanel {
         this.activity = activity;
         this.device = device;
         status = activity.findViewById(R.id.linkdeskVoiceStatus);
+        pcSound = activity.findViewById(R.id.linkdeskStreamSound);
+        pcSound.setOnClickListener(view -> {
+            setPcSound(!pcSound.isSelected());
+            if (inDuplexCall) refresh();
+        });
         talk = activity.findViewById(R.id.linkdeskVoiceTalk);
         microphone = activity.findViewById(R.id.linkdeskVoiceMicrophone);
         end = activity.findViewById(R.id.linkdeskVoiceEnd);
@@ -68,6 +76,24 @@ final class StreamVoicePanel {
         microphone.setOnClickListener(view -> request(VoiceSession.MICROPHONE));
         badge.setOnClickListener(view -> disconnect());
         end.setOnClickListener(view -> disconnect());
+    }
+
+    private void setPcSound(boolean enabled) {
+        pcSound.setSelected(enabled);
+        activity.setPcAudioMuted(!enabled);
+    }
+
+    // The desktop mix can contain the same speech as the independent call
+    // track. A manual mix is scoped to this call, even across quality changes.
+    private void updateCallAudio(boolean duplex) {
+        if (duplex == inDuplexCall) return;
+        inDuplexCall = duplex;
+        if (duplex) pcSoundBeforeCall = pcSound.isSelected();
+        setPcSound(!duplex && pcSoundBeforeCall);
+    }
+
+    boolean pcAudioMutedForResume() {
+        return !(inDuplexCall ? pcSoundBeforeCall : pcSound.isSelected());
     }
 
     private void request(int mode) {
@@ -134,7 +160,7 @@ final class StreamVoicePanel {
             showResult(R.string.linkdesk_voice_permission);
             return;
         }
-        call = device.create(mode, this::onVoiceState);
+        call = device.create(mode, (sender, state) -> activity.runOnUiThread(() -> onVoiceState(sender, state)));
         ready = false;
         try {
             if (call.start()) {
@@ -148,29 +174,28 @@ final class StreamVoicePanel {
         showResult(R.string.linkdesk_voice_failed);
     }
 
-    private void onVoiceState(VoiceSession sender, int state) {
-        activity.runOnUiThread(() -> {
-            if (call != sender) return;
-            if (state == VoiceSession.READY) {
-                if (!foreground || activity.voiceBlockReason() != 0) {
-                    disconnect();
-                    return;
-                }
-                ready = true;
-                refresh();
+    // Main thread only. Ignore late events from previously ended calls.
+    void onVoiceState(VoiceSession sender, int state) {
+        if (call != sender) return;
+        if (state == VoiceSession.READY) {
+            if (!foreground || activity.voiceBlockReason() != 0) {
+                disconnect();
                 return;
             }
-            call = null;
-            showResult(switch (state) {
-                case VoiceSession.STOPPED -> R.string.linkdesk_voice_ended;
-                case VoiceSession.DENIED -> R.string.linkdesk_voice_denied;
-                case VoiceSession.BUSY -> R.string.linkdesk_voice_busy;
-                case VoiceSession.NO_DEVICE -> sender.mode() == VoiceSession.TALK
-                        ? R.string.linkdesk_voice_no_device : R.string.linkdesk_voice_no_input;
-                case VoiceSession.NO_PERMISSION -> R.string.linkdesk_voice_permission;
-                case VoiceSession.LOCAL_DEVICE_ERROR -> R.string.linkdesk_voice_local_error;
-                default -> R.string.linkdesk_voice_failed;
-            });
+            ready = true;
+            refresh();
+            return;
+        }
+        call = null;
+        showResult(switch (state) {
+            case VoiceSession.STOPPED -> R.string.linkdesk_voice_ended;
+            case VoiceSession.DENIED -> R.string.linkdesk_voice_denied;
+            case VoiceSession.BUSY -> R.string.linkdesk_voice_busy;
+            case VoiceSession.NO_DEVICE -> sender.mode() == VoiceSession.TALK
+                    ? R.string.linkdesk_voice_no_device : R.string.linkdesk_voice_no_input;
+            case VoiceSession.NO_PERMISSION -> R.string.linkdesk_voice_permission;
+            case VoiceSession.LOCAL_DEVICE_ERROR -> R.string.linkdesk_voice_local_error;
+            default -> R.string.linkdesk_voice_failed;
         });
     }
 
@@ -200,13 +225,15 @@ final class StreamVoicePanel {
     void refresh() {
         int blocked = activity.voiceBlockReason();
         boolean busy = call != null;
+        updateCallAudio(busy && ready && call.mode() == VoiceSession.TALK);
         updateActions(blocked);
         badge.setVisibility(busy ? View.VISIBLE : View.GONE);
         end.setVisibility(busy ? View.VISIBLE : View.GONE);
         if (busy) {
             boolean duplex = call.mode() == VoiceSession.TALK;
-            status.setText(!ready ? R.string.linkdesk_voice_wait_state : duplex
-                    ? R.string.linkdesk_voice_call_state : R.string.linkdesk_voice_mic_state);
+            status.setText(!ready ? R.string.linkdesk_voice_wait_state : !duplex
+                    ? R.string.linkdesk_voice_mic_state : pcSound.isSelected()
+                    ? R.string.linkdesk_voice_mixed_state : R.string.linkdesk_voice_call_state);
             badge.setText(!ready ? R.string.linkdesk_voice_waiting : duplex
                     ? R.string.linkdesk_voice_call_active : R.string.linkdesk_voice_mic_active);
             end.setText(!ready ? R.string.linkdesk_voice_cancel : duplex

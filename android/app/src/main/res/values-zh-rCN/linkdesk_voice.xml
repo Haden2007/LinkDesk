@@ -3,7 +3,7 @@
     <string name="linkdesk_voice_title">语音与麦克风</string>
     <string name="linkdesk_voice_requirements">连接前，先在电脑邀请窗口允许一次语音通话或远程麦克风。授权仅对 5 分钟内的下一次直连有效。</string>
     <string name="linkdesk_voice_talk">发起语音通话</string>
-    <string name="linkdesk_voice_talk_note">与电脑旁的人双向通话。建议佩戴耳机，减少回声。</string>
+    <string name="linkdesk_voice_talk_note">接通后自动暂停电脑声音，挂断后恢复。通话中可手动打开「电脑声音」。</string>
     <string name="linkdesk_voice_microphone">开启远程麦克风</string>
     <string name="linkdesk_voice_mic_note">把本机麦克风单向传给电脑。请在电脑应用中选择对应的虚拟麦克风。</string>
     <string name="linkdesk_voice_policy">电脑接受后才会启用麦克风。LinkDesk 不保存录音。切到后台、断开连接或切换到仅观看时会自动停止。</string>
@@ -12,7 +12,8 @@
     <string name="linkdesk_voice_waiting">等待电脑 · 取消</string>
     <string name="linkdesk_voice_call_active">通话中 · 挂断</string>
     <string name="linkdesk_voice_mic_active">麦克风已共享 · 停止</string>
-    <string name="linkdesk_voice_call_state">正在通话，双方都能听到对方的声音。</string>
+    <string name="linkdesk_voice_call_state">正在通话，仅播放通话声音。</string>
+    <string name="linkdesk_voice_mixed_state">正在同时播放通话和电脑声音。如有回音，请关闭「电脑声音」。</string>
     <string name="linkdesk_voice_mic_state">本机麦克风正在向电脑传送声音。</string>
     <string name="linkdesk_voice_wait_state">正在等待电脑确认，麦克风尚未开启。</string>
     <string name="linkdesk_voice_hang_up">挂断通话</string>

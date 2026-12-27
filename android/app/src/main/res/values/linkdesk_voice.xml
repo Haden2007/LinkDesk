@@ -3,7 +3,7 @@
     <string name="linkdesk_voice_title">Voice and microphone</string>
     <string name="linkdesk_voice_requirements">On the PC, allow one call or remote microphone in the invitation window. Use that mode on the next direct connection within 5 minutes.</string>
     <string name="linkdesk_voice_talk">Start voice call</string>
-    <string name="linkdesk_voice_talk_note">Talk with the person at the PC. Use headphones to reduce echo.</string>
+    <string name="linkdesk_voice_talk_note">PC audio pauses when the call connects and returns to its previous setting afterward. You can turn PC audio on during the call.</string>
     <string name="linkdesk_voice_microphone">Share microphone</string>
     <string name="linkdesk_voice_mic_note">Send your microphone to a virtual input on the PC. Select that input in the PC app.</string>
     <string name="linkdesk_voice_policy">LinkDesk starts the microphone only after the PC accepts. It does not save recordings. Leaving the app, disconnecting, or switching to view only ends sharing.</string>
@@ -12,7 +12,8 @@
     <string name="linkdesk_voice_waiting">Waiting for PC · Cancel</string>
     <string name="linkdesk_voice_call_active">On call · Hang up</string>
     <string name="linkdesk_voice_mic_active">Mic shared · Stop</string>
-    <string name="linkdesk_voice_call_state">Voice call in progress. Both microphones are live.</string>
+    <string name="linkdesk_voice_call_state">On a call. Only call audio is playing.</string>
+    <string name="linkdesk_voice_mixed_state">Call and PC audio are both on. Turn off PC audio if you hear an echo.</string>
     <string name="linkdesk_voice_mic_state">Your microphone is streaming to the PC.</string>
     <string name="linkdesk_voice_wait_state">Waiting for the PC. Your microphone is still off.</string>
     <string name="linkdesk_voice_hang_up">Hang up</string>
